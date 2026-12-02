@@ -55,6 +55,9 @@ public partial class SettingsScreen : Control
         preview.Pressed += () => GetTree().ChangeSceneToFile("res://Preview.tscn");
         layout.AddChild(preview);
 
+        // Import lives here as well as on the boot guidance: this is the page a user opens when the library is empty.
+        layout.AddChild(new ImportPanel(Refresh));
+
         // Diagnostics actions (contract §6): capture one frame, and export the zip the user can hand over.
         var diagnostics = new HBoxContainer();
         diagnostics.AddThemeConstantOverride("separation", 12);

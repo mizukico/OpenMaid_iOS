@@ -40,4 +40,7 @@ internal static class ShellPaths
 
     /// <summary>Where the imported game must sit: <c>&lt;Documents&gt;/Games/arterial</c>.</summary>
     public static string ImportPath() => GameLibraryFlow.ImportPath(DocumentsDirectory());
+
+    /// <summary>The <c>&lt;Documents&gt;/Games</c> root the importer writes into.</summary>
+    public static string GamesRoot() => GameLibrary.GamesRoot(DocumentsDirectory());
 }

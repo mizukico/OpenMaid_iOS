@@ -180,6 +180,33 @@ class Checker:
         except FileNotFoundError:
             self.check("docs/SHELL-SMOKE.md documents the gate and the stubs", False, "missing docs/SHELL-SMOKE.md")
 
+        # 9. The in-app import: entry, picker fallback, staging copy, and the reference native bridge.
+        panel = self.read(str(shell / "ImportPanel.cs"))
+        self.check(
+            "ImportPanel has an ASCII [Import] entry and a picker fallback",
+            '"[Import]"' in panel and "[Use path]" in panel and "Engine.HasSingleton" in panel,
+            "[Import] + [Use path] + Engine.HasSingleton check",
+        )
+        self.check(
+            "The import runs off the render thread and is cancellable",
+            "Task.Run(" in panel and "CancellationTokenSource" in panel and "CallDeferred" in panel,
+            "worker copy + cancellation + deferred UI update",
+        )
+        importer = self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameImporter.cs")
+        self.check(
+            "The import stages, verifies, then renames (never a half install)",
+            ".importing-" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameImport.cs")
+            and "MoveDirectory" in importer and "verify(plan.Staging)" in importer,
+            "staging dir + verification + rename",
+        )
+        bridge = self.read("platform/ios/native/DocumentPicker/README.md")
+        self.check(
+            "The native folder picker is documented as a build dependency",
+            "UIDocumentPickerViewController" in bridge and "UIFileSharingEnabled" in bridge
+            and "reference implementation" in bridge,
+            "bridge contract, plist keys, and its status",
+        )
+
         return self.report()
 
     def report(self) -> int:

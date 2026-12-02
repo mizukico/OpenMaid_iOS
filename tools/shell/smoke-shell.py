@@ -59,6 +59,7 @@ class Case:
     expect_hint: str = "ok"
     expect_ascii_guidance: bool = False
     expect_font_family: bool = False
+    expect_import: bool = False
 
 
 CASES = {
@@ -66,6 +67,7 @@ CASES = {
     "B": Case("B: no CJK available (simulated)", ["--font-none"], expect_hint="font-missing-cjk",
               expect_ascii_guidance=True),
     "C": Case("C: explicit font file", [], expect_hint="ok", expect_font_family=True),
+    "D": Case("D: import entry refuses a folder that is not game data", [], expect_import=True),
 }
 
 
@@ -93,6 +95,12 @@ class Smoke:
                 return
             arguments.append(f"--font-file={font}")
             self.check(f"{key} font file present", True, str(font))
+
+        if case.expect_import:
+            junk = Path(self.documents.parent) / f"ome-smoke-import-{key}"
+            junk.mkdir(parents=True, exist_ok=True)
+            (junk / "not-a-game.txt").write_text("not game data\n", encoding="utf-8")
+            arguments.append(f"--import-source={junk}")
 
         try:
             completed = subprocess.run(arguments, cwd=str(SHELL), capture_output=True, text=True,
@@ -129,6 +137,16 @@ class Smoke:
         guidance = any("data=guidance" in line for line in selfcheck) or any("data=guidance" in line for line in lines)
         self.check(f"{key} empty data stops on guidance", guidance,
                    "data=guidance in the self-check" if guidance else "no data=guidance line")
+
+        # 4b. The import entry is a visible button with an ASCII token.
+        entry = "[smoke] import-entry=present" in output
+        self.check(f"{key} import entry present", entry,
+                   "import-entry=present" if entry else "no [Import] button found")
+
+        if case.expect_import:
+            rejected = "[smoke] import=rejected message=" in output
+            message = next((line for line in lines if line.startswith("[smoke] import=rejected")), "no import result")
+            self.check(f"{key} import refuses a non-game folder", rejected, message[:200])
 
         # 5. The font state the case asked for.
         hint_ok = any(f"hint={case.expect_hint}" in line for line in selfcheck)

@@ -78,6 +78,10 @@ public partial class IosBoot : Control
         };
         _detail.AddThemeFontSizeOverride("normal_font_size", 14);
         layout.AddChild(_detail);
+
+        // The guidance has to be actionable, not just text: this is where the player imports the 5 GiB through the
+        // app's own document picker instead of fighting LiveContainer's container from a computer.
+        layout.AddChild(new ImportPanel(AfterImport));
         layout.AddChild(Navigation());
 
         string[] args = OS.GetCmdlineUserArgs();
@@ -159,6 +163,20 @@ public partial class IosBoot : Control
         GD.Print($"[smoke] boot-page ok engine={(engineShipped ? "yes" : "no")} "
                  + $"data={(dataReady ? "root" : "none")} games={screen.Entries.Count}");
 
+        // The import entry must be a visible, clickable control with an ASCII token, not only a sentence.
+        bool importEntry = false;
+        foreach (Node node in FindChildren("*", "Button", owned: false, recursive: true))
+        {
+            if (node is Button button && button.Text.StartsWith("[Import]", StringComparison.Ordinal))
+            {
+                importEntry = true;
+                break;
+            }
+        }
+
+        GD.Print($"[smoke] import-entry={(importEntry ? "present" : "missing")}");
+        SmokeImport();
+
         string[] pages = ["GameLibrary", "FontCoverage", "Preview", "Settings"];
         foreach (string page in pages)
         {
@@ -204,6 +222,31 @@ public partial class IosBoot : Control
         GetTree().Quit(_smokePages == 4 ? 0 : 3);
     }
 
+    /// <summary>
+    /// Runs one real import decision when the smoke run names a folder (<c>--import-source=</c>): the same planner, the
+    /// same validator and the same copy the Import panel uses, so the refusal path is proven by the gate and not only by
+    /// unit tests. The smoke pass uses a throwaway folder, so a "rejected" result is the expected one.
+    /// </summary>
+    private void SmokeImport()
+    {
+        string? source = ArgumentValue(OS.GetCmdlineUserArgs(), "--import-source");
+        if (source is null)
+        {
+            return;
+        }
+
+        GameImportResult planned = GameImportPlanner.Plan(source, ShellPaths.GamesRoot(), new PhysicalGameImportFileSystem());
+        GD.Print($"[smoke] import=plan outcome={planned.Outcome} detail={planned.Detail}");
+        if (planned.Outcome != GameImportOutcome.Ready || planned.Plan is null)
+        {
+            GD.Print($"[smoke] import=rejected message={planned.Message}");
+            return;
+        }
+
+        GameImportResult run = GameImporter.Run(planned.Plan, new PhysicalGameImportFileSystem());
+        GD.Print($"[smoke] import=run outcome={run.Outcome} detail={run.Detail}");
+    }
+
     /// <summary>Whether this process was started for the headless smoke run.</summary>
     private static bool IsSmoke() => Array.IndexOf(OS.GetCmdlineUserArgs(), "--smoke") >= 0;
 
@@ -242,6 +285,24 @@ public partial class IosBoot : Control
 
     /// <summary>Opens the game library from the deferred call in <see cref="Build"/>.</summary>
     private void OpenLibrary() => SwitchTo("res://GameLibrary.tscn");
+
+    /// <summary>
+    /// After a successful import: rescan; a usable entry now exists, so move straight to the library (which shows it
+    /// as available). A failure to switch keeps the boot page, whose self-check line now says what is on disk.
+    /// </summary>
+    private void AfterImport()
+    {
+        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
+        ShellSelfCheck.Refresh(_selfCheck, "boot", $"engine=no data={(screen.HasUsable ? "installed" : "guidance")} games={screen.Entries.Count}");
+        if (screen.HasUsable)
+        {
+            SwitchTo("res://GameLibrary.tscn");
+        }
+        else
+        {
+            _status.Text = Say("导入完成，但数据仍不可用：看这一行的原因。", "Import finished but the data is still not usable.");
+        }
+    }
 
     /// <summary>Instantiates the engine scene as a child and hides the shell's own UI.</summary>
     /// <param name="gameRoot">The accepted game directory (the engine's <c>--game-root</c>).</param>
