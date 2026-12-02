@@ -3,17 +3,15 @@ using System.Text;
 namespace SpikeCore;
 
 /// <summary>
-/// File access on the device: the writable sandbox the engine will keep games, saves and logs in,
-/// and the read-only app bundle it ships with. The second half matters as much as the first: OME
-/// must never write next to its own assembly on iOS.
+/// File access in the writable sandbox the engine will keep games, saves and logs in. Bundle reads
+/// are not here: an exported Godot app ships its data inside a .pck, so reading next to the
+/// executable with System.IO proves nothing. That belongs to the engine's own VFS, which the
+/// Godot-side bundle probe exercises.
 /// </summary>
 public static class FileProbe
 {
-    /// <summary>
-    /// <paramref name="sandboxRoot"/> is a writable directory (Godot's <c>user://</c> globalised),
-    /// <paramref name="bundleFile"/> is a file inside the read-only app bundle (<c>res://</c>).
-    /// </summary>
-    public static IReadOnlyList<ProbeResult> Run(string sandboxRoot, string bundleFile)
+    /// <param name="sandboxRoot">A writable directory (Godot's <c>user://</c>, globalised).</param>
+    public static IReadOnlyList<ProbeResult> Run(string sandboxRoot)
     {
         var results = new List<ProbeResult>();
         Directory.CreateDirectory(sandboxRoot);
@@ -46,30 +44,6 @@ public static class FileProbe
             if (length != 3) throw new InvalidOperationException($"appended size {length}, expected 3");
             if (!found) throw new InvalidOperationException("enumerate missed the file");
             return "append and enumerate ok";
-        }));
-
-        results.Add(Probes.Timed("file.bundle-read", () =>
-        {
-            if (!File.Exists(bundleFile)) throw new FileNotFoundException("bundle file missing", bundleFile);
-            var text = File.ReadAllText(bundleFile);
-            return $"read {text.Length} chars from {bundleFile}";
-        }));
-
-        results.Add(Probes.TimedDiagnostic("file.bundle-write-refused", () =>
-        {
-            // Diagnostic: on iOS the app bundle is not writable. A desktop run may well succeed,
-            // which is exactly the difference the platform layer has to hide from the engine.
-            var target = Path.Combine(Path.GetDirectoryName(bundleFile) ?? sandboxRoot, "probe-write.txt");
-            try
-            {
-                File.WriteAllText(target, "x");
-                File.Delete(target);
-                return "writable (desktop-like); iOS must refuse this";
-            }
-            catch (Exception ex)
-            {
-                return $"refused as expected on iOS: {ex.GetType().Name}";
-            }
         }));
 
         return results;

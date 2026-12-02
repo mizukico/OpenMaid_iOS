@@ -10,7 +10,7 @@ namespace SpikeCore;
 /// </summary>
 public sealed class SpikeReport
 {
-    public string Schema { get; init; } = "openmaid.ios.spike/1";
+    public string Schema { get; init; } = "openmaid.ios.spike/2";
 
     /// <summary>Why the run happened: <c>startup</c>, <c>manual</c> or <c>resume</c>.</summary>
     public string Reason { get; init; } = "";
@@ -19,6 +19,9 @@ public sealed class SpikeReport
 
     /// <summary>Where the report file lives on the device (iOS sandbox path).</summary>
     public string ReportPath { get; init; } = "";
+
+    /// <summary>The detected install layout, and what it means for the probes' expectations.</summary>
+    public string Layout { get; init; } = "";
 
     public string GodotVersion { get; init; } = "";
 

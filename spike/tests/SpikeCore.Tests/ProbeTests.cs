@@ -1,12 +1,12 @@
-using System.Text.Json;
 using SpikeCore;
 
 namespace SpikeCore.Tests;
 
 /// <summary>
 /// What must hold on any platform: the source-generated JSON path works, the file probes work in a
-/// writable directory, and the thread probes complete. These run on the Linux runner; the device
-/// run repeats them under AOT.
+/// writable directory, the thread probes complete, and the two judgement probes (layout, lifecycle)
+/// say the right thing from paths and counters alone. These run on the Linux runner; the device run
+/// repeats them under AOT.
 /// </summary>
 public sealed class ProbeTests
 {
@@ -18,6 +18,7 @@ public sealed class ProbeTests
             Reason = "test",
             GeneratedAtUtc = "2026-12-02T00:00:00.0000000Z",
             ReportPath = "/tmp/spike_report.json",
+            Layout = "LiveContainer",
             GodotVersion = "4.7.stable.mono",
             AppVersion = "0.1.0.0",
             Results =
@@ -33,6 +34,7 @@ public sealed class ProbeTests
 
         Assert.NotNull(back);
         Assert.Equal(report.Schema, back.Schema);
+        Assert.Equal("LiveContainer", back.Layout);
         Assert.Equal(3, back.Results.Count);
         Assert.Equal("a", back.Results[0].Name);
         Assert.True(back.Results[1].Diagnostic);
@@ -56,19 +58,16 @@ public sealed class ProbeTests
     public void FileProbesWorkInAWritableDirectory()
     {
         var root = Path.Combine(Path.GetTempPath(), "openmaid-ios-spike-" + Guid.NewGuid().ToString("N"));
-        var bundle = Path.Combine(root, "bundle.txt");
         Directory.CreateDirectory(root);
-        File.WriteAllText(bundle, "res:// stand-in");
 
         try
         {
-            var results = FileProbe.Run(root, bundle);
+            var results = FileProbe.Run(root);
 
-            Assert.All(
-                results.Where(r => !r.Diagnostic),
-                r => Assert.True(r.Ok, $"{r.Name}: {r.Detail}"));
-            Assert.Contains(results, r => r.Name == "file.bundle-read" && r.Ok);
-            Assert.Contains(results, r => r.Diagnostic && r.Name == "file.bundle-write-refused");
+            Assert.Equal(2, results.Count);
+            Assert.All(results, r => Assert.True(r.Ok, $"{r.Name}: {r.Detail}"));
+            Assert.Contains(results, r => r.Name == "file.write-read-delete");
+            Assert.Contains(results, r => r.Name == "file.append-enumerate");
         }
         finally
         {
@@ -105,21 +104,42 @@ public sealed class ProbeTests
     public async Task RunnerProducesACompleteReport()
     {
         var root = Path.Combine(Path.GetTempPath(), "openmaid-ios-spike-" + Guid.NewGuid().ToString("N"));
-        var bundle = Path.Combine(root, "bundle.txt");
         var reportPath = Path.Combine(root, "spike_report.json");
         Directory.CreateDirectory(root);
-        File.WriteAllText(bundle, "res:// stand-in");
 
         try
         {
-            var report = await ProbeRunner.RunAllAsync(root, bundle, reportPath, "4.7.stable.mono", "test");
+            var engineProbes = new List<ProbeResult>
+            {
+                new() { Name = "bundle.read-vfs", Ok = true, Detail = "fake engine probe" },
+            };
+
+            var report = await ProbeRunner.RunAllAsync(
+                root,
+                reportPath,
+                "4.7.stable.mono",
+                "test",
+                "/private/var/containers/Bundle/Application/ABC/OpenMaidSpike.app/OpenMaidSpike",
+                "/private/var/containers/Bundle/Application/ABC/OpenMaidSpike.app/",
+                engineProbes,
+                paused: 0,
+                resumed: 0);
 
             Assert.False(string.IsNullOrWhiteSpace(report.GeneratedAtUtc));
             Assert.Equal("test", report.Reason);
             Assert.Equal(reportPath, report.ReportPath);
-            Assert.True(report.Results.Count >= 10, $"only {report.Results.Count} probes");
+            Assert.Equal("SystemBundle", report.Layout);
+            Assert.Contains(report.Results, r => r.Name == "layout.detected");
+            Assert.Contains(report.Results, r => r.Name == "bundle.read-vfs");
+            Assert.True(report.Results.Count >= 13, $"only {report.Results.Count} probes");
+
+            // No background round trip happened, so the lifecycle probe must say so, not pass.
+            var lifecycle = Assert.Single(report.Results, r => r.Name == "lifecycle.background-roundtrip");
+            Assert.False(lifecycle.Ok);
+            Assert.Contains("Run probes again", lifecycle.Detail);
+
             Assert.All(
-                report.Results.Where(r => !r.Diagnostic),
+                report.Results.Where(r => !r.Diagnostic && r.Name != "lifecycle.background-roundtrip"),
                 r => Assert.True(r.Ok, $"{r.Name}: {r.Detail}"));
 
             // The report must be plain ASCII: it is written into the app sandbox and read back
@@ -131,5 +151,83 @@ public sealed class ProbeTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task RunnerMarksLifecyclePassAfterABackgroundRoundTrip()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "openmaid-ios-spike-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+
+        try
+        {
+            var report = await ProbeRunner.RunAllAsync(
+                root,
+                Path.Combine(root, "spike_report.json"),
+                "4.7.stable.mono",
+                "resume",
+                "/private/var/mobile/Containers/Data/Application/E9BB/Documents/Applications/org.openmaid.spike.app/OpenMaidSpike",
+                "/private/var/mobile/Containers/Data/Application/E9BB/Documents/Applications/org.openmaid.spike.app/",
+                [],
+                paused: 1,
+                resumed: 1);
+
+            Assert.Equal("LiveContainer", report.Layout);
+            var lifecycle = Assert.Single(report.Results, r => r.Name == "lifecycle.background-roundtrip");
+            Assert.True(lifecycle.Ok, lifecycle.Detail);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}
+
+/// <summary>
+/// The layout decides what "the bundle is writable" means, so it is pinned by the paths the device
+/// actually reported (LiveContainer) and by the system-install path iOS uses otherwise.
+/// </summary>
+public sealed class LayoutTests
+{
+    private const string LiveContainerAppDir =
+        "/private/var/mobile/Containers/Data/Application/E9BB3970-E894-4AB8-AD97-3132C884913A/Documents/Applications/org.openmaid.spike.app/";
+
+    [Fact]
+    public void RecognisesTheLayoutTheDeviceReported()
+    {
+        var layout = LayoutDetector.Detect(LiveContainerAppDir + "OpenMaidSpike", LiveContainerAppDir);
+
+        Assert.Equal(AppLayout.LiveContainer, layout);
+        Assert.True(LayoutDetector.ExpectsWritableBundle(layout));
+        Assert.Contains("writable data container", LayoutDetector.Describe(layout));
+    }
+
+    [Fact]
+    public void SystemInstallIsExpectedToBeReadOnly()
+    {
+        const string appDir = "/private/var/containers/Bundle/Application/0F2C-4E31/OpenMaidSpike.app/";
+        var layout = LayoutDetector.Detect(appDir + "OpenMaidSpike", appDir);
+
+        Assert.Equal(AppLayout.SystemBundle, layout);
+        Assert.False(LayoutDetector.ExpectsWritableBundle(layout));
+    }
+
+    [Fact]
+    public void RecognisesSimulatorAndDesktop()
+    {
+        var simulator = "/Users/x/Library/Developer/CoreSimulator/Devices/ABC/data/Containers/Bundle/Application/DEF/OpenMaidSpike.app/";
+        Assert.Equal(AppLayout.Simulator, LayoutDetector.Detect(simulator + "OpenMaidSpike", simulator));
+
+        var desktop = "/Users/x/build/Godot.app/Contents/MacOS/Godot";
+        Assert.Equal(AppLayout.Desktop, LayoutDetector.Detect(desktop, desktop));
+    }
+
+    [Fact]
+    public void UnknownLayoutDoesNotPretendToKnow()
+    {
+        var layout = LayoutDetector.Detect("", "");
+
+        Assert.Equal(AppLayout.Unknown, layout);
+        Assert.Contains("not asserted", LayoutDetector.Describe(layout));
     }
 }
