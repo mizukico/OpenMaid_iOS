@@ -33,6 +33,12 @@ public static class IosHost
     /// <summary>The diagnostics package; null until <see cref="Start"/>, or when the build disables it.</summary>
     public static DiagnosticsSession? Diagnostics { get; private set; }
 
+    /// <summary>The run's layout (system install, LiveContainer, simulator, unknown), detected once at startup.</summary>
+    public static RuntimeLayout Layout { get; private set; } = null!;
+
+    /// <summary>The suspension flush every state-writing step hangs off.</summary>
+    public static SuspensionFlush? Flush { get; private set; }
+
     private static ConsoleLogRedirect? _consoleRedirect;
 
     /// <summary>Whether the platform layer is up.</summary>
@@ -50,24 +56,50 @@ public static class IosHost
         // Documents, which is the copy a user can drag out of the Files app.
         IosPlatform platform = IosPlatform.Create(environment, mirror: MirrorEverywhere);
         platform.Start();
+
+        // Which layout this is, with the evidence that decided it: the bundle location and its writability differ
+        // between a system install and LiveContainer, and a support report must show which one it was.
+        RuntimeLayout layout = RuntimeLayoutDetector.Detect(environment);
+        (bool bundleWritable, string probeEvidence) = RuntimeLayoutDetector.ProbeBundleWritable(environment.BundleDirectory);
+        Layout = layout;
+        foreach (string line in layout.Describe()) platform.Log.Info("layout", line);
+        platform.Log.Info("layout", $"bundle-probe={bundleWritable} ({probeEvidence})");
+
+        // One flush, several sources: Godot's paused notification, focus loss, the native bridge, and the host's quit.
+        // The steps are idempotent; the flush guarantees the schedule.
+        var flush = new SuspensionFlush((level, line) => platform.Log.Write(level, "flush", line));
+        flush.Register("platform-log", platform.Log.Close, order: 900);
+        Flush = flush;
+        // Any suspending notification flushes too, so a source nobody thought of still saves.
+        platform.Activation.Suspending += () => flush.Request("activation.suspending");
+
         // An app started from its icon has no console: the engine's Console writes would be lost, and they are the
         // closest thing it has to a crash report. They land in the sandbox log instead.
         _consoleRedirect = ConsoleLogRedirect.Install(platform.Log);
-        // iOS may kill the process after it suspends, so both logs are flushed on the way out: what a support report
-        // needs is already on disk.
-        platform.Activation.Suspending += () =>
-        {
-            Diagnostics?.Flush();
-            platform.Log.Close();
-        };
         Platform = platform;
 
         DiagnosticsSession diagnostics = DiagnosticsSession.Create(platform.Layout);
         Diagnostics = diagnostics;
         diagnostics.Start();
+        flush.Register("diagnostics", diagnostics.Flush, order: 800);
         diagnostics.Log.Write(LogLevel.Info, "diag", $"trace sink ready: {diagnostics.Root}");
+
+        // The native mount point: iOS's own application notifications drive the same state machine and flush. This
+        // call also keeps the exported C symbol alive in the NativeAOT link.
+        NativeLifecycleBridge.Install(platform.Activation, flush, (level, line) => platform.Log.Write(level, "native", line));
         return platform;
     }
+
+    /// <summary>
+    /// Registers a step that runs when the app may be suspended — the host's save writing hangs here. It must be
+    /// idempotent (call it twice in a second and nothing breaks) and write atomically; <paramref name="order"/> runs
+    /// lower first, so caches are dropped after saves.
+    /// </summary>
+    public static void OnSuspension(string name, Action flush, int order = 100)
+        => Flush?.Register(name, flush, order);
+
+    /// <summary>Asks for a flush now (the host's quit path, or a manual "save" the user triggered).</summary>
+    public static void FlushNow(string reason) => Flush?.Request(reason);
 
     /// <summary>The build stamp and data version a report quotes.</summary>
     public static BuildStamp? Stamp => Diagnostics?.Stamp;
@@ -124,8 +156,10 @@ public static class IosHost
     /// <remarks>
     /// On iOS Godot sends focus out and application paused on the way to the background, focus in and application
     /// resumed on the way back (Godot 4.7's <c>drivers/apple_embedded</c>: <c>on_focus_out</c>,
-    /// <c>on_enter_background</c>, <c>on_focus_in</c>, <c>on_exit_background</c>). The paused/resumed pair is the one
-    /// whose window is bounded, so it is what suspends the app; focus in/out only stops frames.
+    /// <c>on_enter_background</c>, <c>on_focus_in</c>, <c>on_exit_background</c>). Measured on a device, this pair is
+    /// <b>not</b> symmetric (two switches gave <c>paused=2 resumed=1</c>), so this is one of several sources for the
+    /// same flush — the native bridge (<c>NativeLifecycleBridge</c>) reports iOS's own notifications as well, and the
+    /// flush folds duplicates into one pass.
     /// </remarks>
     public static void HandleNotification(long what)
     {
@@ -134,6 +168,7 @@ public static class IosHost
         {
             case (long)MainLoop.NotificationApplicationPaused:
                 Platform.Activation.EnterBackground();
+                Flush?.Request("godot.paused");
                 break;
             case (long)MainLoop.NotificationApplicationResumed:
             case (long)MainLoop.NotificationApplicationFocusIn:
@@ -141,6 +176,8 @@ public static class IosHost
                 break;
             case (long)MainLoop.NotificationApplicationFocusOut:
                 Platform.Activation.Deactivate();
+                // Focus loss alone can end in a kill (a call, the app switcher); writing here costs one pass.
+                Flush?.Request("godot.focusOut");
                 break;
         }
     }
@@ -148,6 +185,7 @@ public static class IosHost
     /// <summary>Puts the console back and closes both logs; the host calls this from <c>Main._ExitTree</c> or its quit path.</summary>
     public static void Stop()
     {
+        Flush?.Request("host.stop");
         _consoleRedirect?.Dispose();
         _consoleRedirect = null;
         Diagnostics?.Dispose();
