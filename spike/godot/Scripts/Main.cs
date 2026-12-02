@@ -28,8 +28,7 @@ public partial class Main : Control
 
     private string _sandboxRoot = "";
     private string _reportPath = "";
-    private string _appDirectory = "";
-    private string _executablePath = "";
+    private AppLocation _appLocation = AppLocation.Unresolved("not resolved yet");
     private string _godotVersion = "";
     private DateTime _lastAutoRunUtc = DateTime.MinValue;
     private bool _running;
@@ -47,8 +46,10 @@ public partial class Main : Control
         _godotVersion = Engine.GetVersionInfo()["string"].AsString();
         _sandboxRoot = Path.Combine(ProjectSettings.GlobalizePath("user://"), "spike");
         _reportPath = Path.Combine(ProjectSettings.GlobalizePath("user://"), ReportFileName);
-        _appDirectory = ProjectSettings.GlobalizePath("res://");
-        _executablePath = OS.GetExecutablePath();
+        // The app directory comes from the executable, not from res://: an exported iOS build answers '' for res://,
+        // which used to make the bundle probes throw or write into the working directory (device run 2026-12-02).
+        // The engine's own answer is kept beside it as evidence.
+        _appLocation = AppLocation.Resolve(OS.GetExecutablePath(), ProjectSettings.GlobalizePath("res://"));
         Directory.CreateDirectory(_sandboxRoot);
 
         _facts.Text = $"Godot {_godotVersion}   .NET {System.Environment.Version}   " +
@@ -58,8 +59,8 @@ public partial class Main : Control
         AppendLine($"user dir     {OS.GetUserDataDir()}");
         AppendLine($"sandbox      {_sandboxRoot}");
         AppendLine($"report       {_reportPath}");
-        AppendLine($"app dir      {_appDirectory}");
-        AppendLine($"executable   {_executablePath}");
+        AppendLine($"app dir      {_appLocation.Describe()}");
+        AppendLine($"executable   {_appLocation.ExecutablePath}");
         AppendLine($"model        {OS.GetModelName()}");
         AppendLine($"os version   {OS.GetVersion()}");
 
@@ -130,15 +131,14 @@ public partial class Main : Control
         _status.Text = $"running probes ({reason})...";
         try
         {
-            var engineProbes = BundleProbe.Run(_appDirectory);
+            var engineProbes = BundleProbe.Run(_appLocation);
             var report = await ProbeRunner
                 .RunAllAsync(
                     _sandboxRoot,
                     _reportPath,
                     _godotVersion,
                     reason,
-                    _executablePath,
-                    _appDirectory,
+                    _appLocation,
                     engineProbes,
                     _trace)
                 .ConfigureAwait(false);
@@ -227,8 +227,8 @@ public partial class Main : Control
     {
         AppendLine($"report file  {_reportPath}");
         AppendLine($"sandbox      {_sandboxRoot}");
-        AppendLine($"app dir      {_appDirectory}");
-        AppendLine($"executable   {_executablePath}");
+        AppendLine($"app dir      {_appLocation.Describe()}");
+        AppendLine($"executable   {_appLocation.ExecutablePath}");
         GD.Print($"report file: {_reportPath}");
     }
 
@@ -253,8 +253,9 @@ public partial class Main : Control
         GD.Print($"model={OS.GetModelName()}");
         GD.Print($"os={OS.GetVersion()}");
         GD.Print($"userdir={OS.GetUserDataDir()}");
-        GD.Print($"appdir={_appDirectory}");
-        GD.Print($"executable={_executablePath}");
+        GD.Print($"appdir={(_appLocation.Resolved ? _appLocation.Directory : $"UNRESOLVED: {_appLocation.Problem}")}");
+        GD.Print($"engine-res-dir={_appLocation.EngineReportedResDirectory}");
+        GD.Print($"executable={_appLocation.ExecutablePath}");
     }
 
     private void AppendLine(string line)

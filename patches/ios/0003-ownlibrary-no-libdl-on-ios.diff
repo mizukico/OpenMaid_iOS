@@ -1,0 +1,92 @@
+diff --git a/engine/Ome.Engine.Frontend/NativeImageLocation.cs b/engine/Ome.Engine.Frontend/NativeImageLocation.cs
+new file mode 100644
+index 0000000..55682a2
+--- /dev/null
++++ b/engine/Ome.Engine.Frontend/NativeImageLocation.cs
+@@ -0,0 +1,53 @@
++using System;
++
++/// <summary>
++/// Which lookup can name the native library this code was compiled into, if any. The decision <see cref="OwnLibrary"/>
++/// makes, kept apart from the lookups themselves so a development host can exercise the whole table.
++/// </summary>
++/// <remarks>
++/// OME-iOS-ENGINE-PATCH: added for the iOS port. Upstream chose the Unix lookup for every non-Windows AOT run, which is
++/// right for Linux and wrong for an Apple mobile build; nothing else about the port's runtime changes here.
++/// </remarks>
++internal enum NativeLibraryLookup
++{
++    /// <summary>Nothing to look up: a JIT run compiles code that lies in no library, and an Apple mobile build links the
++    /// engine into the app's own image, so no separate library file exists for the answer to name.</summary>
++    None,
++
++    /// <summary>The module behind an address, through kernel32 (Windows).</summary>
++    WindowsModule,
++
++    /// <summary>The shared object behind an address, through the C library's <c>dladdr</c> (Linux and other ELF hosts).</summary>
++    UnixDlAddr,
++}
++
++/// <summary>
++/// The platform facts that decide <see cref="NativeLibraryLookup"/>, as pure functions: no P/Invoke runs here, so the
++/// table can be checked on a host that is none of the platforms it describes.
++/// </summary>
++internal static class NativeImageLocation
++{
++    /// <summary>Chooses the lookup these facts lead to.</summary>
++    /// <remarks>
++    /// An Apple mobile platform gets <see cref="NativeLibraryLookup.None"/> on purpose: iOS has no
++    /// <c>libdl.so.2</c> (its <c>dladdr</c> lives in libSystem, under a name this project does not import), and a static
++    /// or embedded build leaves no separate library file for the answer to name. Looking anyway would turn the first
++    /// movie or voice clip into a <c>DllNotFoundException</c> for a folder nothing on that platform uses.
++    /// </remarks>
++    internal static NativeLibraryLookup Choose(bool dynamicCodeSupported, bool isWindows, bool isAppleMobile)
++    {
++        if (dynamicCodeSupported) return NativeLibraryLookup.None;
++        if (isAppleMobile) return NativeLibraryLookup.None;
++        return isWindows ? NativeLibraryLookup.WindowsModule : NativeLibraryLookup.UnixDlAddr;
++    }
++
++    /// <summary>
++    /// Whether this process is an Apple mobile platform: iOS, tvOS or watchOS, none of which ships libdl.
++    /// </summary>
++    /// <remarks>
++    /// macOS is deliberately not here. The engine is not shipped on macOS, and its <c>dladdr</c> would have to load
++    /// libSystem instead of libdl — a different change with a different risk, made when something needs it.
++    /// </remarks>
++    internal static bool IsAppleMobile()
++        => OperatingSystem.IsIOS() || OperatingSystem.IsTvOS() || OperatingSystem.IsWatchOS();
++}
+diff --git a/engine/Ome.Engine.Frontend/OwnLibrary.cs b/engine/Ome.Engine.Frontend/OwnLibrary.cs
+index 1addc5c..7194384 100644
+--- a/engine/Ome.Engine.Frontend/OwnLibrary.cs
++++ b/engine/Ome.Engine.Frontend/OwnLibrary.cs
+@@ -13,11 +13,26 @@ internal static class OwnLibrary
+     public static string? Directory => Folder.Value;
+ 
+     private static string? Find()
++        => Locate(RuntimeFeature.IsDynamicCodeSupported, OperatingSystem.IsWindows(), NativeImageLocation.IsAppleMobile());
++
++    /// <summary>
++    /// The lookup these platform facts lead to, or null when there is nothing to look up. Separate from <see cref="Find"/>
++    /// so a development host can check the table — in particular that an Apple mobile build never reaches
++    /// <see cref="UnixPath"/>, whose library iOS does not have.
++    /// </summary>
++    /// <remarks>
++    /// OME-iOS-ENGINE-PATCH: upstream called <see cref="UnixPath"/> for every non-Windows AOT run, and the engine always
++    /// runs AOT on iOS (<see cref="RuntimeFeature.IsDynamicCodeSupported"/> is false there), so the first FFmpeg lookup
++    /// reached the <c>libdl.so.2</c> import and threw. iOS has no such library and, once the shim is linked into the
++    /// app's image, no separate library folder either; the answer is null. Linux is unchanged.
++    /// </remarks>
++    internal static string? Locate(bool dynamicCodeSupported, bool isWindows, bool isAppleMobile)
+     {
+-        if (RuntimeFeature.IsDynamicCodeSupported) return null;
++        NativeLibraryLookup lookup = NativeImageLocation.Choose(dynamicCodeSupported, isWindows, isAppleMobile);
++        if (lookup == NativeLibraryLookup.None) return null;
+         // Under NativeAOT a type's handle is the address of its method table, which lies in the library's image.
+         nint address = typeof(OwnLibrary).TypeHandle.Value;
+-        string? path = OperatingSystem.IsWindows() ? WindowsPath(address) : UnixPath(address);
++        string? path = lookup == NativeLibraryLookup.WindowsModule ? WindowsPath(address) : UnixPath(address);
+         return path == null ? null : Path.GetDirectoryName(path);
+     }
+ 

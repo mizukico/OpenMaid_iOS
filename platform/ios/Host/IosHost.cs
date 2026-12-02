@@ -65,6 +65,29 @@ public static class IosHost
         foreach (string line in layout.Describe()) platform.Log.Info("layout", line);
         platform.Log.Info("layout", $"bundle-probe={bundleWritable} ({probeEvidence})");
 
+        // How the engine was loaded, as the first thing after the layout: a device report has to tell "the engine was
+        // never loaded" (no [engine] line) from "it loaded and then failed" (lines, then a crash).
+        EngineIntegration.LogStartup(platform.Log);
+
+        // The game library asks this process whether it actually carries an engine (W101): registering here, after the
+        // layout and the engine lines, means the answer is available as soon as a game can be picked.
+        EngineLaunchHost.Register(platform.Log);
+
+        // M3: the entry ran before this code existed (Godot calls it, then loads the scene), so the module initializer
+        // left `stage=engine-entry-enter` in boot.log; writing `stage=main-ready` now is what tells "the entry completed"
+        // apart from "the entry began and then died". The app log gets the same fact with the session id.
+        BootMarkers.OnMainReady();
+        platform.Log.Info("engine", $"session={EngineLaunchSession.Id}");
+        platform.Log.Info("engine", EngineLaunchText.MainEntered(EngineLaunchSession.Id));
+
+        // The baseline performance line (W113): peak memory so far, plus zeroed percentiles until frames arrive.
+        PerformanceReporter.Log(platform.Log, force: true);
+
+        // The prologue's two run-time-only facts (W116): armed by the shell just before the prologue starts, then written
+        // once. Not a per-frame channel: the prologue is a boot problem and the log must stay readable.
+        Prologue = new PrologueTrace((level, line) => platform.Log.Write(level, "prologue", line));
+        PrologueTraceHost.Attach(Prologue);
+
         // One flush, several sources: Godot's paused notification, focus loss, the native bridge, and the host's quit.
         // The steps are idempotent; the flush guarantees the schedule.
         var flush = new SuspensionFlush((level, line) => platform.Log.Write(level, "flush", line));
@@ -107,6 +130,41 @@ public static class IosHost
     /// <summary>The build stamp and data version a report quotes.</summary>
     public static BuildStamp? Stamp => Diagnostics?.Stamp;
 
+    /// <summary>The prologue trace (W116); null until the platform layer starts.</summary>
+    public static PrologueTrace? Prologue { get; private set; }
+
+    /// <summary>
+    /// The VM sink composed with the prologue trace: pass it where the VM's <c>ITraceSink</c> already goes.
+    /// </summary>
+    /// <param name="inner">The sink the shell already uses, or null.</param>
+    public static Ome.Engine.Diagnostics.ITraceSink? PrologueSink(Ome.Engine.Diagnostics.ITraceSink? inner = null)
+        => PrologueTraceHost.ComposeSink(Prologue, inner);
+
+    /// <summary>
+    /// The graphics <c>OpTrace</c> composed with the prologue trace: it records the picture behind global 12613 and checks
+    /// that <c>set-texture</c> id 43 resolves to SO020A.AGF.
+    /// </summary>
+    /// <param name="inner">The op trace the shell already assigns, or null.</param>
+    public static Action<string>? PrologueOps(Action<string>? inner = null)
+        => PrologueTraceHost.ComposeOps(Prologue, inner);
+
+    /// <summary>Arms the jump line: the next call-script the VM dispatches is TITLE's way into the prologue.</summary>
+    public static void BeginPrologue()
+    {
+        if (Prologue is { } trace)
+        {
+            trace.Checkpoint(PrologueCheckpoint.ScriptLoad, true, "prologue requested");
+            PrologueTraceHost.Begin(trace);
+        }
+    }
+
+    /// <summary>Reports one prologue beat (the shell calls this when its own step passes or fails).</summary>
+    /// <param name="checkpoint">Which beat.</param>
+    /// <param name="ok">Whether it passed.</param>
+    /// <param name="detail">What was seen.</param>
+    public static void ReportPrologueCheckpoint(PrologueCheckpoint checkpoint, bool ok, string? detail = null)
+        => Prologue?.Checkpoint(checkpoint, ok, detail);
+
     /// <summary>Attaches the imported game's identity to <c>build.txt</c> (e.g. <c>SYS4438/v2.00/APPEND01-03</c>).</summary>
     public static void AttachGame(string dataVersion) => Diagnostics?.AttachGame(dataVersion);
 
@@ -125,7 +183,28 @@ public static class IosHost
 
     /// <summary>Asks for a frame: the manual trigger, and the assertion path.</summary>
     public static void RequestCapture(CaptureTrigger trigger, string? reason = null)
-        => Diagnostics?.RequestCapture(trigger, reason);
+    {
+        Diagnostics?.RequestCapture(trigger, reason);
+        // A capture is the moment a report is made: the numbers go with it.
+        if (Platform is not null) PerformanceReporter.Log(Platform.Log, force: true);
+    }
+
+    /// <summary>Records one rendered frame's total time, for the p95 the budget judges.</summary>
+    /// <param name="milliseconds">Frame time in milliseconds.</param>
+    public static void RecordFrameTime(double milliseconds) => PerformanceReporter.Counters.RecordFrame(milliseconds);
+
+    /// <summary>Records the decode part of one movie frame (the contract's ≤8 ms budget).</summary>
+    /// <param name="milliseconds">Decode time in milliseconds.</param>
+    public static void RecordMovieDecodeTime(double milliseconds) =>
+        PerformanceReporter.Counters.RecordMovieDecode(milliseconds);
+
+    /// <summary>Records one picture's decode plus texture upload (the 1024×576 ≤40/≤60 ms target).</summary>
+    /// <param name="milliseconds">Decode plus upload, in milliseconds.</param>
+    public static void RecordTextureUploadTime(double milliseconds) =>
+        PerformanceReporter.Counters.RecordTextureUpload(milliseconds);
+
+    /// <summary>Takes a memory reading and prints the performance line when the interval allows.</summary>
+    public static void SamplePerformance() => PerformanceReporter.Log(Platform!.Log);
 
     /// <summary>Records an assertion: logged, and a frame is requested so the scene is captured with it.</summary>
     public static void RecordAssertion(string message) => Diagnostics?.RecordAssertion(message);
@@ -188,12 +267,21 @@ public static class IosHost
     /// <summary>Puts the console back and closes both logs; the host calls this from <c>Main._ExitTree</c> or its quit path.</summary>
     public static void Stop()
     {
+        // The library must not be left holding a launcher for a platform layer that has stopped.
+        EngineLaunchHost.Unregister();
         Flush?.Request("host.stop");
         _consoleRedirect?.Dispose();
         _consoleRedirect = null;
+        // Last numbers before the log closes (peak memory especially: it is a high-water mark).
+        if (Platform is not null) PerformanceReporter.Log(Platform.Log, force: true);
         Diagnostics?.Dispose();
         Diagnostics = null;
         Platform?.Log.Close();
+        // Clear the state so a later Start() really starts again: keeping Platform non-null made Start() return early,
+        // and the launcher then stayed unregistered for the rest of the process (the library's yellow state for ever).
+        Platform = null!;
+        Layout = null!;
+        Flush = null;
     }
 
     private static string? GameIdFrom(IReadOnlyList<string> commandLine)

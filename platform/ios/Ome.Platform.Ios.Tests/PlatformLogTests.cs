@@ -15,9 +15,9 @@ public sealed class PlatformLogTests
         log.Close();
 
         string text = File.ReadAllText(log.FilePath);
-        Assert.Contains("[INFO] startup: engine ready", text, StringComparison.Ordinal);
-        Assert.Contains("[WARNING] text: no font family", text, StringComparison.Ordinal);
-        Assert.Contains("[ERROR] assets: SYS4INI.BIN missing", text, StringComparison.Ordinal);
+        Assert.Contains("[INFO] [startup] engine ready", text, StringComparison.Ordinal);
+        Assert.Contains("[WARNING] [text] no font family", text, StringComparison.Ordinal);
+        Assert.Contains("[ERROR] [assets] SYS4INI.BIN missing", text, StringComparison.Ordinal);
     }
 
     [Fact]
