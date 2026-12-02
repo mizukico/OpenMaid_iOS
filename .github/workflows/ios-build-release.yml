@@ -198,13 +198,17 @@ jobs:
           ls -l relink-materials
           gh release upload "$TAG" relink-materials/* --clobber
           # 哈希不是恒定量：发布说明里钉住 run id，用户按该 run 的 ARTIFACTS.txt 核对。
-          cat > relink-notes.md <<EOF
+          # 说明里的反引号必须用 quoted heredoc：未加引号的 heredoc 会把 `xxx` 当命令替换，
+          # 上一版就是这么把三个文件名吃掉、发布说明变成「发布：、、。」的。
+          cat > relink-notes.md <<'EOF'
           未签名 IPA，需自行重签（SideStore / LiveContainer）。只含引擎与外壳，不含任何游戏数据。
 
           LGPL 重链接材料与本次 IPA 一起发布：`ome-ios-ffmpeg-8.1.3-arm64-lgpl-static.tar.gz`、`RELINK-CHECK.txt`、`ARTIFACTS.txt`。
-          来源 ios-ffmpeg run \`$RUN_ID\`，commit \`$TARGET_SHA\`。
-          注意：\`.a\` 归档内含时间戳，字节每轮不同——请按该 run 的 \`ARTIFACTS.txt\` 里的 SHA256 核对，不要把哈希当恒定量。
+          来源 ios-ffmpeg run __RUN_ID__，commit __TARGET_SHA__。
+          注意：`.a` 归档内含时间戳，字节每轮不同——请按该 run 的 `ARTIFACTS.txt` 里的 SHA256 核对，不要把哈希当恒定量。
           EOF
+          sed -i '' "s/__RUN_ID__/${RUN_ID}/; s/__TARGET_SHA__/${TARGET_SHA}/" relink-notes.md
+          cat relink-notes.md
           gh release edit "$TAG" --notes-file relink-notes.md
           {
             echo "### FFmpeg relink materials"
