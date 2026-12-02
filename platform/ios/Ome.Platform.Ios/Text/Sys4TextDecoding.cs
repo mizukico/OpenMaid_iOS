@@ -32,6 +32,8 @@ public static class Sys4TextDecoding
 {
     private static readonly Lazy<Encoding> Gbk = new(() => Create(936));
     private static readonly Lazy<Encoding> Cp932 = new(() => Create(932));
+    private static readonly Lazy<Encoding> GbkStrict = new(() => CreateStrict(936));
+    private static readonly Lazy<Encoding> Cp932Strict = new(() => CreateStrict(932));
 
     static Sys4TextDecoding()
     {
@@ -72,6 +74,31 @@ public static class Sys4TextDecoding
         return Decode(archiveBytes, Sys4TextLayer.Archive);
     }
 
+    /// <summary>
+    /// Strict decode: fails instead of substituting replacement characters. Used where "is this really text" must be
+    /// answered (the archive-fallback note), not for rendering.
+    /// </summary>
+    /// <param name="operandBytes">The operand bytes after the script codec's XOR.</param>
+    /// <param name="layer">Where those bytes were read from.</param>
+    /// <param name="text">The decoded text when it succeeds; empty otherwise.</param>
+    /// <returns><c>true</c> when every byte is valid in that layer's encoding.</returns>
+    public static bool TryDecodeStrict(ReadOnlySpan<byte> operandBytes, Sys4TextLayer layer, out string text)
+    {
+        try
+        {
+            text = (layer == Sys4TextLayer.Loose ? GbkStrict.Value : Cp932Strict.Value).GetString(operandBytes);
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            text = string.Empty;
+            return false;
+        }
+    }
+
     private static Encoding Create(int codePage) =>
         Encoding.GetEncoding(codePage, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback);
+
+    private static Encoding CreateStrict(int codePage) =>
+        Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
 }

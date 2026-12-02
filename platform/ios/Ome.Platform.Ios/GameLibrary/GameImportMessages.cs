@@ -13,13 +13,13 @@ public static class GameImportMessages
 
     /// <summary>Told to the user when some scripts exist only in the archives: their text will stay Japanese.</summary>
     public const string ArchiveFallbackJapanese =
-        "这份数据的散文件不完整：缺失的脚本会从归档读取原文，相关对话将显示日文（不是中文汉化）。";
+        "这份数据的散文件不完整，且缺少的脚本在归档里确有正文：这部分内容汉化没有覆盖，会显示日文原文（不是导入出错）。";
 
-    /// <summary>The message for "N scripts have no loose file, so they will render the CP932 original".</summary>
-    /// <param name="missingLooseScripts">How many script records the archives hold but the game root does not.</param>
+    /// <summary>The message for "N archive-only scripts really carry text, so they will render the CP932 original".</summary>
+    /// <param name="missingLooseScripts">How many archive-only scripts actually contain inline text.</param>
     /// <returns>The message to show next to the import result.</returns>
     public static string ForArchiveFallback(int missingLooseScripts) =>
-        $"{missingLooseScripts} 个脚本只在归档里（无散文件）：这些脚本的正文会显示日文原文，不是中文。";
+        $"{missingLooseScripts} 个脚本没有散文件、但归档里确有正文：这部分内容汉化没有覆盖，会按日文原文显示（不是导入出错）。";
 
     /// <summary>The message for the first required failure, or an empty string when nothing required failed.</summary>
     /// <param name="failed">Required failures in check order; only the first one is used.</param>

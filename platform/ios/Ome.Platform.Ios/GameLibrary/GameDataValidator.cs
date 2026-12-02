@@ -149,7 +149,10 @@ public static class GameDataValidator
             }
         }
 
-        // ---- how many scripts will fall back to the archive original (their text stays Japanese)
+        // ---- how many scripts will fall back to an archive copy that really has text (they will show Japanese).
+        //      A script without a loose file is NOT reported by itself: most archive-only scripts are pure logic and
+        //      carry no strings at all (audit #W72: 0 CP932 and 0 GBK hits across all 87 of them), so claiming they
+        //      "will show Japanese" would mislead the user.
         if (indexCatalog is not null)
         {
             var looseNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -157,12 +160,30 @@ public static class GameDataValidator
             {
                 looseNames.Add(Path.GetFileName(file));
             }
-            int missingLoose = indexCatalog.Records.Count(r =>
-                r.Name != "@" && r.Name.EndsWith(".BIN", StringComparison.OrdinalIgnoreCase) &&
-                !looseNames.Contains(r.Name));
-            if (missingLoose > 0)
+
+            int withText = 0;
+            foreach (Sys4CatalogRecord record in indexCatalog.Records)
             {
-                notes.Add(GameImportMessages.ForArchiveFallback(missingLoose));
+                if (record.Name == "@" || !record.Name.EndsWith(".BIN", StringComparison.OrdinalIgnoreCase) ||
+                    looseNames.Contains(record.Name) || record.ArchiveId < 0 ||
+                    record.ArchiveId >= indexCatalog.Archives.Count)
+                {
+                    continue;
+                }
+                string archivePath = Path.Combine(root, indexCatalog.Archives[record.ArchiveId]);
+                if (!File.Exists(archivePath))
+                {
+                    continue;
+                }
+                byte[] slice = ReadSlice(archivePath, record.Offset, record.Size);
+                if (Sys4ScriptStrings.HasDisplayableText(slice))
+                {
+                    withText++;
+                }
+            }
+            if (withText > 0)
+            {
+                notes.Add(GameImportMessages.ForArchiveFallback(withText));
             }
         }
 
@@ -315,8 +336,7 @@ public static class GameDataValidator
         return info.Exists ? info.Length : null;
     }
 
-    private static byte[] ReadHead(string path, int count)
-    {
+    private static byte[] ReadHead(string path, int count)    {
         byte[] buffer = new byte[count];
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         int read = 0;
@@ -330,6 +350,29 @@ public static class GameDataValidator
             read += n;
         }
         return read == count ? buffer : buffer[..read];
+    }
+
+    /// <summary>Reads one archive slice (a resource), used to see whether an archive-only script carries text.</summary>
+    private static byte[] ReadSlice(string path, long offset, long size)
+    {
+        if (size <= 0 || size > int.MaxValue)
+        {
+            return Array.Empty<byte>();
+        }
+        byte[] buffer = new byte[size];
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        stream.Seek(offset, SeekOrigin.Begin);
+        int read = 0;
+        while (read < buffer.Length)
+        {
+            int n = stream.Read(buffer, read, buffer.Length - read);
+            if (n == 0)
+            {
+                break;
+            }
+            read += n;
+        }
+        return read == buffer.Length ? buffer : buffer[..read];
     }
 
     private static string Sha256Of(string path)

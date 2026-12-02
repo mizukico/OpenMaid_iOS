@@ -119,7 +119,7 @@ public sealed class AppendLayerTests
     {
         using var dir = new TempDir();
         dir.WriteIdentity();
-        dir.Write("APPEND09.AAI", AaiCatalog.Build([("$9$SC0000.BIN", offset: 100, size: 100)], "APPEND09.ALF"));
+        dir.Write("APPEND09.AAI", AaiCatalog.Build([("$9$SC0000.BIN", 100, 100)], "APPEND09.ALF"));
         dir.WriteSparse("APPEND09.ALF", 50);
 
         GameDataValidationResult result = GameDataValidator.Validate(dir.Path);

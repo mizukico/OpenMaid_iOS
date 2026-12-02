@@ -61,8 +61,10 @@ public sealed class Sys4TextDecodingTests
     public void ImportTellsTheUserThatArchiveFallbackShowsJapanese()
     {
         string message = GameImportMessages.ForArchiveFallback(87);
-        Assert.Contains("87 个脚本只在归档里", message);
+        Assert.Contains("87 个脚本没有散文件", message);
+        Assert.Contains("汉化没有覆盖", message);
         Assert.Contains("日文", message);
-        Assert.Contains("日文", GameImportMessages.ArchiveFallbackJapanese);
+        Assert.Contains("不是导入出错", message);
+        Assert.Contains("汉化没有覆盖", GameImportMessages.ArchiveFallbackJapanese);
     }
 }
