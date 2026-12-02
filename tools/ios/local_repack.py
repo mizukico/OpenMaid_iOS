@@ -72,8 +72,10 @@ def run_gates(ipa_path: str, allow_failures: bool) -> tuple[list[dict], int]:
             print(f"warn: {tool} not found, gate skipped")
             continue
         proc = subprocess.run([python, script, ipa_path], capture_output=True, text=True)
-        summary = [line for line in (proc.stdout or "").splitlines() if line.startswith(label + ":")]
-        text = summary[0] if summary else f"{label}: no summary line"
+        output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        summary = [line.strip() for line in output.splitlines()
+                   if line.strip().startswith(label + ":") or line.strip().startswith("result:")]
+        text = summary[-1] if summary else f"{label}: no summary line (exit {proc.returncode})"
         print(text)
         records.append({"tool": tool, "exitCode": proc.returncode, "summary": text})
         if proc.returncode != 0:
