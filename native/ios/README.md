@@ -12,6 +12,7 @@
 | `relink-check.sh` | 用产出的材料真的链接一个 arm64 iOS Mach-O，证明可重链接 |
 | `link-manifest.py` | 从发布 tarball 里读出符号/组件/Mach-O 事实（LLVM 工具即可，任意平台），生成链接清单 |
 | `published-relink-check.sh` | 对**已发布**的 tarball 做一次重链接 + 5 条 grep 硬断言（macOS） |
+| `MEDIA-REQUIREMENTS.md` | 组件白名单的实测依据（游戏实际片源是什么编码，为什么不含 mpeg2video） |
 | `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact；`workflow_dispatch` 时另外对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
 
 ## 工具链口径
