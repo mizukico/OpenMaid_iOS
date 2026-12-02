@@ -1,0 +1,122 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Godot;
+
+namespace IosShell;
+
+/// <summary>
+/// The iOS shell's first scene: it reports what it found, then either starts the engine or says what is missing.
+/// It compiles and runs without the engine (stage 1), so a shell-only build proves the launch path on the phone;
+/// the game stage drops the same scene into the staged engine project, where <c>res://Main.tscn</c> exists.
+/// </summary>
+/// <remarks>
+/// The two facts it checks are the two ways a device build looks broken in exactly the same way — a black screen:
+/// the engine scene is not in the package (staging/export mistake), or the game data is not in the sandbox
+/// (provisioning mistake). It checks the catalog the engine itself looks for (<c>SYS4INI.BIN</c>, case-insensitive,
+/// as <c>InstallFileNames</c> does) rather than guessing from the folder name.
+/// </remarks>
+public partial class IosBoot : Control
+{
+    /// <summary>The engine's main scene inside the package, put there by the game stage's staging step.</summary>
+    private const string EngineScenePath = "res://Main.tscn";
+
+    /// <summary>The file that marks a game install's root; the engine refuses a root without it.</summary>
+    private const string CatalogName = "SYS4INI.BIN";
+
+    private Label _status = null!;
+    private RichTextLabel _detail = null!;
+
+    public override void _Ready()
+    {
+        // A 4:3 landscape game: fix this before the engine measures anything.
+        DisplayServer.ScreenSetOrientation(DisplayServer.ScreenOrientation.Landscape);
+        _status = GetNode<Label>("Layout/Status");
+        _detail = GetNode<RichTextLabel>("Layout/Detail");
+
+        string[] args = OS.GetCmdlineUserArgs();
+        string? gameRoot = ArgumentValue(args, "--game-root");
+        bool engineShipped = ResourceLoader.Exists(EngineScenePath);
+        bool dataReady = gameRoot is { Length: > 0 } && HasCatalog(gameRoot);
+
+        if (engineShipped && dataReady)
+        {
+            StartEngine();
+            return;
+        }
+
+        var lines = new List<string>
+        {
+            $"壳：{ProjectSettings.GetSetting("application/config/name").AsString()}"
+                + $"（程序集 {typeof(IosBoot).Assembly.GetName().Name}）",
+            $"引擎主场景 {EngineScenePath}：{(engineShipped ? "已包含" : "缺失")}",
+            $"游戏数据 --game-root={gameRoot ?? "<未指定>"}："
+                + (dataReady ? $"找到 {CatalogName}" : "不可用"),
+            $"user:// = {ProjectSettings.GlobalizePath("user://")}",
+            "",
+        };
+        if (!engineShipped)
+        {
+            _status.Text = "壳已启动：这个包还没有引擎";
+            lines.Add("这是壳单独导出（阶段 1）的预期结果：包里没有 Main.tscn，也没有引擎程序集。");
+            lines.Add("要看引擎：按 GAME-SHELL.md §5 第 2 步导出游戏阶段，壳会自动把 Main.tscn 拉起来。");
+        }
+        else
+        {
+            _status.Text = "壳已启动：缺少游戏数据";
+            lines.Add("包里已有引擎，但 --game-root 指向的目录不存在，或其中没有 " + CatalogName + "。");
+            lines.Add("iOS 上这份数据由 platform/ios 的运行时放进沙盒并把 --game-root 传进来；壳本身不搬数据。");
+            lines.Add("命令行可覆盖：--game-root <含 " + CatalogName + " 的目录>。");
+        }
+        _detail.Text = string.Join('\n', lines);
+    }
+
+    /// <summary>Instantiates the engine scene as a child and hides the shell's own UI.</summary>
+    private void StartEngine()
+    {
+        PackedScene? scene = GD.Load<PackedScene>(EngineScenePath);
+        if (scene == null)
+        {
+            _status.Text = "引擎主场景无法载入";
+            _detail.Text = $"{EngineScenePath} 存在但载入失败：查看 logcat/Console 里的 Godot 错误。";
+            return;
+        }
+        AddChild(scene.Instantiate());
+        GetNode<Control>("Layout").Visible = false;
+        GetNode<ColorRect>("Background").Visible = false;
+        // The engine draws and handles input from here on; the shell must not eat either.
+        MouseFilter = MouseFilterEnum.Ignore;
+        SetProcess(false);
+        _status.Text = "引擎已启动";
+    }
+
+    /// <summary>The value of <c>--flag value</c>, as the engine's own argument reader takes it.</summary>
+    private static string? ArgumentValue(string[] args, string flag)
+    {
+        for (int index = 0; index < args.Length - 1; index++)
+            if (args[index] == flag)
+                return args[index + 1];
+        return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="root"/> holds the install's catalog. iOS file systems match case, and an install a
+    /// translation touched can carry <c>SYS4INI.bin</c>, so the lookup ignores case exactly as the engine does.
+    /// </summary>
+    private static bool HasCatalog(string root)
+    {
+        if (!Directory.Exists(root)) return false;
+        if (File.Exists(Path.Combine(root, CatalogName))) return true;
+        try
+        {
+            foreach (string path in Directory.EnumerateFiles(root))
+                if (string.Equals(Path.GetFileName(path), CatalogName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        return false;
+    }
+}

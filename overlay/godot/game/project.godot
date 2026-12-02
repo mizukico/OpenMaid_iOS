@@ -1,0 +1,30 @@
+; The staged game project's config: the upstream project.godot plus the iOS-only differences, nothing else.
+;
+; Differences from upstream/godot/project.godot (a comment there marks the same two lines):
+;   run/main_scene       Main.tscn -> IosBoot.tscn   (the shell scene, which then instantiates Main.tscn)
+;   display/window/handheld/orientation = 0          (landscape; upstream never states it, Godot's default is portrait)
+; Everything else is copied verbatim so the game reads the same settings on the phone as on the desktop.
+; The staging step of the build replaces the upstream file with this one; the build script should diff the two
+; files and fail on any other difference, so upstream additions cannot be silently dropped (GAME-SHELL.md §6).
+config_version=5
+
+[application]
+
+config/icon="res://assets/ome-icon.svg"
+config/name="Open Maid Engine"
+run/main_scene="res://IosBoot.tscn"
+run/flush_stdout_on_print=true
+
+[display]
+
+window/size/viewport_width=640
+window/size/viewport_height=480
+window/handheld/orientation=0
+
+[dotnet]
+
+project/assembly_name="OME"
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)

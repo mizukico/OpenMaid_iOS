@@ -1,0 +1,18 @@
+<Project Sdk="Godot.NET.Sdk/4.7.0">
+
+  <!-- Stage 1 of the iOS shell: no engine reference, so it builds and exports on its own (GAME-SHELL.md §5).
+       Godot takes the assembly name from project.godot (IosShell); the SDK's default Compile globbing picks up
+       Ios/Shell/*.cs, so there is no ItemGroup here on purpose. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+    <RootNamespace>IosShell</RootNamespace>
+    <AssemblyName>IosShell</AssemblyName>
+    <!-- The same AOT/trimming analyzers the game project turns on, so a call stage 1 allows cannot become an
+         error only after the engine is linked in. -->
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+  </PropertyGroup>
+
+</Project>
