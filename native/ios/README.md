@@ -71,7 +71,7 @@ OGG/Vorbis 与 WAV 不走 FFmpeg，走 Godot 原生解码器。模块是否真�
 python3 tools/ios/check-ipa-audio.py dist/OpenMaidSpike-release.ipa
 ```
 
-它搜主可执行文件与 framework 二进制里的模块特征串/类名（`vorbis_synthesis_idheader`、`AudioStreamOggVorbis`、`OggPacketSequence`、`AudioStreamWAV`），全 PASS 才返回 0。理由与源码证据见 `native/ios/AGF-DECODE-NOTES.md` 同类说明：官方 4.7 模板默认包含该模块，不需要改任何导出配置。
+它搜主可执行文件与 framework 二进制里的模块特征串/类名（`vorbis_synthesis_idheader`、`AudioStreamOggVorbis`、`OggPacketSequence`、`AudioStreamWAV`），全 PASS 才返回 0。依据：Godot 4.7 的 `modules/vorbis/config.py` 与 `modules/ogg/config.py` 对所有平台 `can_build=True`，`SConstruct` 里模块开关默认跟随该值，官方 4.7 模板按默认模块集构建 —— 所以不需要改任何导出配置；模板一旦被裁剪，检查会立刻 FAIL。
 
 ## 脚本自己会检查什么
 
