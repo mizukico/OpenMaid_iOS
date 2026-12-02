@@ -58,12 +58,19 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      # NativeAOT 面向 ios-arm64 需要 iOS workload（ilc 的 iOS runtime pack 由它提供）。装上并记录版本，
-      # 让 build-info 可以回指这次到底用了什么。
-      - name: Install the .NET iOS workload (NativeAOT target)
+      # NativeAOT 面向 ios-arm64 需要 iOS workload（ilc 的 iOS runtime pack 由它提供）。
+      # 必须在上游目录里装：仓库根没有 global.json，那里解析到的是 runner 镜像自带的 11.x SDK，
+      # 上一轮就是这么把 workload 装进了 11.0.100，而 publish 用的是 upstream/global.json 钉住的
+      # 10.0.404 —— workload 对不上，导出阶段的 dotnet publish 直接失败。
+      - name: Install the .NET iOS workload for the pinned SDK
+        working-directory: upstream
         run: |
-          dotnet workload list || true
-          dotnet workload install ios || true
+          set -euo pipefail
+          RESOLVED="$(dotnet --version)"
+          echo "pinned SDK in upstream/: $RESOLVED"
+          test "$RESOLVED" = "$DOTNET_VERSION"
+          dotnet workload install ios
+          echo "workloads for $RESOLVED:"
           dotnet workload list
 
       - name: Toolchain self-proof

@@ -126,6 +126,29 @@ echo "== dotnet build ($XCODE_CONFIGURATION) =="
 ( cd "$PROJECT_DIR" && dotnet build "$PROJECT_FILE" -c "$XCODE_CONFIGURATION" -v minimal ) \
   2>&1 | tee "$LOG_DIR/dotnet-build.log"
 
+# --- 2b. The engine's NativeAOT publish, run here as its own step so a publish failure is visible in
+#         this log instead of only in Godot's MSBuild panel ("Failed to build project. Check MSBuild
+#         panel for details." is all the exporter prints). Steps 1-2 of ENGINE-INTEGRATION §4.1, and
+#         the first place a wrong workload, a missing iOS runtime pack or an AOT error shows up. -----
+ENGINE_PUBLISH_DIR=""
+if [[ "$PROJECT_KIND" == "engine" ]]; then
+  ENGINE_PUBLISH_DIR="$OUT_DIR/engine-publish/ios-arm64"
+  rm -rf "$OUT_DIR/engine-publish"
+  mkdir -p "$ENGINE_PUBLISH_DIR"
+  echo "== dotnet publish (NativeAOT, ios-arm64) =="
+  ( cd "$PROJECT_DIR" && dotnet publish "$PROJECT_FILE" -c ExportRelease -r ios-arm64 --self-contained true \
+      -p:GodotTargetPlatform=ios -p:PublishAot=true -p:NativeLib=Shared \
+      -p:DebugType=None -p:DebugSymbols=false \
+      -o "$ENGINE_PUBLISH_DIR" ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
+  if [[ ! -f "$ENGINE_PUBLISH_DIR/OME.dylib" ]]; then
+    echo "error: the NativeAOT publish wrote no OME.dylib into $ENGINE_PUBLISH_DIR" >&2
+    ls -l "$ENGINE_PUBLISH_DIR" >&2 || true
+    exit 1
+  fi
+  echo "published: $ENGINE_PUBLISH_DIR/OME.dylib ($(wc -c <"$ENGINE_PUBLISH_DIR/OME.dylib" | tr -d ' ') bytes)"
+  file "$ENGINE_PUBLISH_DIR/OME.dylib"
+fi
+
 # --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
 #        project into the *parent* directory of the export path (dest_dir = p_path.get_base_dir())
 #        and names the .xcodeproj after the file's base name, so only the base name matters. ------
@@ -203,8 +226,9 @@ if [[ "$PROJECT_KIND" == "engine" ]]; then
   # Prefer the copy inside the xcframework: that is the object the app embeds.
   for candidate in \
     "$(find "$XCODE_DIR" -path '*_aot.xcframework*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
-    "$(find "$PROJECT_DIR" -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)" \
-    "$(find "$OUT_DIR" -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)"; do
+    "$(find "$PROJECT_DIR" -path '*.godot*' -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)" \
+    "$ENGINE_PUBLISH_DIR/OME.dylib" \
+    "$(find "$PROJECT_DIR" -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)"; do
     if [[ -n "$candidate" ]]; then
       ENGINE_DYLIB="$candidate"
       break
