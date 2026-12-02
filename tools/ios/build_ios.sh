@@ -173,12 +173,13 @@ if [[ "$PROJECT_KIND" == "engine" ]]; then
   # The AOT analyzer stays off through the project property that tools/ios/stage_engine.sh adds.
   ( cd "$PROJECT_DIR" && dotnet publish "$PROJECT_FILE" -c ExportRelease -r ios-arm64 --self-contained true \
       -p:GodotTargetPlatform=ios ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
-  ENGINE_PUBLISH_DIR="$PROJECT_DIR/bin/ExportRelease/net10.0/ios-arm64/publish"
-  if [[ ! -f "$ENGINE_PUBLISH_DIR/OME.dylib" ]]; then
-    echo "error: the NativeAOT publish wrote no OME.dylib under $ENGINE_PUBLISH_DIR" >&2
-    find "$PROJECT_DIR/bin" -name 'OME.*' -maxdepth 6 -print 2>/dev/null | head -n 20 >&2 || true
+  ENGINE_DYLIB_FOUND="$(cd "$PROJECT_DIR" && find bin -type f -name 'OME.dylib' -maxdepth 8 -print -quit 2>/dev/null || true)"
+  if [[ ! -f "$ENGINE_DYLIB_FOUND" ]]; then
+    echo "error: the NativeAOT publish wrote no OME.dylib under $PROJECT_DIR/bin" >&2
+    find "$PROJECT_DIR/bin" -name 'OME.*' -maxdepth 8 -print 2>/dev/null | head -n 20 >&2 || true
     exit 1
   fi
+  ENGINE_PUBLISH_DIR="$(dirname "$ENGINE_DYLIB_FOUND")"
   echo "published: $ENGINE_PUBLISH_DIR/OME.dylib ($(wc -c <"$ENGINE_PUBLISH_DIR/OME.dylib" | tr -d ' ') bytes)"
   file "$ENGINE_PUBLISH_DIR/OME.dylib"
 fi
