@@ -80,6 +80,9 @@ public static class IosHost
         platform.Log.Info("engine", $"session={EngineLaunchSession.Id}");
         platform.Log.Info("engine", EngineLaunchText.MainEntered(EngineLaunchSession.Id));
 
+        // The baseline performance line (W113): peak memory so far, plus zeroed percentiles until frames arrive.
+        PerformanceReporter.Log(platform.Log, force: true);
+
         // One flush, several sources: Godot's paused notification, focus loss, the native bridge, and the host's quit.
         // The steps are idempotent; the flush guarantees the schedule.
         var flush = new SuspensionFlush((level, line) => platform.Log.Write(level, "flush", line));
@@ -140,7 +143,28 @@ public static class IosHost
 
     /// <summary>Asks for a frame: the manual trigger, and the assertion path.</summary>
     public static void RequestCapture(CaptureTrigger trigger, string? reason = null)
-        => Diagnostics?.RequestCapture(trigger, reason);
+    {
+        Diagnostics?.RequestCapture(trigger, reason);
+        // A capture is the moment a report is made: the numbers go with it.
+        if (Platform is not null) PerformanceReporter.Log(Platform.Log, force: true);
+    }
+
+    /// <summary>Records one rendered frame's total time, for the p95 the budget judges.</summary>
+    /// <param name="milliseconds">Frame time in milliseconds.</param>
+    public static void RecordFrameTime(double milliseconds) => PerformanceReporter.Counters.RecordFrame(milliseconds);
+
+    /// <summary>Records the decode part of one movie frame (the contract's ≤8 ms budget).</summary>
+    /// <param name="milliseconds">Decode time in milliseconds.</param>
+    public static void RecordMovieDecodeTime(double milliseconds) =>
+        PerformanceReporter.Counters.RecordMovieDecode(milliseconds);
+
+    /// <summary>Records one picture's decode plus texture upload (the 1024×576 ≤40/≤60 ms target).</summary>
+    /// <param name="milliseconds">Decode plus upload, in milliseconds.</param>
+    public static void RecordTextureUploadTime(double milliseconds) =>
+        PerformanceReporter.Counters.RecordTextureUpload(milliseconds);
+
+    /// <summary>Takes a memory reading and prints the performance line when the interval allows.</summary>
+    public static void SamplePerformance() => PerformanceReporter.Log(Platform!.Log);
 
     /// <summary>Records an assertion: logged, and a frame is requested so the scene is captured with it.</summary>
     public static void RecordAssertion(string message) => Diagnostics?.RecordAssertion(message);
@@ -208,6 +232,8 @@ public static class IosHost
         Flush?.Request("host.stop");
         _consoleRedirect?.Dispose();
         _consoleRedirect = null;
+        // Last numbers before the log closes (peak memory especially: it is a high-water mark).
+        if (Platform is not null) PerformanceReporter.Log(Platform.Log, force: true);
         Diagnostics?.Dispose();
         Diagnostics = null;
         Platform?.Log.Close();
