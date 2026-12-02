@@ -228,14 +228,15 @@ EMBEDDED_SYMBOL=""
 if [[ "$PROJECT_KIND" == "engine" ]]; then
   mkdir -p "$SYMBOLS_DIR"
   # The exporter publishes the project itself and turns the AOT library into <Assembly>_aot.xcframework
-  # (ExportPlugin.cs:295-456). Which of the two shapes it uses - a framework's `OME` or a bare
-  # `OME.dylib` - is the exporter's business, so both are accepted and the one that is found is recorded.
-  # Prefer the copy inside the xcframework: that is the object the app embeds.
+  # (ExportPlugin.cs:295-456). The xcframework holds a device slice and a simulator slice
+  # (.../ios-arm64/ and .../ios-arm64_x86_64-simulator/, measured in run 46877663578), so the device
+  # slice is the one to prove: a simulator slice would say nothing about what the phone runs.
   for candidate in \
-    "$(find "$XCODE_DIR" -path '*_aot.xcframework*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
-    "$(find "$PROJECT_DIR" -path '*.godot*' -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)" \
+    "$(find "$XCODE_DIR" -path '*_aot.xcframework/ios-arm64/*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
+    "$(find "$XCODE_DIR" -path '*_aot.xcframework*' ! -path '*simulator*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
+    "$(find "$PROJECT_DIR" -path '*.godot*' ! -path '*simulator*' -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)" \
     "$ENGINE_PUBLISH_DIR/OME.dylib" \
-    "$(find "$PROJECT_DIR" -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)"; do
+    "$(find "$PROJECT_DIR" ! -path '*simulator*' -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)"; do
     if [[ -n "$candidate" ]]; then
       ENGINE_DYLIB="$candidate"
       break
@@ -252,6 +253,7 @@ if [[ "$PROJECT_KIND" == "engine" ]]; then
   echo "engine archs: ${ENGINE_ARCHS:-unknown}"
   if [[ "$ENGINE_ARCHS" != "arm64" ]]; then
     echo "error: $ENGINE_DYLIB is '${ENGINE_ARCHS:-unknown}', expected arm64 (a device build)." >&2
+    find "$XCODE_DIR" -path '*_aot.xcframework*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print >&2 || true
     exit 1
   fi
   if ! nm -gU "$ENGINE_DYLIB" > "$SYMBOLS_DIR/nm-engine-library.txt" 2>&1; then
