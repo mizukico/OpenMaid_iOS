@@ -41,8 +41,13 @@ internal static class ShellSelfCheck
         {
             Font font = ShellTheme.Font;
             (int covered, int total) = ShellTheme.GlyphCount(font);
-            (int systemCovered, int systemTotal) = ShellTheme.GlyphCount(SystemProbe());
-            string systemName = SystemProbeName();
+            // The system font is only asked for, never created blind: an unresolved SystemFont would log a FreeType
+            // error for its empty path, which the headless gate rightly treats as a failure.
+            Font? system = ShellTheme.TrySystemFont();
+            (int systemCovered, int systemTotal) = system is null
+                ? (0, ShellTheme.GlyphProbe.Length)
+                : ShellTheme.GlyphCount(system);
+            string systemName = system is null ? "none" : DescribeFamily(system);
 
             var line = new StringBuilder(160);
             line.Append(Prefix)
@@ -157,23 +162,11 @@ internal static class ShellSelfCheck
         + "Required: SYSTEM4.BIN, SYS4INI.BIN, DATA1.ALF..DATA6.ALF, and APPEND0N.AAI with its APPEND0N.ALF.\n"
         + "The shell itself needs no game data to open; the library lists whatever is there and explains what is missing.";
 
-    private static Font SystemProbe()
+    private static string DescribeFamily(Font font)
     {
         try
         {
-            return new SystemFont { FontNames = ShellTheme.SystemNames, AllowSystemFallback = true };
-        }
-        catch (Exception)
-        {
-            return ShellTheme.Font;
-        }
-    }
-
-    private static string SystemProbeName()
-    {
-        try
-        {
-            string name = SystemProbe().GetFontName();
+            string name = font.GetFontName();
             return string.IsNullOrWhiteSpace(name) ? "?" : name;
         }
         catch (Exception)

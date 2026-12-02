@@ -92,14 +92,25 @@ class Checker:
             f"{catches} catch (Exception) blocks",
         )
         self.check(
-            "ShellTheme.Font falls back to a system font object",
-            re.search(r"get\s*\{\s*[\s\S]*?catch \(Exception[\s\S]*?_font = NewSystemFont\(\)", theme) is not None,
-            "Font getter catches and assigns NewSystemFont()",
+            "ShellTheme.Font falls back to the engine default object",
+            re.search(r"get\s*\{\s*[\s\S]*?catch \(Exception[\s\S]*?_font = EngineDefaultFont\(\)", theme) is not None,
+            "Font getter catches and assigns EngineDefaultFont()",
+        )
+        self.check(
+            "No SystemFont is created unless the platform resolves a real family",
+            "OS.GetSystemFontPath(" in theme and "return null;" in theme
+            and re.search(r"public static Font\? TrySystemFont\(\)[\s\S]{0,900}?return null;", theme) is not None,
+            "TrySystemFont() checks GetSystemFontPath and returns null",
+        )
+        self.check(
+            "The self-check probes the system font through the guarded lookup",
+            "ShellTheme.TrySystemFont()" in selfcheck and "new SystemFont" not in selfcheck,
+            "shell self-check has no SystemFont construction",
         )
         self.check(
             "ShellTheme resolves through FontSourcePolicy and always has a default",
-            "FontSourcePolicy.Decide" in theme and re.search(r"_ => system", theme) is not None,
-            "Decide(...) plus a '_ => system' default arm",
+            "FontSourcePolicy.Decide" in theme and re.search(r"default:[\s\S]{0,600}?EngineDefaultFont\(\)", theme) is not None,
+            "Decide(...) plus a default arm that keeps the engine font",
         )
         for member in ("HasCjk", "FamilyName", "GlyphCount", "Install"):
             self.check(
@@ -179,6 +190,33 @@ class Checker:
             )
         except FileNotFoundError:
             self.check("docs/SHELL-SMOKE.md documents the gate and the stubs", False, "missing docs/SHELL-SMOKE.md")
+
+        # 9. The in-app import: entry, picker fallback, staging copy, and the reference native bridge.
+        panel = self.read(str(shell / "ImportPanel.cs"))
+        self.check(
+            "ImportPanel has an ASCII [Import] entry and a picker fallback",
+            '"[Import]"' in panel and "[Use path]" in panel and "Engine.HasSingleton" in panel,
+            "[Import] + [Use path] + Engine.HasSingleton check",
+        )
+        self.check(
+            "The import runs off the render thread and is cancellable",
+            "Task.Run(" in panel and "CancellationTokenSource" in panel and "CallDeferred" in panel,
+            "worker copy + cancellation + deferred UI update",
+        )
+        importer = self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameImporter.cs")
+        self.check(
+            "The import stages, verifies, then renames (never a half install)",
+            ".importing-" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameImport.cs")
+            and "MoveDirectory" in importer and "verify(plan.Staging)" in importer,
+            "staging dir + verification + rename",
+        )
+        bridge = self.read("platform/ios/native/DocumentPicker/README.md")
+        self.check(
+            "The native folder picker is documented as a build dependency",
+            "UIDocumentPickerViewController" in bridge and "UIFileSharingEnabled" in bridge
+            and "reference implementation" in bridge,
+            "bridge contract, plist keys, and its status",
+        )
 
         return self.report()
 
