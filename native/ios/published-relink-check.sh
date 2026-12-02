@@ -28,19 +28,23 @@ lib="$work/shipped/ome-ffmpeg/lib"
 say() { printf '%s\n' "$*" | tee -a "$report"; }
 
 # Every ABI export the shim promises, referenced by address: the linker must resolve all nine.
+# Signatures follow upstream/native/ome_movie_ffmpeg/ome_movie.h (ABI 4); only the addresses are
+# used here, so nothing is called.
 cat > "$work/abi_probe.c" <<'C'
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct ome_movie ome_movie;
+
 extern uint32_t ome_movie_abi_version(void);
-extern int32_t ome_movie_open(const uint8_t *, size_t, void **, void *, char *, size_t);
-extern int32_t ome_movie_seek(void *, double);
-extern int32_t ome_movie_decode_video(void *, double, void *, int32_t *, int32_t *);
-extern int32_t ome_movie_decode_audio(void *, double, void *, int32_t *, int32_t *);
-extern void ome_movie_close(void *);
-extern const char *ome_movie_last_error(void *);
-extern int32_t ome_sound_decode(const uint8_t *, size_t, void **, int32_t *, int32_t *, int32_t *);
-extern void ome_sound_free(void *);
+extern int32_t ome_movie_open(const uint8_t *, size_t, ome_movie **, void *, char *, size_t);
+extern int32_t ome_movie_seek(ome_movie *, int64_t);
+extern int32_t ome_movie_decode_video(ome_movie *, uint8_t *, size_t, int64_t *);
+extern int32_t ome_movie_decode_audio(ome_movie *, float *, size_t, int32_t *, int64_t *);
+extern void ome_movie_close(ome_movie *);
+extern const char *ome_movie_last_error(const ome_movie *);
+extern int32_t ome_sound_decode(const uint8_t *, size_t, int16_t **, void *, char *, size_t);
+extern void ome_sound_free(int16_t *);
 
 int main(void)
 {
