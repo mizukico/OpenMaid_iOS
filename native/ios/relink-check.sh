@@ -89,7 +89,7 @@ say "relink: OK"
 # without anyone having to run nm by hand.
 say "shim exports:"
 nm -gj "$relink_dir/libome_movie_ffmpeg.a" 2>/dev/null \
-    | sed 's/^_//' | grep '^ome_movie' | sort -u | tee -a "$report"
+    | sed 's/^_//' | grep -E '^ome_(movie|sound)' | sort -u | tee -a "$report"
 
 # --- The same link against the published tarball -----------------------------------------------
 # relink/ is a convenience copy that ships beside the tarball; what a third party downloads is the

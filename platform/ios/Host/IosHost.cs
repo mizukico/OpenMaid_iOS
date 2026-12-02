@@ -83,6 +83,9 @@ public static class IosHost
         diagnostics.Start();
         flush.Register("diagnostics", diagnostics.Flush, order: 800);
         diagnostics.Log.Write(LogLevel.Info, "diag", $"trace sink ready: {diagnostics.Root}");
+        // The frontend's diagnostics seam gets its host now (deferred registration: Main._Ready only wires triggers,
+        // and a capture asks for the host when a trigger fires, so the two need no ordering).
+        IosDiagnosticsHost.Register();
 
         // The native mount point: iOS's own application notifications drive the same state machine and flush. This
         // call also keeps the exported C symbol alive in the NativeAOT link.
