@@ -1,6 +1,6 @@
 using Ome.Platform.Ios;
 
-namespace Ome.Platform.Ios.Tests.GameLibrary;
+namespace Ome.Platform.Ios.Tests.Launch;
 
 /// <summary>
 /// M1: the green state must be earned by the engine, not by the process being AOT. Godot publishes the game project's own

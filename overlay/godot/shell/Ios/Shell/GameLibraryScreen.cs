@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using Godot;
 using Ome.Platform.Ios;
+using Ome.Platform.Ios.Media;
 
 namespace IosShell;
 
@@ -91,7 +92,7 @@ public partial class GameLibraryScreen : Control
         string state = entry.Ok ? "可用" : "不可用";
         header.AddChild(new Label
         {
-            Text = $"{entry.Id}  ·  {state}",
+            Text = $"{GameTitleProfile.DisplayName(entry)}  ·  {entry.Id}  ·  {state}",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         });
 
@@ -126,8 +127,13 @@ public partial class GameLibraryScreen : Control
     /// <summary>Selected: call the engine entry point and show exactly what came back.</summary>
     private void OnEntryActivated(GameLibraryEntry entry)
     {
+        // The picture budget is chosen by the work's identity before anything decodes a picture (the runtime's
+        // ImageBudget.DefaultProfile): 《魔导巧壳》 ships 2000×2000 pictures that arterial's threshold would downscale.
+        ImageProfile profile = GameTitleProfile.Apply(entry);
+        GD.Print($"[library] picture-profile={profile.Name} title={GameTitleProfile.DisplayName(entry)}");
+
         EngineLaunchResult result = GameLibraryFlow.Launch(entry, EngineLaunchBridge.Current);
-        _launch.Text = result.Detail is null ? result.Message : $"{result.Message}（{result.Detail}）";
+        _launch.Text = EngineLaunchText.Display(result);
         _launch.Modulate = result.Status switch
         {
             EngineLaunchStatus.Started => new Color(0.6f, 0.95f, 0.6f),

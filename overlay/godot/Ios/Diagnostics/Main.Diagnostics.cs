@@ -13,6 +13,37 @@ using Ome.Ios.Diagnostics;
 public partial class Main
 {
     private DiagnosticsTriggers? _diagnostics;
+    private bool _prologueOpsWired;
+
+    /// <summary>
+    /// Composes the prologue's graphics observation with the natives' existing op trace. <c>Graphics.OpTrace</c> is a
+    /// public settable action (<c>engine/Ome.Engine/Natives/Graphics.Surfaces.cs:47</c>), so this needs no patch: the
+    /// host's trace (<see cref="Ome.Platform.Ios.Host.IosHost.PrologueOps"/>) records the picture behind
+    /// <c>set-texture</c>, the <c>id=43 → SO020A.AGF</c> cross-check, <c>texture-load</c> and <c>draw</c>; the front
+    /// end's own observer sees the same lines to fill the round.
+    /// </summary>
+    /// <param name="observe">The front end's per-line observer, or null.</param>
+    internal void EnableIosPrologueOps(Action<string>? observe = null)
+    {
+        if (_prologueOpsWired || _graphics is null)
+        {
+            return;
+        }
+
+        _prologueOpsWired = true;
+        Action<string>? inner = _graphics.OpTrace;
+        if (observe is not null)
+        {
+            Action<string>? previous = inner;
+            inner = line =>
+            {
+                observe(line);
+                previous?.Invoke(line);
+            };
+        }
+
+        _graphics.OpTrace = Ome.Platform.Ios.Host.IosHost.PrologueOps(inner);
+    }
 
     /// <summary>
     /// Wire the three entry points of contract §6 to this running game. The host is a provider, not a value, because

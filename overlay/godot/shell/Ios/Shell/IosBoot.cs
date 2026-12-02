@@ -43,7 +43,7 @@ public partial class IosBoot : Control
 
         if (engineShipped && dataReady)
         {
-            StartEngine();
+            StartEngine(gameRoot!);
             return;
         }
 
@@ -107,7 +107,8 @@ public partial class IosBoot : Control
     private void OpenLibrary() => GetTree().ChangeSceneToFile("res://GameLibrary.tscn");
 
     /// <summary>Instantiates the engine scene as a child and hides the shell's own UI.</summary>
-    private void StartEngine()
+    /// <param name="gameRoot">The accepted game directory (the engine's <c>--game-root</c>).</param>
+    private void StartEngine(string gameRoot)
     {
         PackedScene? scene = GD.Load<PackedScene>(EngineScenePath);
         if (scene == null)
@@ -126,6 +127,15 @@ public partial class IosBoot : Control
         if (engine is Main main)
         {
             Ome.Ios.Diagnostics.IosDiagnosticsBootstrap.TryEnable(main);
+
+            // The picture budget follows the work's identity: 《创刻的脉动》 may decode up to 2048×1152 unchanged, while
+            // 《魔导巧壳》 ships 2000×2000 pictures, so one constant cannot serve both.
+            Ome.Platform.Ios.Media.ImageProfile profile = GameTitleProfile.ApplyRoot(gameRoot);
+            GD.Print($"[prologue] picture-profile={profile.Name} max-pixels={profile.MaxPixels} max-edge={profile.MaxLongEdge}");
+
+            // The prologue's six checkpoints: the shell measures the data-side beats and watches the VM's public trace
+            // state for the script entry, the picture loads and the first draw.
+            main.AddChild(new PrologueWatch(main, gameRoot));
         }
 #endif
         GetNode<Control>("Layout").Visible = false;

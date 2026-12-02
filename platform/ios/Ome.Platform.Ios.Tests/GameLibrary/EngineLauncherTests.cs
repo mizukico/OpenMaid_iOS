@@ -1,6 +1,6 @@
 using Ome.Platform.Ios;
 
-namespace Ome.Platform.Ios.Tests.GameLibrary;
+namespace Ome.Platform.Ios.Tests.Launch;
 
 /// <summary>
 /// The launcher the shell's four states hang off: every engine answer becomes one of the three fixed sentences, the same
