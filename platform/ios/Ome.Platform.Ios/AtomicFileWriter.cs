@@ -28,7 +28,7 @@ public static class AtomicFileWriter
                 stream.Write(bytes);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(staging, target, overwrite: true);
+            ReplaceWithRetry(staging, target);
         }
         finally
         {
@@ -40,6 +40,32 @@ public static class AtomicFileWriter
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 // Best effort: a stale .tmp file is inert.
+            }
+        }
+    }
+
+    /// <summary>
+    /// The rename that publishes the file, retried briefly: on Windows a reader that still holds the destination (a
+    /// tool, an antivirus scan, another copy of the app) makes the replace fail with a sharing violation, while on iOS
+    /// the rename simply succeeds. A save is written in the one window the app is about to lose, so a transient refusal
+    /// is worth a few milliseconds rather than a lost save.
+    /// </summary>
+    private static void ReplaceWithRetry(string staging, string target)
+    {
+        const int attempts = 20;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(staging, target, overwrite: true);
+                return;
+            }
+            catch (Exception error) when (
+                attempt < attempts && error is IOException or UnauthorizedAccessException)
+            {
+                // 5 ms, 10, 15 … capped: worst case about half a second, spent only when another handle holds the
+                // destination, which is exactly the moment abandoning the save would be worst.
+                Thread.Sleep(Math.Min(50, 5 * attempt));
             }
         }
     }

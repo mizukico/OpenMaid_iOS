@@ -106,6 +106,90 @@ public sealed class SuspensionFlushTests
 
         Assert.Contains(lines, line => line.Contains("flush step 'broken' failed", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void TwoSuspensionCallsInTheSameSecondNeverLeaveHalfAFile()
+    {
+        // The real device shape: Godot's paused notification, focus loss and iOS's own background notification can all
+        // land inside one second. Whatever the count, the save must never be observable half-written, and two passes
+        // must never write at the same time.
+        using var container = new TestContainer();
+        string directory = Path.Combine(container.BaseDirectory, "saves");
+        string path = Path.Combine(directory, "SAVE0001.BIN");
+        string content = new string('A', 256 * 1024);
+
+        var flush = new SuspensionFlush();
+        int inside = 0, overlaps = 0, writes = 0;
+        var stepErrors = new List<string>();
+        flush.Register("game-save", () =>
+        {
+            if (Interlocked.Increment(ref inside) > 1) Interlocked.Increment(ref overlaps);
+            try
+            {
+                AtomicFileWriter.WriteAllText(path, content);
+                Interlocked.Increment(ref writes);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // The flush swallows these, so the test records them itself: a step that failed would otherwise look
+                // like an overlap on the next pass (its counter would never be decremented).
+                lock (stepErrors) stepErrors.Add(error.GetType().Name);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref inside);
+            }
+        }, order: 100);
+
+        // A reader that samples the save while the flushes run: a torn write would show as a short/long file.
+        var torn = new List<int>();
+        bool stop = false;
+        var reader = new Thread(() =>
+        {
+            while (!Volatile.Read(ref stop))
+            {
+                try
+                {
+                    // Share everything, or the rename that replaces the save would be blocked on Windows (a POSIX host
+                    // renames over an open file without complaint; the test must not depend on which it is).
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                                                      FileShare.ReadWrite | FileShare.Delete);
+                    using var memory = new MemoryStream();
+                    stream.CopyTo(memory);
+                    int length = (int)memory.Length;
+                    if (length != 0 && length != content.Length)
+                        lock (torn) torn.Add(length);
+                }
+                catch (IOException)
+                {
+                    // Absent, or being replaced by the rename: the reader simply looks again.
+                }
+                // Sample, do not starve the writer: a burst of reads can keep the destination handle occupied long
+                // enough to exhaust the rename's retries on Windows.
+                Thread.Sleep(1);
+                // Sampling is paced: a tight loop holds the destination open on Windows almost continuously, which makes
+                // the writer exhaust its retries and fail with a sharing violation no POSIX host would report. The check
+                // only needs to cover several passes, not every microsecond of one.
+                Thread.Sleep(1);
+            }
+        }) { IsBackground = true };
+        reader.Start();
+
+        Parallel.For(0, 2, index => flush.Request($"same-second-{index}"));
+        flush.Request("same-second-duplicate");
+
+        Volatile.Write(ref stop, true);
+        reader.Join();
+
+        Assert.Equal(0, overlaps);
+        Assert.Empty(stepErrors);
+        Assert.True(writes >= 1);
+        Assert.Empty(torn);
+        Assert.Equal(content, File.ReadAllText(path));
+        // The folder holds exactly the save: no .tmp left behind by an interrupted pass.
+        Assert.Equal(["SAVE0001.BIN"],
+                     Directory.GetFiles(directory).Select(file => Path.GetFileName(file)!).ToArray());
+    }
 }
 
 public sealed class NativeLifecycleBridgeTests
