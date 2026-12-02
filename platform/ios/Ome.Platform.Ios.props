@@ -1,0 +1,29 @@
+<Project>
+
+  <!-- Ties the iOS platform layer to the Godot build that runs it.
+       Import from the staged Godot project (godot/OME.csproj, or its overlay copy) in an iOS-only PropertyGroup:
+
+         <Import Project="..\platform\ios\Ome.Platform.Ios.props"
+                 Condition="'$(GodotTargetPlatform)' == 'ios'" />
+
+       The layer stays a separate assembly: it holds no engine or Godot type, so it can be unit-tested on a
+       development host and the engine's own projects keep their references unchanged. -->
+
+  <PropertyGroup>
+    <OmePlatformIosDirectory>$(MSBuildThisFileDirectory)</OmePlatformIosDirectory>
+    <!-- Told to the host's code as `#if OME_IOS_PLATFORM`: the one switch that turns the platform layer on, instead of
+         a scattered OperatingSystem.IsIOS() in the host. -->
+    <DefineConstants>$(DefineConstants);OME_IOS_PLATFORM</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(OmePlatformIosDirectory)Ome.Platform.Ios\Ome.Platform.Ios.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Godot-side glue is the host's file but the platform layer's source: it is linked into the game assembly so
+         that whoever stages the Godot project adds one import line instead of maintaining a copy. -->
+    <Compile Include="$(OmePlatformIosDirectory)Host\*.cs" Link="Platform\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

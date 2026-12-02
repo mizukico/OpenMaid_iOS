@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- iOS 文字渲染最小验证（W5 第 4 项）。
+       目的：在没有 Godot、没有 Windows GDI 的纯托管进程里，
+         (1) 用引擎自己的字体解析器（OpenTypeFace.cs，原样链接，不复制）读一份 OTF，
+         (2) 用托管可用的栅格化器把中日文画成位图并存盘，
+       从而把「字形覆盖 / 字体元数据 / 位图产出」这条链在 Windows 上先跑通；
+       Godot TextServer 那条真实后端只能在 macOS/真机上验，见内部文档 TEXT-RENDER.md（本仓库不含文档）。
+       这是验证工程，不属于任何 solution，也不参与 iOS 构建。 -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Ome.Platform.Ios.TextSpike</RootNamespace>
+    <AssemblyName>Ome.TextSpike</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="4.158.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The engine's own parser, linked as source: the experiment must exercise the code the port ships, not a copy.
+         OpenTypeFace.cs has no dependency outside itself. -->
+    <Compile Include="..\..\..\..\upstream\engine\Ome.Engine\Text\OpenTypeFace.cs" Link="Engine\OpenTypeFace.cs" />
+  </ItemGroup>
+
+</Project>
