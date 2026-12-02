@@ -40,6 +40,7 @@ case "$PROJECT_KIND" in
     ARTIFACT_STEM="openmaid-ios-spike"
     ;;
   engine)
+    OME_SKIP_PREPUBLISH=1
     ENGINE_STAGE="${ENGINE_STAGE:-$ROOT/.tmp/engine-stage}"
     bash "$ROOT/tools/ios/stage_engine.sh" "$ENGINE_STAGE"
     PROJECT_DIR="$ENGINE_STAGE/upstream/godot"
@@ -48,6 +49,7 @@ case "$PROJECT_KIND" in
     ARTIFACT_STEM="openmaid-ios-engine"
     ;;
   engine-ui)
+    OME_SKIP_PREPUBLISH=1
     # The delivered shape (#W148 / #W161): one app that carries the four shell pages AND the engine.
     ENGINE_STAGE="${ENGINE_STAGE:-$ROOT/.tmp/engine-ui-stage}"
     OME_STAGE_WITH_SHELL=1 bash "$ROOT/tools/ios/stage_engine.sh" "$ENGINE_STAGE"
@@ -163,7 +165,12 @@ echo "== dotnet build ($XCODE_CONFIGURATION, GodotTargetPlatform=ios) =="
 #         (run 46873741278) even though the ILC host tool and the ios-arm64 NativeAOT runtime pack both
 #         exist. Left to the SDK's own project property, ILC runs and emits OME.dylib. --------------
 ENGINE_PUBLISH_DIR=""
-if [[ "$PROJECT_KIND" == "engine" ]]; then
+# The exporter publishes the project itself. A second, pre-export publish with a different output dir and
+# different global properties leaves ILC intermediate state behind, and the exporter's own publish then
+# fails with "Failed to build project" (run 46969507576: two publishes, the second one failed). Engine
+# builds therefore skip 2b and let Godot do the one publish that ships; its log lands in
+# .godot/mono/** and is uploaded by the workflow.
+if [[ "$PROJECT_KIND" == "engine" && "${OME_SKIP_PREPUBLISH:-0}" != "1" ]]; then
   echo "== dotnet publish (NativeAOT through Godot.NET.Sdk, ios-arm64) =="
   # Arguments deliberately identical to the exporter's own publish (ExportPlugin.cs -> BuildManager:
   # -c ExportRelease -r ios-arm64 --self-contained true -p:GodotTargetPlatform=ios, no -o, no extra
