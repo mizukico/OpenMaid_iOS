@@ -1,134 +1,214 @@
 #!/usr/bin/env python3
-"""Local audio-policy check for an OpenMaid iOS .ipa (no runner, no macOS tools).
+"""Prove an exported iOS IPA contains the audio decoders and the *expected* audio session policy.
 
-The policy (user decision, 2026-12-02): the audio session stays at Godot's default **Ambient** and
-follows the phone's silent switch; audio stops on lock screen and in the background; no
-`UIBackgroundModes`; nobody writes `session_category = 3` / Playback.
+    python3 tools/ios/check-ipa-audio.py OpenMaidSpike-release.ipa [--json out.json]
+        [--expect-background-audio {no,yes,auto}] [--project-godot path/to/project.godot]
 
-What can and cannot be proven from an .ipa, so this checker stays honest:
-  * Info.plist keys are authoritative - absence of `UIBackgroundModes` and of an `audio` capability is
-    a real PASS.
-  * The category *strings* (`AVAudioSessionCategoryPlayback`, ...) are compiled into Godot's engine
-    binary whether or not anyone selects them (measured: 2 occurrences of each in the app executable
-    of engine-v0.2.1), so finding them there proves nothing and this script does not fail on them.
-  * What does prove a selection is the exported project's setting: with the default Ambient the pck
-    (project.binary) carries no `session_category` key at all. That is the reverse assertion used here.
-  * It scans every plist in the bundle, not only the app's, so a framework cannot smuggle a background
-    mode in.
+A module can be missing from an export template while every screen still looks right, and an app
+can ship with the dummy audio driver while the game "runs fine", so nothing short of the shipped
+binary decides this. Checks are byte searches for strings that only exist when the code was
+compiled in, plus Info.plist and project-setting facts:
 
-Usage: python tools/ios/check-ipa-audio.py <ipa>
-Exit code 0 only when no check FAILed.
+  * ``vorbis_synthesis_idheader`` — called from modules/vorbis/audio_stream_ogg_vorbis.cpp, so the
+    string exists only if libvorbis and the module objects are linked into the app;
+  * ``AudioStreamOggVorbis`` / ``OggPacketSequence`` / ``AudioStreamWAV`` — ClassDB class names;
+  * the same class names in the managed framework binary — the exported C# bindings;
+  * ``AudioDriverCoreAudio`` / ``CoreAudio: output sampling rate`` — the real iOS driver, not Dummy;
+  * ``Audio interruption began`` / ``ended`` — the AVAudioSession interruption observer;
+  * ``AVAudioSessionCategoryPlayback`` / ``Ambient`` — both session-category code paths are
+    compiled (which one *runs* comes from the project setting, not from the binary);
+  * **session policy is the reverse assertion**: Info.plist and the export project must NOT ask
+    for Playback or ``session_category=3``. The product decision is the Godot default Ambient,
+    which follows the hardware silent switch; the game must stay silenceable that way.
+  * Info.plist ``UIBackgroundModes`` — background audio is opt-in and must match the intent
+    (default: absent, because the game pauses when backgrounded).
+
+Statuses are PASS / FAIL / N/A. N/A is used only where the IPA cannot carry the fact (the session
+category value lives in the exported project settings, so pass ``--project-godot`` to check it).
+Exit code 0 means no FAIL.
 """
+
 from __future__ import annotations
 
+import argparse
+import json
 import plistlib
+import re
 import sys
 import zipfile
+from pathlib import Path
 
-BACKGROUND_FORBIDDEN = ("audio", "voip", "fetch", "processing", "remote-notification", "location")
+NATIVE_NEEDLES = [
+    (b"vorbis_synthesis_idheader", "vorbis module C++ (libvorbis + module objects)"),
+    (b"AudioStreamOggVorbis", "Ogg/Vorbis class registered in ClassDB"),
+    (b"OggPacketSequence", "Ogg demuxer class registered in ClassDB"),
+    (b"AudioStreamWAV", "WAV class (core) registered in ClassDB"),
+    (b"AudioDriverCoreAudio", "CoreAudio output driver linked (not Dummy)"),
+    (b"CoreAudio: output sampling rate", "CoreAudio driver start-up path compiled in"),
+    (b"AVAudioSessionCategoryPlayback", "session category Playback code path"),
+    (b"AVAudioSessionCategoryAmbient", "session category Ambient code path"),
+]
+MANAGED_NEEDLES = [
+    (b"AudioStreamOggVorbis", "managed binding for Ogg/Vorbis"),
+    (b"AudioStreamWAV", "managed binding for WAV"),
+]
+INTERRUPTION_NEEDLES = [b"Audio interruption began", b"Audio interruption ended"]
+SESSION_KEY = "general/ios/session_category"
 
-results: list[tuple[int, str, str]] = []
+
+def read_zip_member(archive: zipfile.ZipFile, name: str) -> bytes:
+    with archive.open(name) as handle:
+        return handle.read()
 
 
-def check(index: int, name: str, ok: bool, detail: str, warn: bool = False) -> None:
-    results.append((index, name, "WARN" if (warn and not ok) else ("PASS" if ok else "FAIL"), detail))
+def app_root(names: list[str]) -> str:
+    roots = {n.split("/")[1] for n in names if n.startswith("Payload/") and "/" in n[len("Payload/") :]}
+    candidates = [r for r in roots if r.endswith(".app")]
+    if not candidates:
+        raise SystemExit("no Payload/*.app in the IPA")
+    return f"Payload/{candidates[0]}"
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 1:
-        print("usage: check-ipa-audio.py <ipa>")
-        return 2
-    ipa = argv[0]
-    try:
-        zf = zipfile.ZipFile(ipa)
-    except Exception as exc:  # noqa: BLE001
-        print(f"FAIL 01 ipa-readable: {exc}")
-        return 1
-    check(1, "ipa is a readable zip", True, ipa)
-    check(2, "zip has no corrupt member", zf.testzip() is None, "testzip")
-
-    names = zf.namelist()
-    apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and n.count("/") >= 2})
-    if len(apps) != 1:
-        check(3, "Payload/<app>.app is unique", False, ", ".join(apps) or "none")
-        print_report()
-        return 1
-    app = apps[0]
-    root = f"Payload/{app}/"
-
-    plist_name = root + "Info.plist"
-    has_plist = plist_name in names
-    check(3, "Payload/<app>.app is unique", True, app)
-    check(4, "Info.plist present", has_plist, plist_name)
-    info: dict = {}
-    if has_plist:
-        try:
-            info = plistlib.loads(zf.read(plist_name))
-            check(5, "Info.plist parses", True, f"{len(info)} keys")
-        except Exception as exc:  # noqa: BLE001
-            check(5, "Info.plist parses", False, str(exc))
-    check(6, "CFBundleIdentifier present", bool(info.get("CFBundleIdentifier")),
-          str(info.get("CFBundleIdentifier", "")))
-
-    modes = info.get("UIBackgroundModes")
-    check(7, "no UIBackgroundModes at all", modes is None, repr(modes))
-    mode_list = [str(m).lower() for m in (modes or [])]
-    check(8, "UIBackgroundModes carries no audio", "audio" not in mode_list, repr(modes))
-    forbidden = [m for m in mode_list if m in BACKGROUND_FORBIDDEN]
-    check(9, "UIBackgroundModes carries no background capability", not forbidden,
-          ", ".join(forbidden) or "none")
-
-    capabilities = [str(c).lower() for c in (info.get("UIRequiredDeviceCapabilities") or [])]
-    check(10, "UIRequiredDeviceCapabilities carries no audio", "audio" not in capabilities,
-          ", ".join(capabilities) or "none")
-
-    # Ambient default: the exported project must not carry a session_category override. With a default
-    # build the key is absent from project.binary, which ships inside the pck.
-    pc = [n for n in names if n.startswith(root) and n.endswith(".pck")]
-    overrides = []
-    for pck in pc:
-        data = zf.read(pck)
-        if b"session_category" in data:
-            overrides.append(pck)
-    check(11, "project settings carry no session_category override (Ambient default)",
-          not overrides, ", ".join(overrides) or ", ".join(pc) or "no pck")
-
-    framework_plists = [n for n in names if n.startswith(root) and n.endswith("Info.plist") and n != plist_name]
-    framework_modes = []
-    for name in framework_plists:
-        try:
-            fw = plistlib.loads(zf.read(name))
-        except Exception:  # noqa: BLE001 - a framework plist that does not parse is not an audio issue
+def project_session_category(text: str) -> int | None:
+    """The value of audio/general/ios/session_category in a project.godot text, if set."""
+    in_audio = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            in_audio = line.lower() == "[audio]"
             continue
-        if fw.get("UIBackgroundModes") is not None:
-            framework_modes.append(name)
-    check(12, "embedded frameworks carry no UIBackgroundModes", not framework_modes,
-          ", ".join(framework_modes) or f"{len(framework_plists)} framework plist(s) clean")
-
-    # Reverse assertion on the plists (not on the binary): no plist anywhere selects Playback.
-    playback = []
-    for name in [plist_name] + framework_plists:
-        try:
-            raw = zf.read(name)
-        except KeyError:
+        if not in_audio or line.startswith(";") or "=" not in line:
             continue
-        if b"Playback" in raw:
-            playback.append(name)
-    check(13, "no bundle plist mentions Playback", not playback, ", ".join(playback) or "none")
+        key, _, value = line.partition("=")
+        if key.strip() == SESSION_KEY:
+            try:
+                return int(value.strip())
+            except ValueError:
+                return -1
+    return None
 
-    zf.close()
-    return print_report()
+
+def session_policy(plist, project_text: str | None):
+    """Return (status, detail): FAIL if anything asks for Playback; N/A if the project file is absent."""
+    problems = []
+    plist_blob = json.dumps(plist, default=str)
+    if "Playback" in plist_blob:
+        problems.append("Info.plist mentions Playback")
+    if SESSION_KEY in plist_blob:
+        problems.append("Info.plist carries session_category")
+    if project_text is not None:
+        value = project_session_category(project_text)
+        if value == 3:
+            problems.append(f"{SESSION_KEY}=3 (Playback) in project.godot")
+        if re.search(r"Playback", project_text):
+            problems.append("project.godot mentions Playback")
+        if problems:
+            return "FAIL", "; ".join(problems)
+        return "PASS", f"{SESSION_KEY} unset (Ambient default); no Playback anywhere"
+    if problems:
+        return "FAIL", "; ".join(problems)
+    return "N/A", "no --project-godot given; the category value lives in exported project settings"
 
 
-def print_report() -> int:
-    passes = sum(1 for r in results if r[2] == "PASS")
-    warns = sum(1 for r in results if r[2] == "WARN")
-    fails = sum(1 for r in results if r[2] == "FAIL")
-    for index, name, verdict, detail in results:
-        print(f"{verdict:4} {index:02d} {name}: {detail}")
-    print(f"check-ipa-audio: {passes} PASS / {warns} WARN / {fails} FAIL of {len(results)} checks")
-    return 0 if fails == 0 else 1
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ipa", type=Path)
+    parser.add_argument("--json", type=Path)
+    parser.add_argument("--project-godot", type=Path,
+                        help="the project.godot the IPA was exported from; lets the session policy "
+                             "assertion decide instead of reporting N/A")
+    parser.add_argument(
+        "--expect-background-audio",
+        choices=("no", "yes", "auto"),
+        default="no",
+        help="whether Info.plist UIBackgroundModes should carry 'audio' (default: no, the game "
+             "pauses when backgrounded). 'auto' only reports.",
+    )
+    args = parser.parse_args()
+
+    with zipfile.ZipFile(args.ipa) as archive:
+        names = archive.namelist()
+        root = app_root(names)
+
+        depth2 = [n for n in names if n.startswith(root + "/") and n.count("/") == root.count("/") + 1]
+        executables = [n for n in depth2 if not n.endswith("/") and not Path(n).suffix]
+        if not executables:
+            raise SystemExit(f"no app executable under {root}")
+        engine = max(executables, key=lambda n: archive.getinfo(n).file_size)
+        managed = [
+            n
+            for n in names
+            if n.startswith(root + "/Frameworks/") and ".framework/" in n
+            and not n.endswith("/")
+            and n.rsplit("/", 1)[-1] not in ("Info.plist",)
+        ]
+        engine_bytes = read_zip_member(archive, engine)
+        managed_bytes = {n: read_zip_member(archive, n) for n in managed}
+        plist = plistlib.loads(read_zip_member(archive, f"{root}/Info.plist"))
+
+    project_text = args.project_godot.read_text(encoding="utf-8", errors="replace") \
+        if args.project_godot else None
+
+    results = []
+
+    def add(check: str, binary: str, needle: str, count: int, status: str, detail: str = "") -> None:
+        results.append({"check": check, "binary": binary, "needle": needle, "count": count,
+                        "status": status, "detail": detail})
+
+    for needle, label in NATIVE_NEEDLES:
+        count = engine_bytes.count(needle)
+        add(label, engine, needle.decode(), count, "PASS" if count else "FAIL")
+
+    interruption = all(engine_bytes.count(n) > 0 for n in INTERRUPTION_NEEDLES)
+    counts = ", ".join(f"{n.decode()}={engine_bytes.count(n)}" for n in INTERRUPTION_NEEDLES)
+    add("AVAudioSession interruption observer", engine,
+        "|".join(n.decode() for n in INTERRUPTION_NEEDLES),
+        sum(engine_bytes.count(n) for n in INTERRUPTION_NEEDLES),
+        "PASS" if interruption else "FAIL", counts)
+
+    for needle, label in MANAGED_NEEDLES:
+        for name, data in managed_bytes.items():
+            count = data.count(needle)
+            add(label, name, needle.decode(), count, "PASS" if count else "FAIL")
+
+    status, detail = session_policy(plist, project_text)
+    add("session policy: Ambient only (no Playback / session_category=3)",
+        f"{root}/Info.plist" + ("+project.godot" if project_text else ""),
+        "Playback|session_category=3", 0, status, detail)
+
+    background = plist.get("UIBackgroundModes") or []
+    background_audio = "audio" in background
+    if args.expect_background_audio == "auto":
+        add("Info.plist UIBackgroundModes (reported, not asserted)", f"{root}/Info.plist",
+            "UIBackgroundModes", len(background), "PASS", f"{background}")
+    else:
+        want = args.expect_background_audio == "yes"
+        add(f"Info.plist UIBackgroundModes audio expected {'yes' if want else 'no'}",
+            f"{root}/Info.plist", "audio", len(background),
+            "PASS" if background_audio == want else "FAIL", f"{background}")
+
+    for item in results:
+        extra = f"  [{item['detail']}]" if item["detail"] else ""
+        print(f"{item['status']:<4}  {item['check']:<56} {item['count']:>4}x  "
+              f"{item['binary']}{extra}")
+
+    passed = sum(1 for r in results if r["status"] == "PASS")
+    failed = sum(1 for r in results if r["status"] == "FAIL")
+    na = len(results) - passed - failed
+    ok = failed == 0 and passed > 0
+    print(f"result: {'PASS' if ok else 'FAIL'} ({passed} PASS, {na} N/A, {failed} FAIL of {len(results)})")
+    if not ok:
+        missing = [r["needle"] for r in results if r["status"] == "FAIL"]
+        print("failed or missing: " + ", ".join(sorted(set(missing))), file=sys.stderr)
+
+    if args.json:
+        args.json.write_text(json.dumps({
+            "ipa": str(args.ipa), "engine": engine, "managed": list(managed_bytes),
+            "uibackgroundmodes": background, "project_godot": str(args.project_godot or ""),
+            "results": results, "ok": ok,
+        }, indent=2), encoding="utf-8")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())

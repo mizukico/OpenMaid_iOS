@@ -33,6 +33,7 @@ platform/ios/       iOS 平台适配层：沙盒路径、生命周期、文件�
 spike/              Phase 1 最小 Godot C# iOS 验证工程（也是当前 CI 的构建对象）
 native/ios/         FFmpeg iOS 静态库构建脚本与版本锁定
 tools/ios/          构建脚本：拉取 Godot、导出 Xcode 工程、无签名归档、打包 IPA、卫生检查
+tools/native/       离线分析工具：进程内存转储的中文候选扫描与日文对齐（不带任何游戏文本）
 .github/workflows/  CI：core check（Linux）、debug/release 构建与发布（macOS xcode-27）
 ```
 
