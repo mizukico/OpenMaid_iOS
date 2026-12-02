@@ -187,7 +187,8 @@ def main() -> int:
     check("Info.plist DTSDKName", plist.get("DTSDKName") == "iphoneos27.1", repr(plist.get("DTSDKName")))
     check("Info.plist no UIBackgroundModes", "UIBackgroundModes" not in plist, repr(plist.get("UIBackgroundModes")))
     check("Info.plist no UIAppFonts", "UIAppFonts" not in plist, repr(plist.get("UIAppFonts")))
-    fonts = [n for n in names_all if "/Resources/Fonts/" in n or n.lower().endswith((".ttf", ".otf", ".ttc"))]
+    fonts = [n for n in names_all if not n.endswith("/") and
+             ("/Resources/Fonts/" in n or n.lower().endswith((".ttf", ".otf", ".ttc")))]
     if args.expect_font:
         want = {}
         for spec in args.expect_font:
