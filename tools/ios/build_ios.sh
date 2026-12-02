@@ -533,6 +533,18 @@ info = {
     "engineEmbeddedSymbol": embedded_symbol,
     "releaseAssetCount": len(release_assets),
     "releaseAssets": release_assets,
+    # Name + bytes + sha256 per release asset, so an audit compares one list instead of joining
+    # SHA256SUMS.txt with the file sizes. ARTIFACTS.txt is written after this record (it lists the other
+    # assets), so its own hash is the one entry only SHA256SUMS.txt carries; everything SHA256SUMS.txt
+    # covers is the set below plus ARTIFACTS.txt itself.
+    "releaseAssetDetails": [
+        {"name": name,
+         "bytes": os.path.getsize(os.path.join(os.path.dirname(info_path), name)),
+         "sha256": sha256(os.path.join(os.path.dirname(info_path), name))}
+        for name in release_assets
+        if name != "ARTIFACTS.txt" and os.path.exists(os.path.join(os.path.dirname(info_path), name))
+    ],
+    "releaseAssetDetailsNote": "ARTIFACTS.txt 自身只出现在 SHA256SUMS.txt（它在本文之后生成）",
     "signed": False,
     "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }
