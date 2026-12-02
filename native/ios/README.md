@@ -10,7 +10,18 @@
 | `bootstrap-ios.sh` | 下载并校验 pinned tarball，解出干净源码树，打印路径 |
 | `build-ios.sh` | 交叉编译 arm64 静态库 + `ome_movie` shim，做目标检查、打包、产出重链接材料 |
 | `relink-check.sh` | 用产出的材料真的链接一个 arm64 iOS Mach-O，证明可重链接 |
-| `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact |
+| `link-manifest.py` | 从发布 tarball 里读出符号/组件/Mach-O 事实（LLVM 工具即可，任意平台），生成链接清单 |
+| `published-relink-check.sh` | 对**已发布**的 tarball 做一次重链接 + 5 条 grep 硬断言（macOS） |
+| `MEDIA-REQUIREMENTS.md` | 组件白名单的实测依据（游戏实际片源是什么编码，为什么不含 mpeg2video） |
+| `AGF-DECODE-NOTES.md` | 图片（ACGF）解码：复用上游纯托管解码器的约束 + 12 条 RGBA 哈希回归向量 |
+| `MOVIE-CONTRACT-NOTES.md` | 影片（MPEG-PS）播放契约：9 个 shim 符号调用顺序、帧/音频格式、音画同步责任、验收向量口径 |
+| `DEVICE-SAMPLES-NOTES.md` | 真机验收抽样集：12 个样本覆盖全部播放路径，三级判定与失败三分法 |
+| `PERF-BUDGET-NOTES.md` | 按真机 5.9 GB 上限反推的内存/吞吐预算：两档分配、图片 LRU 阈值、音频流式阈值、影片帧预算、三个真机指标 |
+| `MDQK-DIFF-NOTES.md` | 《魔导巧壳》（SYS4443）与 SYS4438 的资源差异：结构/解码同构，106 个影片全为 MPEG-1；差异只在索引规模、CP932 日文正文、最大图尺寸 |
+| `MDQK-HANHUA-NOTES.md` | 魔导巧壳汉化补丁（外挂 DLL）译文可抽性：离线不可抽，运行时内存可抽；三条路线与成本 |
+| `ACGF-SIZE-MDQK-NOTES.md` | 巧壳大图：11 张超 2.36 MP、最大 4.0 MP；内存代价与「按作品配置阈值」建议 |
+| `DEVICE-SAMPLES-MDQK-NOTES.md` | 巧壳真机验收抽样集：14 个样本覆盖图/影/音/文本，含 4 MP 与 48 kHz 音轨 |
+| `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact；`workflow_dispatch` 时另外对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
 
 ## 工具链口径
 
@@ -49,6 +60,38 @@ build/ios-ffmpeg-dist/
 `ome_movie.o` + `libome_movie_ffmpeg.a`、五个 FFmpeg `.a`、`configure-line.txt`、`LINK.txt`（链接顺序与替代步骤）。
 
 `relink-check.sh` 用这堆材料链接一个调用 `ome_movie_abi_version` / `ome_movie_open` 的 arm64 iOS 可执行文件，并验证：单架构 arm64、动态依赖只有 `libSystem`、无未解析的 `av*/sws*/swr*` 符号。任何一项不满足就失败——材料「存在」不算数，「能链上」才算。
+
+发布之后还有两道独立核对：
+
+```bash
+python3 native/ios/link-manifest.py --lib-dir <解开>/ome-ffmpeg/lib --json manifest.json
+bash native/ios/published-relink-check.sh <下载的 tarball> PUBLISHED-RELINK-CHECK.txt
+```
+
+前者不信任 configure 行：它从 `.a` 本身取导出符号、shim 的 44 个 FFmpeg 未定义符号是否全部解析、codec/demuxer/parser 注册表里真正有哪些组件、所有目标文件是否 `platform ios` + `minos 27.0`、有没有 GPL/非自由组件符号；后者对**发布字节**复跑链接冒烟。`ios-ffmpeg.yml` 的 `published-symbols` / `published-relink` 两个 job 把这两步绑到某个 release tag 上（`-f release_tag=<tag>`），run 的 artifact 就是清单本身。
+
+## 音频解码与音频会话验收
+
+OGG/Vorbis 与 WAV 不走 FFmpeg，走 Godot 原生解码器；iOS 的出声链路是 CoreAudio。模块/驱动是否真的编进了导出模板，只能看 IPA 本身：
+
+```bash
+python3 tools/ios/check-ipa-audio.py dist/OpenMaidSpike-release.ipa [--project-godot <导出所用 project.godot>]
+```
+
+13 条断言：4 条解码（模块特征串 + ClassDB 类名）、2 条驱动（`AudioDriverCoreAudio`、启动串）、2 条会话类别代码路径、1 条中断监听、2 条托管绑定、1 条 **session policy 反向断言**、1 条 Info.plist `UIBackgroundModes` 与期望值比对（默认期望没有 `audio`，即切后台暂停）。
+
+反向断言要求：Info.plist 与导出项目（`--project-godot`）里**不得出现** `Playback` 或 `general/ios/session_category=3`，出现即 FAIL。不给 `--project-godot` 时这一条标 N/A（会话类别值只存在于导出后的项目设置，IPA 里读不到），其余照判；退出码只反映 FAIL。
+
+结果分 PASS / FAIL / N/A；出包验收要求 0 FAIL，提供 `--project-godot` 时要求 13/13 PASS。
+
+| 依据 | 出处 |
+| --- | --- |
+| `vorbis` 模块全平台可建 | Godot `4.7-stable` `modules/vorbis/config.py`、`modules/ogg/config.py` |
+| 模块默认启用 | `SConstruct`（`modules_enabled_by_default` 默认 true，开关默认取 `can_build`） |
+| 会话类别默认 Ambient、设置项 | `core/config/project_settings.cpp:1760`（默认 0）、`drivers/apple_embedded/app_delegate_service.mm:100-125` |
+| 中断 → 停/起音频 | `app_delegate_service.mm:130-140`、`drivers/apple_embedded/os_apple_embedded.mm:774-807` |
+
+**产品决定：保持默认 Ambient，不设 `session_category`、不加 `UIBackgroundModes`。** 拨硬件静音键即无声是预期行为（用户要求能直接掐掉声音），排查无声时先看静音键，再查系统音量、总线音量，最后才怀疑解码。
 
 ## 脚本自己会检查什么
 
