@@ -63,15 +63,24 @@ bash native/ios/published-relink-check.sh <下载的 tarball> PUBLISHED-RELINK-C
 
 前者不信任 configure 行：它从 `.a` 本身取导出符号、shim 的 44 个 FFmpeg 未定义符号是否全部解析、codec/demuxer/parser 注册表里真正有哪些组件、所有目标文件是否 `platform ios` + `minos 27.0`、有没有 GPL/非自由组件符号；后者对**发布字节**复跑链接冒烟。`ios-ffmpeg.yml` 的 `published-symbols` / `published-relink` 两个 job 把这两步绑到某个 release tag 上（`-f release_tag=<tag>`），run 的 artifact 就是清单本身。
 
-## 音频解码验收
+## 音频解码与音频会话验收
 
-OGG/Vorbis 与 WAV 不走 FFmpeg，走 Godot 原生解码器。模块是否真的编进了导出模板，只能看 IPA 本身：
+OGG/Vorbis 与 WAV 不走 FFmpeg，走 Godot 原生解码器；iOS 的出声链路是 CoreAudio。模块/驱动是否真的编进了导出模板，只能看 IPA 本身：
 
 ```bash
 python3 tools/ios/check-ipa-audio.py dist/OpenMaidSpike-release.ipa
 ```
 
-它搜主可执行文件与 framework 二进制里的模块特征串/类名（`vorbis_synthesis_idheader`、`AudioStreamOggVorbis`、`OggPacketSequence`、`AudioStreamWAV`），全 PASS 才返回 0。依据：Godot 4.7 的 `modules/vorbis/config.py` 与 `modules/ogg/config.py` 对所有平台 `can_build=True`，`SConstruct` 里模块开关默认跟随该值，官方 4.7 模板按默认模块集构建 —— 所以不需要改任何导出配置；模板一旦被裁剪，检查会立刻 FAIL。
+13 条断言：4 条解码（模块特征串 + ClassDB 类名）、3 条驱动与设置（`AudioDriverCoreAudio`、启动串、`audio/general/ios/session_category`）、2 条会话类别代码路径、1 条中断监听、2 条托管绑定、1 条 Info.plist `UIBackgroundModes` 与期望值比对（默认期望没有 `audio`，即切后台暂停；要后台续播则显式加，并用 `--expect-background-audio yes`）。全 PASS 才返回 0。
+
+| 依据 | 出处 |
+| --- | --- |
+| `vorbis` 模块全平台可建 | Godot `4.7-stable` `modules/vorbis/config.py`、`modules/ogg/config.py` |
+| 模块默认启用 | `SConstruct`（`modules_enabled_by_default` 默认 true，开关默认取 `can_build`） |
+| 会话类别默认 Ambient、设置项 | `core/config/project_settings.cpp:1760`（默认 0）、`drivers/apple_embedded/app_delegate_service.mm:100-125` |
+| 中断 → 停/起音频 | `app_delegate_service.mm:130-140`、`drivers/apple_embedded/os_apple_embedded.mm:774-807` |
+
+**单机游戏建议**在导出项目里设置 `[audio] general/ios/session_category=3`（Playback），否则默认 Ambient 会跟随静音键 —— 静音键打开时画面正常但全程无声，是最容易被误判成「解码失败」的情形。
 
 ## 脚本自己会检查什么
 
