@@ -10,7 +10,10 @@
 | `bootstrap-ios.sh` | 下载并校验 pinned tarball，解出干净源码树，打印路径 |
 | `build-ios.sh` | 交叉编译 arm64 静态库 + `ome_movie` shim，做目标检查、打包、产出重链接材料 |
 | `relink-check.sh` | 用产出的材料真的链接一个 arm64 iOS Mach-O，证明可重链接 |
+| `link-manifest.py` | 从发布 tarball 里读出符号/组件/Mach-O 事实（LLVM 工具即可，任意平台），生成链接清单 |
+| `published-relink-check.sh` | 对**已发布**的 tarball 做一次重链接 + 5 条 grep 硬断言（macOS） |
 | `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact |
+| `.github/workflows/ios-ffmpeg-link-manifest.yml` | 手动触发：对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
 
 ## 工具链口径
 
@@ -49,6 +52,15 @@ build/ios-ffmpeg-dist/
 `ome_movie.o` + `libome_movie_ffmpeg.a`、五个 FFmpeg `.a`、`configure-line.txt`、`LINK.txt`（链接顺序与替代步骤）。
 
 `relink-check.sh` 用这堆材料链接一个调用 `ome_movie_abi_version` / `ome_movie_open` 的 arm64 iOS 可执行文件，并验证：单架构 arm64、动态依赖只有 `libSystem`、无未解析的 `av*/sws*/swr*` 符号。任何一项不满足就失败——材料「存在」不算数，「能链上」才算。
+
+发布之后还有两道独立核对：
+
+```bash
+python3 native/ios/link-manifest.py --lib-dir <解开>/ome-ffmpeg/lib --json manifest.json
+bash native/ios/published-relink-check.sh <下载的 tarball> PUBLISHED-RELINK-CHECK.txt
+```
+
+前者不信任 configure 行：它从 `.a` 本身取导出符号、shim 的 44 个 FFmpeg 未定义符号是否全部解析、codec/demuxer/parser 注册表里真正有哪些组件、所有目标文件是否 `platform ios` + `minos 27.0`、有没有 GPL/非自由组件符号；后者对**发布字节**复跑链接冒烟。`ios-ffmpeg-link-manifest.yml` 把这两步绑到某个 release tag 上，run 的 artifact 就是清单本身。
 
 ## 脚本自己会检查什么
 
