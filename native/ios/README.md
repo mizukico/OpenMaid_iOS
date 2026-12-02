@@ -70,10 +70,14 @@ bash native/ios/published-relink-check.sh <下载的 tarball> PUBLISHED-RELINK-C
 OGG/Vorbis 与 WAV 不走 FFmpeg，走 Godot 原生解码器；iOS 的出声链路是 CoreAudio。模块/驱动是否真的编进了导出模板，只能看 IPA 本身：
 
 ```bash
-python3 tools/ios/check-ipa-audio.py dist/OpenMaidSpike-release.ipa
+python3 tools/ios/check-ipa-audio.py dist/OpenMaidSpike-release.ipa [--project-godot <导出所用 project.godot>]
 ```
 
-13 条断言：4 条解码（模块特征串 + ClassDB 类名）、3 条驱动与设置（`AudioDriverCoreAudio`、启动串、`audio/general/ios/session_category`）、2 条会话类别代码路径、1 条中断监听、2 条托管绑定、1 条 Info.plist `UIBackgroundModes` 与期望值比对（默认期望没有 `audio`，即切后台暂停；要后台续播则显式加，并用 `--expect-background-audio yes`）。全 PASS 才返回 0。
+13 条断言：4 条解码（模块特征串 + ClassDB 类名）、2 条驱动（`AudioDriverCoreAudio`、启动串）、2 条会话类别代码路径、1 条中断监听、2 条托管绑定、1 条 **session policy 反向断言**、1 条 Info.plist `UIBackgroundModes` 与期望值比对（默认期望没有 `audio`，即切后台暂停）。
+
+反向断言要求：Info.plist 与导出项目（`--project-godot`）里**不得出现** `Playback` 或 `general/ios/session_category=3`，出现即 FAIL。不给 `--project-godot` 时这一条标 N/A（会话类别值只存在于导出后的项目设置，IPA 里读不到），其余照判；退出码只反映 FAIL。
+
+结果分 PASS / FAIL / N/A；出包验收要求 0 FAIL，提供 `--project-godot` 时要求 13/13 PASS。
 
 | 依据 | 出处 |
 | --- | --- |
@@ -82,7 +86,7 @@ python3 tools/ios/check-ipa-audio.py dist/OpenMaidSpike-release.ipa
 | 会话类别默认 Ambient、设置项 | `core/config/project_settings.cpp:1760`（默认 0）、`drivers/apple_embedded/app_delegate_service.mm:100-125` |
 | 中断 → 停/起音频 | `app_delegate_service.mm:130-140`、`drivers/apple_embedded/os_apple_embedded.mm:774-807` |
 
-**单机游戏建议**在导出项目里设置 `[audio] general/ios/session_category=3`（Playback），否则默认 Ambient 会跟随静音键 —— 静音键打开时画面正常但全程无声，是最容易被误判成「解码失败」的情形。
+**产品决定：保持默认 Ambient，不设 `session_category`、不加 `UIBackgroundModes`。** 拨硬件静音键即无声是预期行为（用户要求能直接掐掉声音），排查无声时先看静音键，再查系统音量、总线音量，最后才怀疑解码。
 
 ## 脚本自己会检查什么
 
