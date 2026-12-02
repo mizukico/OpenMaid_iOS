@@ -58,11 +58,13 @@ jobs:
 
       - name: Read the pinned iOS target from the lock file
         run: |
+          target="$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['target']['iosDeploymentTarget'])")"
+          floor="$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['xcode']['minimumIosSdk'])")"
           {
-            echo "IOS_DEPLOYMENT_TARGET=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['target']['iosDeploymentTarget'])")"
-            echo "MIN_IOS_SDK=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['xcode']['minimumIosSdk'])")"
+            echo "IOS_DEPLOYMENT_TARGET=$target"
+            echo "MIN_IOS_SDK=$floor"
           } >> "$GITHUB_ENV"
-          echo "pinned deployment target: $IOS_DEPLOYMENT_TARGET, SDK floor: $MIN_IOS_SDK"
+          echo "pinned deployment target: $target, SDK floor: $floor"
 
       # The build script also reads tools/ios/versions.lock.json itself and refuses a runner whose
       # SDK is older than the floor; the environment above records the same values in the artifact.

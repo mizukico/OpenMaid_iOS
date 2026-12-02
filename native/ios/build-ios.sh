@@ -328,7 +328,7 @@ To relink with your own FFmpeg build:
 native/ios/relink-check.sh in the repository performs exactly this link and fails if any FFmpeg
 symbol stays unresolved, so the materials are verified rather than merely shipped.
 LINK
-"$script_dir/relink-check.sh" "$relink_dir" "$output_directory/RELINK-CHECK.txt"
+bash "$script_dir/relink-check.sh" "$relink_dir" "$output_directory/RELINK-CHECK.txt"
 echo "OK: $relink_dir"
 echo "OK: $output_directory/RELINK-CHECK.txt"
 
