@@ -42,6 +42,10 @@ public partial class SettingsScreen : Control
         fonts.Pressed += () => GetTree().ChangeSceneToFile("res://FontCoverage.tscn");
         layout.AddChild(fonts);
 
+        var preview = new Button { Text = "正文预览（散文件 → GBK）" };
+        preview.Pressed += () => GetTree().ChangeSceneToFile("res://Preview.tscn");
+        layout.AddChild(preview);
+
         _status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         layout.AddChild(_status);
     }

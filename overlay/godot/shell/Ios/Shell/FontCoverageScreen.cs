@@ -22,8 +22,6 @@ public partial class FontCoverageScreen : Control
 {
     private const int MissingPreview = 50;
 
-    private readonly string[] _fontNames = ["PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Noto Sans JP"];
-
     private Label _header = null!;
     private Label _missing = null!;
     private RichTextLabel _glyphs = null!;
@@ -71,12 +69,8 @@ public partial class FontCoverageScreen : Control
 
     private void Render()
     {
-        var font = new SystemFont
-        {
-            FontNames = _fontNames,
-            AllowSystemFallback = true,
-        };
-        string fontName = Describe(font);
+        var font = ShellFonts.Create();
+        string fontName = ShellFonts.Describe(font);
 
         string? listPath = ResolveListPath();
         IReadOnlyList<string> characters;
@@ -123,12 +117,6 @@ public partial class FontCoverageScreen : Control
 
     /// <summary>BBCode has no escape for '[', so the one special character is neutralised.</summary>
     private static string Escape(string text) => text.Replace("[", "[lb]", StringComparison.Ordinal);
-
-    private static string Describe(Font font)
-    {
-        string verbose = font.GetFontName();
-        return string.IsNullOrWhiteSpace(verbose) ? "系统默认字体" : verbose;
-    }
 
     private static string? ResolveListPath()
     {

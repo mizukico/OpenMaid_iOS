@@ -78,4 +78,23 @@ public static class HanziCoverage
         ArgumentNullException.ThrowIfNull(codePoints);
         return Measure(fontName, characters, ch => codePoints.Contains(ch));
     }
+
+    /// <summary>The characters of one line the font does not have, in reading order (used to paint them red).</summary>
+    /// <param name="text">One decoded line.</param>
+    /// <param name="hasCharacter">Whether the font maps the character.</param>
+    /// <returns>The missing characters, duplicates kept so the caller can colour each occurrence.</returns>
+    public static IReadOnlyList<char> MissingIn(string text, Func<char, bool> hasCharacter)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(hasCharacter);
+        var missing = new List<char>();
+        foreach (char ch in text)
+        {
+            if (!char.IsWhiteSpace(ch) && !hasCharacter(ch))
+            {
+                missing.Add(ch);
+            }
+        }
+        return missing;
+    }
 }

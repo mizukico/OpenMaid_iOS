@@ -2,6 +2,11 @@ using System.Text;
 
 namespace Ome.Platform.Ios;
 
+/// <summary>One inline string operand: where it starts in the file, and its bytes (after the codec's XOR).</summary>
+/// <param name="Offset">File offset of the first character byte (<c>0x3C + index × 4</c>).</param>
+/// <param name="Bytes">The operand's bytes, already XOR-decoded, NUL trimmed.</param>
+public sealed record Sys4ScriptString(int Offset, byte[] Bytes);
+
 /// <summary>
 /// Reads the inline string operands out of an S4IC script, the way the engine does (operand type 2, characters
 /// stored as dwords XOR <c>0xFFFFFFFF</c>, NUL-terminated).
@@ -9,25 +14,26 @@ namespace Ome.Platform.Ios;
 /// <remarks>
 /// Used to answer one question for the import flow: does the archive copy of a script that lost its loose file
 /// actually contain text? Most archive-only scripts are pure logic and carry no strings at all, so reporting them as
-/// "will show Japanese" would be wrong.
+/// "will show Japanese" would be wrong. The offset lets a diagnostic page quote the same <c>file:0x…</c> position the
+/// corpus statistics use.
 /// </remarks>
 public static class Sys4ScriptStrings
 {
     private const int HeaderBytes = 0x3C;
 
-    /// <summary>Every non-empty inline string operand of the script, in the order the code holds them.</summary>
+    /// <summary>Every non-empty inline string operand, with its file offset, in the order the code holds them.</summary>
     /// <param name="script">The whole script file.</param>
-    /// <returns>Raw operand bytes (after the XOR); empty when the file is not an S4IC script.</returns>
-    public static IReadOnlyList<byte[]> Extract(byte[] script)
+    /// <returns>Operands with offsets; empty when the file is not an S4IC script.</returns>
+    public static IReadOnlyList<Sys4ScriptString> ExtractWithOffsets(byte[] script)
     {
         ArgumentNullException.ThrowIfNull(script);
         if (script.Length < HeaderBytes || script.Length % 4 != 0 || !script.AsSpan(0, 4).SequenceEqual("SYS4"u8))
         {
-            return Array.Empty<byte[]>();
+            return Array.Empty<Sys4ScriptString>();
         }
 
         int count = (script.Length - HeaderBytes) / 4;
-        var result = new List<byte[]>();
+        var result = new List<Sys4ScriptString>();
         for (int i = 0; i < count - 1; i++)
         {
             uint type = ReadDword(script, i);
@@ -55,11 +61,17 @@ public static class Sys4ScriptStrings
             byte[] text = (nul >= 0 ? raw.GetRange(0, nul) : raw).ToArray();
             if (text.Length > 0)
             {
-                result.Add(text);
+                result.Add(new Sys4ScriptString(HeaderBytes + start * 4, text));
             }
         }
         return result;
     }
+
+    /// <summary>Every non-empty inline string operand of the script, without offsets (kept for existing callers).</summary>
+    /// <param name="script">The whole script file.</param>
+    /// <returns>Raw operand bytes (after the XOR); empty when the file is not an S4IC script.</returns>
+    public static IReadOnlyList<byte[]> Extract(byte[] script) =>
+        ExtractWithOffsets(script).Select(s => s.Bytes).ToList();
 
     /// <summary>
     /// Whether the script holds at least one operand that is real text: non-ASCII, no control byte, no 0xFF (a
@@ -67,21 +79,24 @@ public static class Sys4ScriptStrings
     /// </summary>
     /// <param name="script">The whole script file.</param>
     /// <returns><c>true</c> when the archive copy would really render text.</returns>
-    public static bool HasDisplayableText(byte[] script)
+    public static bool HasDisplayableText(byte[] script) =>
+        ExtractWithOffsets(script).Any(s => IsDisplayable(s.Bytes));
+
+    /// <summary>Whether one operand is real text: non-ASCII, no control byte, no 0xFF, strict CP932/GBK + CJK.</summary>
+    /// <param name="raw">The operand bytes after the XOR.</param>
+    /// <returns><c>true</c> when it would render as text.</returns>
+    public static bool IsDisplayable(byte[] raw)
     {
-        foreach (byte[] raw in Extract(script))
+        ArgumentNullException.ThrowIfNull(raw);
+        if (raw.Length < 2 || !raw.Any(b => b >= 0x80) || raw.Any(b => b < 0x20 || b == 0x7F) || raw.Contains((byte)0xFF))
         {
-            if (raw.Length < 2 || !raw.Any(b => b >= 0x80) || raw.Any(b => b < 0x20 || b == 0x7F) || raw.Contains((byte)0xFF))
-            {
-                continue;
-            }
-            if ((Sys4TextDecoding.TryDecodeStrict(raw, Sys4TextLayer.Archive, out string cp932) && ContainsCjk(cp932)) ||
-                (Sys4TextDecoding.TryDecodeStrict(raw, Sys4TextLayer.Loose, out string gbk) && ContainsCjk(gbk)))
-            {
-                return true;
-            }
+            return false;
         }
-        return false;
+        if (Sys4TextDecoding.TryDecodeStrict(raw, Sys4TextLayer.Archive, out string cp932) && ContainsCjk(cp932))
+        {
+            return true;
+        }
+        return Sys4TextDecoding.TryDecodeStrict(raw, Sys4TextLayer.Loose, out string gbk) && ContainsCjk(gbk);
     }
 
     /// <summary>Whether the text holds a CJK ideograph or kana (i.e. it would look like text to a player).</summary>
