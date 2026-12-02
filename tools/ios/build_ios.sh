@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+# Exports the Phase 1 spike as an Xcode project, builds it for a real arm64 iPhone, and packages
+# the unsigned .ipa the team decided to ship (docs/ios/DECISIONS.md D-005).
+#
+# Usage: build_ios.sh <debug|release> [team-id] [bundle-id] [output-dir]
+#
+# No signing happens here, by decision: no certificate, no provisioning profile, no Apple account.
+# The archive proves the chain (C# -> .NET publish -> Xcode -> arm64 Mach-O); the user signs the
+# .ipa on the device with SideStore + LiveContainer.
+#
+# Requirements (the workflow installs them): the pinned .NET SDK on PATH, and GODOT_BIN plus
+# GODOT_TEMPLATES_DIR from tools/ios/fetch_godot.sh.
+set -euo pipefail
+
+MODE="${1:-debug}"
+TEAM_ID="${2:-ABCDE12XYZ}"
+BUNDLE_ID="${3:-org.openmaid.spike}"
+OUT_DIR="${4:-$PWD/artifacts}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PROJECT_DIR="$ROOT/spike/godot"
+
+# The export path names the Xcode project and the .app, so keep it free of spaces.
+APP_NAME="OpenMaidSpike"
+
+case "$MODE" in
+  debug)   GODOT_EXPORT_FLAG="--export-debug";   XCODE_CONFIGURATION="Debug" ;;
+  release) GODOT_EXPORT_FLAG="--export-release"; XCODE_CONFIGURATION="Release" ;;
+  *) echo "usage: build_ios.sh <debug|release> [team-id] [bundle-id] [output-dir]" >&2; exit 2 ;;
+esac
+
+: "${GODOT_BIN:?GODOT_BIN is not set (run tools/ios/fetch_godot.sh first)}"
+if [[ ! -x "$GODOT_BIN" ]]; then
+  echo "error: GODOT_BIN=$GODOT_BIN is not executable" >&2
+  exit 1
+fi
+
+echo "== environment =="
+"$GODOT_BIN" --version
+# The SDK is only pinned where spike/global.json applies, so measure it from the project folder:
+# the runner image may also carry a newer SDK (11.x) next to the pinned one.
+PINNED_DOTNET="$(python3 - "$ROOT/tools/ios/versions.lock.json" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1]))["dotnet"]["sdk"])
+PY
+)"
+RESOLVED_DOTNET="$(cd "$PROJECT_DIR" && dotnet --version)"
+echo "pinned .NET SDK $PINNED_DOTNET, resolved in the project $RESOLVED_DOTNET"
+if [[ "$RESOLVED_DOTNET" != "$PINNED_DOTNET" ]]; then
+  echo "error: spike/global.json pins .NET SDK $PINNED_DOTNET but $RESOLVED_DOTNET is used." >&2
+  exit 1
+fi
+xcodebuild -version
+IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+echo "iOS SDK $IOS_SDK at $(xcrun --sdk iphoneos --show-sdk-path)"
+
+# The pinned Godot 4.7 templates are built against the iOS 26 SDK: libgodot.a references
+# MTLTensorDomain and CADynamicRange*, which older SDKs do not define, so linking would fail
+# minutes later with "Undefined symbols". Fail now, with the reason.
+python3 - "$ROOT/tools/ios/versions.lock.json" "$IOS_SDK" <<'PY'
+import json, sys
+lock = json.load(open(sys.argv[1]))
+need = lock["xcode"]["minimumIosSdk"]
+have = sys.argv[2]
+if int(have.split(".")[0]) < int(str(need).split(".")[0]):
+    print(f"error: the pinned Godot {lock['godot']['tag']} iOS template needs iOS SDK {need} "
+          f"or newer; this runner has {have}. Use {lock['xcode']['runner']}.")
+    sys.exit(1)
+print(f"iOS SDK {have} satisfies the template's minimum {need}")
+PY
+echo "mode=$MODE team=$TEAM_ID bundle=$BUNDLE_ID"
+echo "project=$PROJECT_DIR"
+echo "out=$OUT_DIR"
+
+mkdir -p "$OUT_DIR"
+LOG_DIR="$OUT_DIR/logs"
+mkdir -p "$LOG_DIR"
+
+# --- 1. The export preset carries the identifiers; the repository keeps placeholders only. -------
+PRESET="$PROJECT_DIR/export_presets.cfg"
+cp "$PRESET" "$LOG_DIR/export_presets.orig.cfg"
+restore_preset() { cp "$LOG_DIR/export_presets.orig.cfg" "$PRESET"; }
+trap restore_preset EXIT
+python3 - "$PRESET" "$TEAM_ID" "$BUNDLE_ID" <<'PY'
+import sys
+path, team, bundle = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = []
+for line in open(path, encoding="utf-8"):
+    if line.startswith('application/app_store_team_id='):
+        line = f'application/app_store_team_id="{team}"\n'
+    elif line.startswith('application/bundle_identifier='):
+        line = f'application/bundle_identifier="{bundle}"\n'
+    lines.append(line)
+open(path, "w", encoding="utf-8").writelines(lines)
+PY
+grep -E 'app_store_team_id|bundle_identifier' "$PRESET"
+
+# --- 2. Build the C# assemblies the export will embed. Run it inside the project so the pinned
+#        SDK in spike/global.json is the one that resolves. -------------------------------------
+echo "== dotnet build ($XCODE_CONFIGURATION) =="
+( cd "$PROJECT_DIR" && dotnet build Spike.csproj -c "$XCODE_CONFIGURATION" -v minimal ) \
+  2>&1 | tee "$LOG_DIR/dotnet-build.log"
+
+# --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
+#        project into the *parent* directory of the export path (dest_dir = p_path.get_base_dir())
+#        and names the .xcodeproj after the file's base name, so only the base name matters. ------
+XCODE_DIR="$OUT_DIR/xcode-$MODE"
+rm -rf "$XCODE_DIR"
+mkdir -p "$XCODE_DIR"
+EXPORT_PATH="$XCODE_DIR/$APP_NAME.ipa"
+echo "== godot export =="
+# Run from the project folder: the exporter shells out to `dotnet publish`, which must see the
+# same pinned SDK as the build above.
+( cd "$PROJECT_DIR" && "$GODOT_BIN" --headless --path . "$GODOT_EXPORT_FLAG" "iOS" "$EXPORT_PATH" ) \
+  2>&1 | tee "$LOG_DIR/godot-export.log"
+
+PROJECT_PATH="$(find "$XCODE_DIR" -maxdepth 2 -name '*.xcodeproj' -print -quit)"
+if [[ -z "$PROJECT_PATH" ]]; then
+  echo "error: Godot wrote no .xcodeproj into $XCODE_DIR" >&2
+  find "$XCODE_DIR" -maxdepth 2 -print >&2
+  exit 1
+fi
+echo "project=$PROJECT_PATH"
+
+XCODE_ZIP="$OUT_DIR/openmaid-ios-spike-${MODE}-xcodeproj.zip"
+rm -f "$XCODE_ZIP"
+( cd "$XCODE_DIR" && zip -qry "$XCODE_ZIP" . )
+ls -l "$XCODE_ZIP"
+
+# --- 4. Leave no team identity in the delivered project (D-005) and expose the sandbox to the
+#        Files app so the spike report can be pulled off the device. ------------------------------
+PBXPROJ="$PROJECT_PATH/project.pbxproj"
+DEPLOY_TARGETS="$(grep -o 'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*' "$PBXPROJ" 2>/dev/null | awk '{print $3}' | tr -d ';' | sort -u | paste -sd, - || true)"
+# D-006: the managed code must ship as AOT (a *_aot.xcframework linked statically), never as a
+# Mono interpreter. Both facts are recorded and asserted, so a Godot default change cannot slip by.
+AOT_FRAMEWORKS="$(cd "$XCODE_DIR" && find . -maxdepth 4 -type d -name '*_aot.xcframework' | sed 's|^\./||' | sort | paste -sd, - || true)"
+INTERPRETER_HITS="$(grep -c -E 'UseInterpreter|UseMonoRuntimeInterpreter|MONO_INTERPRETER|mono_interpreter' "$PBXPROJ" 2>/dev/null || true)"
+LOCK_TARGET_MAJOR="$(python3 - "$ROOT/tools/ios/versions.lock.json" <<'PY'
+import json, sys
+print(str(json.load(open(sys.argv[1]))["target"]["iosDeploymentTarget"]).split(".")[0])
+PY
+)"
+echo "deployment targets: ${DEPLOY_TARGETS:-none}"
+echo "aot frameworks: ${AOT_FRAMEWORKS:-none}"
+echo "interpreter settings in project: ${INTERPRETER_HITS:-0}"
+if [[ -z "$AOT_FRAMEWORKS" ]]; then
+  echo "error: no *_aot.xcframework in the export; D-006 requires NativeAOT static linking." >&2
+  exit 1
+fi
+if [[ "${INTERPRETER_HITS:-0}" != "0" ]]; then
+  echo "error: the exported project asks for a Mono interpreter; D-006 forbids that." >&2
+  grep -n -E 'UseInterpreter|UseMonoRuntimeInterpreter|MONO_INTERPRETER|mono_interpreter' "$PBXPROJ" >&2 || true
+  exit 1
+fi
+if [[ -n "$DEPLOY_TARGETS" ]] && ! printf '%s' "$DEPLOY_TARGETS" | tr ',' '\n' | awk -v m="$LOCK_TARGET_MAJOR" '{ if (int($1) < m) { print "too low: " $1; bad=1 } } END { exit bad ? 1 : 0 }'; then
+  echo "error: exported deployment target(s) '$DEPLOY_TARGETS' are below the locked iOS $LOCK_TARGET_MAJOR (D-011)." >&2
+  exit 1
+fi
+if [[ -f "$PBXPROJ" ]]; then
+  cp "$PBXPROJ" "$LOG_DIR/project.pbxproj.orig"
+  grep -c 'DEVELOPMENT_TEAM' "$PBXPROJ" || true
+  sed -i '' '/DEVELOPMENT_TEAM/d' "$PBXPROJ"
+  if grep -q 'DEVELOPMENT_TEAM' "$PBXPROJ"; then
+    echo "error: DEVELOPMENT_TEAM survived in $PBXPROJ" >&2
+    exit 1
+  fi
+  echo "stripped DEVELOPMENT_TEAM from the exported Xcode project"
+fi
+
+INFO_PLIST="$(find "$XCODE_DIR" -maxdepth 2 -name '*-Info.plist' -print -quit)"
+if [[ -n "$INFO_PLIST" ]]; then
+  /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$INFO_PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$INFO_PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$INFO_PLIST"
+  echo "patched $(basename "$INFO_PLIST"): Files app can read the sandbox"
+fi
+
+# --- 5. Build the archive. The scheme name comes from the project, not from a guess. -------------
+LIST_JSON="$LOG_DIR/xcodebuild-list.json"
+xcodebuild -project "$PROJECT_PATH" -list -json > "$LIST_JSON"
+SCHEME="$(python3 - "$LIST_JSON" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))["project"]
+schemes = data.get("schemes") or []
+if not schemes:
+    raise SystemExit("no scheme in the exported Xcode project")
+print(schemes[0])
+PY
+)"
+echo "scheme=$SCHEME configuration=$XCODE_CONFIGURATION"
+
+ARCHIVE_PATH="$OUT_DIR/$APP_NAME-${MODE}.xcarchive"
+rm -rf "$ARCHIVE_PATH"
+echo "== xcodebuild archive (unsigned, arm64) =="
+set -o pipefail
+xcodebuild archive \
+  -project "$PROJECT_PATH" \
+  -scheme "$SCHEME" \
+  -configuration "$XCODE_CONFIGURATION" \
+  -destination 'generic/platform=iOS' \
+  -archivePath "$ARCHIVE_PATH" \
+  ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  PROVISIONING_PROFILE_SPECIFIER="" EXPANDED_CODE_SIGN_IDENTITY="" \
+  2>&1 | tee "$LOG_DIR/xcodebuild-archive.log" | tail -n 40
+
+if [[ ! -d "$ARCHIVE_PATH" ]]; then
+  echo "error: no archive at $ARCHIVE_PATH" >&2
+  exit 1
+fi
+
+APP_PATH="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)"
+if [[ -z "$APP_PATH" ]]; then
+  echo "error: no .app inside $ARCHIVE_PATH" >&2
+  exit 1
+fi
+APP_BIN="$APP_PATH/$(basename "$APP_PATH" .app)"
+echo "app=$APP_PATH"
+ARCHS="$(lipo -archs "$APP_BIN" 2>/dev/null || true)"
+echo "archs=$ARCHS"
+file "$APP_BIN" || true
+# The whole gate is an arm64 phone build: a simulator or x86_64 slice would prove nothing.
+if [[ "$ARCHS" != "arm64" ]]; then
+  echo "error: $APP_BIN is '$ARCHS', expected 'arm64'" >&2
+  exit 1
+fi
+
+# --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else (D-005). ---------------------
+IPA_PATH="$OUT_DIR/$(basename "$APP_PATH" .app)-${MODE}.ipa"
+IPA_DIR="$OUT_DIR/ipa-$MODE"
+rm -rf "$IPA_DIR" "$IPA_PATH"
+mkdir -p "$IPA_DIR/Payload"
+cp -R "$APP_PATH" "$IPA_DIR/Payload/"
+( cd "$IPA_DIR" && zip -qry "$IPA_PATH" Payload )
+ls -l "$IPA_PATH"
+unzip -l "$IPA_PATH" | head -n 12
+# SideStore and LiveContainer both expect exactly Payload/<App>.app, so check it, not just the zip.
+if ! unzip -l "$IPA_PATH" | grep -q "Payload/$(basename "$APP_PATH")/Info.plist"; then
+  echo "error: $IPA_PATH is not shaped like an .ipa (no Payload/$(basename "$APP_PATH")/Info.plist)" >&2
+  exit 1
+fi
+
+# --- 7. Record what this build actually was. ----------------------------------------------------
+BUILD_INFO="$OUT_DIR/build-info.json"
+python3 - "$BUILD_INFO" "$MODE" "$TEAM_ID" "$BUNDLE_ID" "$SCHEME" "$XCODE_CONFIGURATION" \
+          "$ARCHIVE_PATH" "$APP_PATH" "$APP_BIN" "$XCODE_ZIP" "$IPA_PATH" \
+          "$PINNED_DOTNET" "$RESOLVED_DOTNET" "$DEPLOY_TARGETS" "$AOT_FRAMEWORKS" <<'PY'
+import hashlib, json, os, subprocess, sys
+
+(info_path, mode, team, bundle, scheme, configuration, archive, app, app_bin,
+ xcode_zip, ipa, dotnet_pinned, dotnet_resolved, deploy_targets, aot_frameworks) = sys.argv[1:16]
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout.strip()
+    except Exception as exc:  # noqa: BLE001 - reporting only
+        return f"error: {exc}"
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def size(path):
+    if os.path.isdir(path):
+        total = 0
+        for root, _, files in os.walk(path):
+            for name in files:
+                total += os.path.getsize(os.path.join(root, name))
+        return total
+    return os.path.getsize(path) if os.path.exists(path) else 0
+
+def env_or_empty(name):
+    return os.environ.get(name, "")
+
+info = {
+    "schema": "openmaid.ios.build-info/1",
+    "mode": mode,
+    "configuration": configuration,
+    "scheme": scheme,
+    "teamIdInPreset": team,
+    "bundleId": bundle,
+    "architecture": run("lipo", "-archs", app_bin) or "unknown",
+    "minimumOsVersion": run("/usr/libexec/PlistBuddy", "-c",
+                            "Print :MinimumOSVersion", os.path.join(app, "Info.plist")),
+    "deploymentTargets": deploy_targets,
+    "aotFrameworks": aot_frameworks,
+    "monoInterpreter": False,
+    "gitCommit": run("git", "rev-parse", "HEAD"),
+    "gitBranch": run("git", "rev-parse", "--abbrev-ref", "HEAD"),
+    "godotVersion": run(os.environ.get("GODOT_BIN", "godot"), "--version"),
+    "godotEditorSha256": env_or_empty("GODOT_EDITOR_SHA256"),
+    "godotTemplatesSha256": env_or_empty("GODOT_TEMPLATES_SHA256"),
+    "dotnetSdk": dotnet_resolved,
+    "dotnetSdkPinned": dotnet_pinned,
+    "xcode": run("xcodebuild", "-version").replace("\n", " "),
+    "iosSdkVersion": run("xcrun", "--sdk", "iphoneos", "--show-sdk-version"),
+    "iosSdkPath": run("xcrun", "--sdk", "iphoneos", "--show-sdk-path"),
+    "macosVersion": run("sw_vers", "-productVersion"),
+    "runnerImage": env_or_empty("ImageOS") or env_or_empty("RUNNER_OS"),
+    "xcodeProjectZip": os.path.basename(xcode_zip),
+    "xcodeProjectZipSha256": sha256(xcode_zip),
+    "archivePath": os.path.basename(archive),
+    "archiveBytes": size(archive),
+    "appBundle": os.path.basename(app),
+    "appExecutableSha256": sha256(app_bin) if os.path.exists(app_bin) else "",
+    "appExecutableBytes": size(app_bin),
+    "ipa": os.path.basename(ipa),
+    "ipaSha256": sha256(ipa),
+    "ipaBytes": size(ipa),
+    "signed": False,
+    "note": "Unsigned on purpose (DECISIONS.md D-005): sign on the device with SideStore + LiveContainer.",
+}
+with open(info_path, "w", encoding="utf-8") as handle:
+    json.dump(info, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+print(json.dumps(info, indent=2, sort_keys=True))
+PY
+
+echo "== done =="
+ls -l "$OUT_DIR"

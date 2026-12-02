@@ -1,0 +1,86 @@
+name: iOS core check
+
+# The cheap half of the Phase 1 gate: the platform-independent C# is built and tested on Linux,
+# the AOT analyzers judge it the way a release build will, and the repository is checked for data
+# that must never be published. No macOS minutes are spent here.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "spike/**"
+      - "tools/ios/**"
+      - ".github/workflows/ios-core-check.yml"
+  pull_request:
+    paths:
+      - "spike/**"
+      - "tools/ios/**"
+      - ".github/workflows/ios-core-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-core-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: build and test the platform-independent spike
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Read the pinned .NET SDK version
+        run: |
+          version="$(python3 -c "import json; print(json.load(open('tools/ios/versions.lock.json'))['dotnet']['sdk'])")"
+          echo "DOTNET_VERSION=$version" >> "$GITHUB_ENV"
+          echo "pinned .NET SDK: $version"
+
+      - name: Install the pinned .NET SDK
+        run: |
+          curl -sSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+          chmod +x /tmp/dotnet-install.sh
+          /tmp/dotnet-install.sh --version "$DOTNET_VERSION" --install-dir "$HOME/.dotnet"
+          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+
+      - name: Show the toolchain this check runs with
+        run: |
+          dotnet --version
+          python3 --version
+
+      - name: Repository hygiene (no game data, saves or signing material)
+        run: bash tools/ios/check_hygiene.sh
+
+      - name: Test the probes that carry the AOT risk
+        run: |
+          dotnet test spike/tests/SpikeCore.Tests/SpikeCore.Tests.csproj \
+            -c Debug --logger "console;verbosity=normal"
+
+      - name: Build the Godot assembly with the trim and AOT analyzers
+        run: |
+          dotnet build spike/godot/Spike.csproj -c Release -v minimal
+
+      - name: Confirm the Godot SDK and target framework are the pinned ones
+        run: |
+          python3 - <<'PY'
+          import json, re, pathlib
+          lock = json.loads(pathlib.Path("tools/ios/versions.lock.json").read_text(encoding="utf-8"))
+          csproj = pathlib.Path("spike/godot/Spike.csproj").read_text(encoding="utf-8")
+          expected_sdk = lock["dotnet"]["godotNetSdk"]
+          expected_tfm = lock["dotnet"]["targetFramework"]
+          if f'Project Sdk="{expected_sdk}"' not in csproj:
+              raise SystemExit(f"Spike.csproj does not use {expected_sdk}")
+          if f"<TargetFramework>{expected_tfm}</TargetFramework>" not in csproj:
+              raise SystemExit(f"Spike.csproj does not target {expected_tfm}")
+          global_json = json.loads(pathlib.Path("spike/global.json").read_text(encoding="utf-8"))
+          if global_json["sdk"]["version"] != lock["dotnet"]["sdk"]:
+              raise SystemExit("spike/global.json does not pin the locked .NET SDK")
+          print(f"SDK {expected_sdk}, TFM {expected_tfm}, .NET {lock['dotnet']['sdk']}: as locked")
+          PY

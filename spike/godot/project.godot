@@ -1,0 +1,29 @@
+; Engine configuration file for the Phase 1 iOS spike.
+; Kept deliberately close to upstream godot/project.godot (same renderer defaults, same [dotnet]
+; section shape) so what passes here says something about OME, not about a special-case demo.
+config_version=5
+
+[application]
+
+config/name="Open Maid iOS Spike"
+config/icon="res://icon.png"
+run/main_scene="res://Main.tscn"
+run/flush_stdout_on_print=true
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/handheld/orientation=0
+
+[dotnet]
+
+project/assembly_name="Spike"
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0.05, 0.05, 0.08, 1)
+; Godot refuses a mobile export unless the ETC2/ASTC import path is on
+; (EditorExportPlatformAppleEmbedded::has_valid_project_configuration checks
+; ResourceImporterTextureSettings::should_import_etc2_astc), so a phone build needs this here.
+textures/vram_compression/import_etc2_astc=true

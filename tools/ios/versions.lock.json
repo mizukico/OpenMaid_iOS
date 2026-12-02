@@ -1,0 +1,38 @@
+{
+  "schema": "openmaid.ios.build-lock/1",
+  "godot": {
+    "tag": "4.7-stable",
+    "templatesDirName": "4.7.stable.mono",
+    "editorAsset": "Godot_v4.7-stable_mono_macos.universal.zip",
+    "templatesAsset": "Godot_v4.7-stable_mono_export_templates.tpz",
+    "sumsAsset": "SHA512-SUMS.txt",
+    "downloadBase": "https://github.com/godotengine/godot/releases/download/4.7-stable",
+    "sumsSha256": "82cc4e8563f0e6edcbe1b79d1352afc441ce98e8b322b443c0e0d2717096c425",
+    "editorSha512": "a879c22c0e3c50ecb8ee09f5a931490c5ce7fd9cdf208353b04de3c020db946172a61536e112232c58a116d4897a1a9f6aa71696a3d305cc539656c0578c82fe",
+    "templatesSha512": "637fb6f53f64557ac03aff8f635871c495b7530e86a3b961aa2d0d91c995c6b24f466c2b7399562625474ef6eba44c90c3de45db9b5d09a1b3c645711136b613",
+    "releasedAt": "2026-06-18",
+    "source": "https://github.com/godotengine/godot/releases/tag/4.7-stable"
+  },
+  "dotnet": {
+    "sdk": "10.0.404",
+    "sdkRollForward": "latestPatch",
+    "targetFramework": "net10.0",
+    "godotNetSdk": "Godot.NET.Sdk/4.7.0",
+    "source": "upstream global.json and godot/OME.csproj at commit 8338af8"
+  },
+  "xcode": {
+    "runner": "xcode-27",
+    "minimumIosSdk": "27.0",
+    "note": "D-011: 部署目标锁 iOS 27，故镜像必须提供 iOS 27 SDK。xcode-27 为 GitHub 托管标签（实测 Xcode 27.x）。另：Godot 4.7 模板还引用 MTLTensorDomain/CADynamicRange*，iOS 26 以下会链接失败，与本条方向一致。每次构建把实际 Xcode/SDK 写进 build-info.json"
+  },
+  "target": {
+    "device": "iPhone 17",
+    "architecture": "arm64",
+    "iosDeploymentTarget": "27.0"
+  },
+  "spike": {
+    "project": "spike/godot",
+    "preset": "iOS",
+    "bundleId": "org.openmaid.spike"
+  }
+}

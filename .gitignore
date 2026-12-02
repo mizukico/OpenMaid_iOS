@@ -1,0 +1,43 @@
+# 构建产物
+artifacts/
+bin/
+obj/
+build/
+DerivedData/
+*.xcarchive
+*.ipa
+*.dSYM
+*.app/
+
+# Godot 导入缓存
+.godot/
+.godot-ios/
+
+# 本机/编辑器
+*.user
+*.suo
+.vs/
+.idea/
+.vscode/
+.DS_Store
+
+# 游戏数据与私钥（绝不入库）
+Games/
+Saves/
+*.alf
+*.ald
+*.dat.bak
+*.p12
+*.mobileprovision
+*.cer
+*.key
+*.pem
+certificates/
+secrets/
+*.keystore
+
+# 本地临时
+*.log
+!docs/**/*.log
+tmp/
+.tmp/

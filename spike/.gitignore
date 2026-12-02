@@ -1,0 +1,7 @@
+# Godot and .NET build output of the spike. Nothing here is source.
+.godot/
+bin/
+obj/
+build/
+artifacts/
+*.user

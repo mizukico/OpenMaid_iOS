@@ -1,0 +1,18 @@
+<Project Sdk="Godot.NET.Sdk/4.7.0">
+
+  <!-- The Godot side of the spike: exactly the SDK version upstream godot/OME.csproj uses, and the
+       same net10.0 target framework and AOT analyzers, so a build that fails here fails there. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Spike</RootNamespace>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\core\SpikeCore.csproj" />
+  </ItemGroup>
+
+</Project>

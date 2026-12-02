@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The platform-independent part of the Phase 1 spike. It is what OME's C# VM looks like from
+       the AOT question's point of view: plain .NET, no Godot types, no desktop-only API. Everything
+       the iOS export must survive (file access, JSON, threads, reflection) is probed here, so the
+       same code can be built and unit-tested on a Linux runner and then run on the device.
+
+       IsAotCompatible mirrors the engine projects upstream (all of them set it): the trim and AOT
+       analyzers judge this library the way a release build judges Ome.Engine. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>SpikeCore</RootNamespace>
+  </PropertyGroup>
+
+</Project>

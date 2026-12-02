@@ -1,0 +1,152 @@
+name: iOS build (debug)
+
+# Phase 1 关键路径：在 macOS runner 上把 Spike 导出成 Xcode 工程，无签名归档，打成未签名 .ipa。
+# 依据：D-005（只交付未签名 IPA）、D-006（NativeAOT 静态链接，不引入 Mono 解释器）、
+#       D-011（只做 iOS 27，部署目标 27.x）、D-003（CI 直连，禁止把代理写进工作流）。
+#
+# runner：xcode-27（GitHub 托管，Xcode 27.x / iPhoneOS SDK 27.x）。参考
+# docs/ios/reference/s2arm-build-shell.yml；标签在你打算换镜像时改 inputs.runner 即可。
+#
+# 触发：workflow_dispatch 要等本文件进入 main 才可用；在此之前 push 到 agent/build 且提交信息
+# 含 [ios-build] 标记即可触发（普通 push 不会跑 macOS）。
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "spike/**"
+      - "tools/ios/**"
+      - ".github/workflows/ios-build-debug.yml"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner 标签（xcode-27 提供 Xcode 27.x / iOS SDK 27.x）"
+        required: true
+        default: "xcode-27"
+      team_id:
+        description: "Apple Team ID 占位（产物不签名，仅 Godot 导出要求非空）"
+        required: true
+        default: "ABCDE12XYZ"
+      bundle_id:
+        description: "Bundle identifier（自签重签后需唯一）"
+        required: true
+        default: "org.openmaid.spike"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: export and build the spike for arm64 iPhone (unsigned)
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ios-build]')
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Read the pinned toolchain from the lock file
+        run: |
+          {
+            echo "DOTNET_VERSION=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['dotnet']['sdk'])")"
+            echo "MIN_IOS_SDK=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['xcode']['minimumIosSdk'])")"
+          } >> "$GITHUB_ENV"
+          echo "pinned .NET SDK: $DOTNET_VERSION, minimum iOS SDK: $MIN_IOS_SDK"
+
+      - name: Set up the pinned .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # 工具链自证：把 runner 实际给的镜像/ Xcode / iOS SDK / dotnet 打出来，结论进 build-info.json。
+      # 只打印事实，不做业务断言。
+      - name: Toolchain self-proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "runner_label=${{ inputs.runner || 'xcode-27' }}"
+            echo "runner_image=${ImageOS:-unknown}"
+            echo "macos=$(sw_vers -productVersion)"
+            echo "xcode_select=$(xcode-select -p)"
+            xcodebuild -version
+            echo "iphoneos_sdk=$(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "iphoneos_sdk_path=$(xcrun --sdk iphoneos --show-sdk-path)"
+            echo "dotnet=$(dotnet --version)"
+            echo "dotnet_in_project=$(cd spike/godot && dotnet --version)"
+            echo "dotnet_sdks:"
+            dotnet --list-sdks
+            echo "installed_xcodes:"
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+          } | tee toolchain.txt
+          # D-011：只做 iOS 27，SDK 主版本必须够。
+          SDK_MAJOR="$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)"
+          if [ "$SDK_MAJOR" -lt "${MIN_IOS_SDK%%.*}" ]; then
+            echo "::error::runner 的 iOS SDK $SDK_MAJOR 低于部署目标所需的 $MIN_IOS_SDK"
+            exit 1
+          fi
+
+      - name: Cache the pinned Godot editor and templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openmaid-godot
+          key: godot-${{ hashFiles('tools/ios/versions.lock.json') }}
+
+      - name: Fetch Godot 4.7 .NET editor and export templates (verified SHA512)
+        run: bash tools/ios/fetch_godot.sh
+
+      - name: Repository hygiene
+        run: bash tools/ios/check_hygiene.sh
+
+      - name: Export the Xcode project, build the archive and package the IPA
+        env:
+          TEAM_ID: ${{ inputs.team_id }}
+          BUNDLE_ID: ${{ inputs.bundle_id }}
+        run: |
+          bash tools/ios/build_ios.sh debug "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts"
+
+      - name: Summarise the build
+        if: always()
+        run: |
+          {
+            echo "## iOS debug build"
+            echo '### toolchain'
+            echo '```'
+            cat toolchain.txt 2>/dev/null || echo "toolchain.txt missing"
+            echo '```'
+            if [ -f artifacts/build-info.json ]; then
+              echo '### build-info'
+              echo '```json'
+              cat artifacts/build-info.json
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the IPA, Xcode project, archive and build record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-spike-debug-${{ github.run_number }}
+          path: |
+            artifacts/*.ipa
+            artifacts/*.zip
+            artifacts/*.xcarchive
+            artifacts/build-info.json
+            toolchain.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-spike-debug-logs-${{ github.run_number }}
+          path: artifacts/logs
+          if-no-files-found: warn
+          retention-days: 14

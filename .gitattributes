@@ -1,0 +1,13 @@
+# 跨平台构建（Windows 开发机 + macOS/Linux CI）统一用 LF，
+# 否则 overlay/patches 在 Windows 上被 CRLF 改写后 rebase 会一直冲突。
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.otf binary
+*.ttf binary
+*.zip binary
+*.ipa binary
+*.xcarchive binary

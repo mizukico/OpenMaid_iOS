@@ -1,0 +1,165 @@
+name: iOS build (release)
+
+# Release 形态：Release C# 构建 + release 导出模板 + 无签名归档 + 未签名 .ipa。
+# 依据同 debug：D-005（只交付未签名 IPA）、D-006（AOT 静态链接，不引入解释器）、D-011（iOS 27）。
+# 只手动 / 提交信息含 [ios-release] 时触发：release 产物是要交付的，不该随手生成。
+
+on:
+  push:
+    tags:
+      - "v*"
+  # 实测（run 46829410173 的 debug 同链路）：xcode-27 → 镜像 macos27 / Xcode 27.1 / iPhoneOS SDK 27.1。
+  # Release 用同一套 runner 与脚本，只是 --export-release + -c Release。
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner 标签（xcode-27 提供 Xcode 27.x / iOS SDK 27.x）"
+        required: true
+        default: "xcode-27"
+      team_id:
+        description: "Apple Team ID 占位（产物不签名，仅 Godot 导出要求非空）"
+        required: true
+        default: "ABCDE12XYZ"
+      bundle_id:
+        description: "Bundle identifier（自签重签后需唯一）"
+        required: true
+        default: "org.openmaid.spike"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: export and build the spike in release form (unsigned)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Read the pinned toolchain from the lock file
+        run: |
+          {
+            echo "DOTNET_VERSION=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['dotnet']['sdk'])")"
+            echo "MIN_IOS_SDK=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['xcode']['minimumIosSdk'])")"
+          } >> "$GITHUB_ENV"
+          echo "pinned .NET SDK: $DOTNET_VERSION, minimum iOS SDK: $MIN_IOS_SDK"
+
+      - name: Set up the pinned .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Toolchain self-proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "runner_label=${{ inputs.runner || 'xcode-27' }}"
+            echo "runner_image=${ImageOS:-unknown}"
+            echo "macos=$(sw_vers -productVersion)"
+            echo "xcode_select=$(xcode-select -p)"
+            xcodebuild -version
+            echo "iphoneos_sdk=$(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "iphoneos_sdk_path=$(xcrun --sdk iphoneos --show-sdk-path)"
+            echo "dotnet=$(dotnet --version)"
+            echo "dotnet_in_project=$(cd spike/godot && dotnet --version)"
+            echo "dotnet_sdks:"
+            dotnet --list-sdks
+            echo "installed_xcodes:"
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+          } | tee toolchain.txt
+          SDK_MAJOR="$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)"
+          if [ "$SDK_MAJOR" -lt "${MIN_IOS_SDK%%.*}" ]; then
+            echo "::error::runner 的 iOS SDK $SDK_MAJOR 低于部署目标所需的 $MIN_IOS_SDK"
+            exit 1
+          fi
+
+      - name: Cache the pinned Godot editor and templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openmaid-godot
+          key: godot-${{ hashFiles('tools/ios/versions.lock.json') }}
+
+      - name: Fetch Godot 4.7 .NET editor and export templates (verified SHA512)
+        run: bash tools/ios/fetch_godot.sh
+
+      - name: Repository hygiene
+        run: bash tools/ios/check_hygiene.sh
+
+      - name: Export the Xcode project, build the release archive and package the IPA
+        env:
+          TEAM_ID: ${{ inputs.team_id }}
+          BUNDLE_ID: ${{ inputs.bundle_id }}
+        run: |
+          bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts"
+
+      - name: Summarise the build
+        if: always()
+        run: |
+          {
+            echo "## iOS release build"
+            echo '### toolchain'
+            echo '```'
+            cat toolchain.txt 2>/dev/null || echo "toolchain.txt missing"
+            echo '```'
+            if [ -f artifacts/build-info.json ]; then
+              echo '### build-info'
+              echo '```json'
+              cat artifacts/build-info.json
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the IPA, Xcode project, archive and build record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-spike-release-${{ github.run_number }}
+          path: |
+            artifacts/*.ipa
+            artifacts/*.zip
+            artifacts/*.xcarchive
+            artifacts/build-info.json
+            toolchain.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-spike-release-logs-${{ github.run_number }}
+          path: artifacts/logs
+          if-no-files-found: warn
+          retention-days: 30
+
+      # 打 tag 时把未签名 IPA 发布到 GitHub Releases，方便直接下载安装。
+      # 只发布引擎/外壳产物，不含任何游戏数据（见 .gitignore 与 check_hygiene.sh）。
+      - name: Publish the unsigned IPA to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          shasum -a 256 artifacts/*.ipa > artifacts/SHA256SUMS.txt
+          cat artifacts/SHA256SUMS.txt
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" \
+              --title "OpenMaid iOS $TAG" \
+              --notes "未签名 IPA，需自行重签（SideStore / LiveContainer）。只含引擎与外壳，不含任何游戏数据。" \
+              --verify-tag
+          gh release upload "$TAG" \
+            artifacts/*.ipa \
+            artifacts/SHA256SUMS.txt \
+            artifacts/build-info.json \
+            --clobber
+          echo "### Published $TAG" >> "$GITHUB_STEP_SUMMARY"
+          cat artifacts/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
