@@ -228,6 +228,25 @@ def main(argv: list[str]) -> int:
             print(f"error: the bundle must carry exactly one font file, found {fonts}", file=sys.stderr)
             return 1
 
+        # A Mach-O binary inside the bundle must be executable, not only the app's main executable:
+        # dyld refuses to load a framework whose image is 0644 (that is the difference this A/B package
+        # tests, #W153). Checked here because the audit's permission gate has no such rule.
+        thin = []
+        for root_dir, _, files in os.walk(app_root):
+            for name in files:
+                path = os.path.join(root_dir, name)
+                rel = os.path.relpath(path, app_root).replace(os.sep, "/")
+                if not rel.startswith("Frameworks/"):
+                    continue
+                with open(path, "rb") as handle:
+                    magic = handle.read(4)
+                if magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+                    if not os.access(path, os.X_OK):
+                        thin.append(rel)
+        if thin:
+            print(f"error: Mach-O under Frameworks/ is not executable: {thin}", file=sys.stderr)
+            return 1
+
         out_ipa = os.path.join(out_dir, os.path.basename(base_ipa))
         if os.path.exists(out_ipa):
             os.remove(out_ipa)
