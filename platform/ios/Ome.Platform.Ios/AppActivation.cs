@@ -31,35 +31,64 @@ public enum AppActivationState
 /// clock, the audio devices and input from it.
 /// </para>
 /// <para>
-/// The class is deliberately not a Godot node: the host feeds it Godot's notifications, so the rules of the state
-/// machine can be tested on a development host.
+/// <b>Resume is not a mirror.</b> Measured on a device, two background switches produced <c>paused=2 resumed=1</c>: a
+/// lost resume means the app is running but this class still believes it is suspended. Callers must therefore not
+/// depend on <see cref="Resumed"/> being paired; anything that re-arms audio or input also has a foreground check of
+/// its own. The class only reports what it was told.
+/// </para>
+/// <para>
+/// The class is deliberately not a Godot node: the host feeds it Godot's notifications and the native bridge, so the
+/// rules of the state machine can be tested on a development host. Calls may come from different threads (UIKit's
+/// callbacks, Godot's main thread), so transitions are serialised and handlers run outside the lock.
 /// </para>
 /// </remarks>
 public sealed class AppActivation
 {
+    private readonly object _gate = new();
     private readonly List<Action> _suspending = [];
     private readonly List<Action> _resumed = [];
+    private AppActivationState _state = AppActivationState.Created;
 
     /// <summary>The current state; <see cref="AppActivationState.Created"/> until the host reports one.</summary>
-    public AppActivationState State { get; private set; } = AppActivationState.Created;
+    public AppActivationState State
+    {
+        get
+        {
+            lock (_gate) return _state;
+        }
+    }
 
     /// <summary>Whether frames may advance: the app is active and never terminated.</summary>
     public bool CanAdvanceFrames =>
-        State is AppActivationState.Foreground or AppActivationState.Inactive or AppActivationState.Created;    /// <summary>Whether a game may still be written to: everything but <see cref="AppActivationState.Terminated"/>.</summary>
+        State is AppActivationState.Foreground or AppActivationState.Inactive or AppActivationState.Created;
+
+    /// <summary>Whether a game may still be written to: everything but <see cref="AppActivationState.Terminated"/>.</summary>
     public bool CanWriteFiles => State != AppActivationState.Terminated;
 
     /// <summary>Raised once on the way into <see cref="AppActivationState.Background"/>, while writes still work.</summary>
     public event Action? Suspending
     {
-        add => _suspending.Add(value ?? throw new ArgumentNullException(nameof(value)));
-        remove => _suspending.Remove(value!);
+        add
+        {
+            lock (_gate) _suspending.Add(value ?? throw new ArgumentNullException(nameof(value)));
+        }
+        remove
+        {
+            lock (_gate) _suspending.Remove(value!);
+        }
     }
 
-    /// <summary>Raised when the app becomes active again after having been suspended.</summary>
+    /// <summary>Raised when the app becomes active again after having been suspended or interrupted.</summary>
     public event Action? Resumed
     {
-        add => _resumed.Add(value ?? throw new ArgumentNullException(nameof(value)));
-        remove => _resumed.Remove(value!);
+        add
+        {
+            lock (_gate) _resumed.Add(value ?? throw new ArgumentNullException(nameof(value)));
+        }
+        remove
+        {
+            lock (_gate) _resumed.Remove(value!);
+        }
     }
 
     /// <summary>
@@ -69,41 +98,62 @@ public sealed class AppActivation
     /// </summary>
     public void Activate()
     {
-        if (State == AppActivationState.Terminated) return;
-        bool rejoined = State is AppActivationState.Background or AppActivationState.Inactive;
-        State = AppActivationState.Foreground;
-        if (!rejoined) return;
-        foreach (Action handler in _resumed.ToArray()) handler();
+        Action[] handlers;
+        lock (_gate)
+        {
+            if (_state == AppActivationState.Terminated) return;
+            bool rejoined = _state is AppActivationState.Background or AppActivationState.Inactive;
+            _state = AppActivationState.Foreground;
+            if (!rejoined) return;
+            handlers = _resumed.ToArray();
+        }
+        RunAll(handlers);
     }
 
     /// <summary>The app is on screen but interrupted: controller input and draws stop, writes still work.</summary>
     public void Deactivate()
     {
-        if (State == AppActivationState.Terminated) return;
-        State = AppActivationState.Inactive;
+        lock (_gate)
+        {
+            if (_state == AppActivationState.Terminated) return;
+            _state = AppActivationState.Inactive;
+        }
     }
 
     /// <summary>The app went to the background. The first entry runs the suspending handlers; a second one is a no-op.</summary>
     public void EnterBackground()
     {
-        if (State == AppActivationState.Terminated) return;
-        bool already = State == AppActivationState.Background;
-        State = AppActivationState.Background;
-        if (already) return;
-        foreach (Action handler in _suspending.ToArray())
+        Action[] handlers;
+        lock (_gate)
         {
-            // One handler's failure must not keep the others, or the flush a save needs, from running.
+            if (_state == AppActivationState.Terminated) return;
+            bool already = _state == AppActivationState.Background;
+            _state = AppActivationState.Background;
+            if (already) return;
+            handlers = _suspending.ToArray();
+        }
+        RunAll(handlers);
+    }
+
+    /// <summary>The system or the user terminated the app: no callback follows, so nothing is started here.</summary>
+    public void Terminate()
+    {
+        lock (_gate) _state = AppActivationState.Terminated;
+    }
+
+    private static void RunAll(IEnumerable<Action> handlers)
+    {
+        foreach (Action handler in handlers)
+        {
             try
             {
                 handler();
             }
             catch (Exception)
             {
-                // Reported by the handler itself; suspension cannot fail in a way the app could act on now.
+                // Report the failure where the handler chose to; suspension cannot fail in a way the app could act on
+                // now, and one handler must not keep the others (or the save) from running.
             }
         }
     }
-
-    /// <summary>The system or the user terminated the app: no callback follows, so nothing is started here.</summary>
-    public void Terminate() => State = AppActivationState.Terminated;
 }

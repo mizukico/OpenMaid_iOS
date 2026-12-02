@@ -1,0 +1,160 @@
+using Ome.Platform.Ios;
+
+namespace Ome.Platform.Ios.Tests;
+
+public sealed class SuspensionFlushTests
+{
+    [Fact]
+    public void OneRequestRunsEveryStepInOrder()
+    {
+        var flush = new SuspensionFlush();
+        var order = new List<string>();
+        flush.Register("save", () => order.Add("save"), order: 100);
+        flush.Register("cache", () => order.Add("cache"), order: 200);
+
+        Assert.True(flush.Request("test"));
+        Assert.Equal(["save", "cache"], order);
+        Assert.Equal(1, flush.Requests);
+        Assert.Equal(1, flush.Passes);
+        Assert.Equal("test", flush.LastReason);
+        Assert.False(flush.IsRunning);
+    }
+
+    [Fact]
+    public void RegisteringTheSameNameReplacesTheStep()
+    {
+        var flush = new SuspensionFlush();
+        int first = 0, second = 0;
+        flush.Register("save", () => first++);
+        flush.Register("save", () => second++);
+
+        flush.Request("test");
+
+        Assert.Equal(0, first);
+        Assert.Equal(1, second);
+    }
+
+    [Fact]
+    public void ARequestMadeDuringAPassIsFoldedIntoOneMorePass()
+    {
+        // The realistic shape: saving asks for a flush again (a log line, a nested state change). It must not recurse
+        // without bound, and the second request must not be lost.
+        var flush = new SuspensionFlush();
+        int runs = 0;
+        flush.Register("save", () =>
+        {
+            runs++;
+            if (runs < 100) flush.Request("nested");
+        });
+
+        flush.Request("outer");
+
+        // The pass loop is bounded at three, so a step that always re-requests cannot spin forever. Each of the three
+        // passes asks once as well, which is where the request count comes from; the request made during the last pass
+        // is reported rather than silently dropped.
+        Assert.Equal(3, flush.Passes);
+        Assert.Equal(3, runs);
+        Assert.Equal(4, flush.Requests);
+        Assert.Equal(3, flush.Coalesced);
+    }
+
+    [Fact]
+    public void AFailingStepDoesNotStopTheOthers()
+    {
+        var flush = new SuspensionFlush();
+        bool saved = false;
+        flush.Register("broken", () => throw new IOException("disk full"), order: 10);
+        flush.Register("save", () => saved = true, order: 20);
+
+        flush.Request("test");
+
+        Assert.True(saved);
+        Assert.Equal(1, flush.FailedSteps);
+        Assert.False(flush.IsRunning);
+    }
+
+    [Fact]
+    public void ConcurrentRequestsNeverRunAStepTwiceAtOnce()
+    {
+        var flush = new SuspensionFlush();
+        int inside = 0;
+        int overlaps = 0;
+        flush.Register("save", () =>
+        {
+            if (Interlocked.Increment(ref inside) > 1) Interlocked.Increment(ref overlaps);
+            Thread.Sleep(5);
+            Interlocked.Decrement(ref inside);
+        });
+
+        Parallel.For(0, 8, index => flush.Request($"thread-{index}"));
+
+        // Several callers, one schedule: steps never overlap, and no request is dropped silently.
+        Assert.Equal(0, overlaps);
+        Assert.Equal(8, flush.Requests);
+        Assert.True(flush.Passes >= 1);
+        Assert.False(flush.IsRunning);
+    }
+
+    [Fact]
+    public void AFlushReportsAStepFailureThroughItsLog()
+    {
+        var lines = new List<string>();
+        var flush = new SuspensionFlush((level, line) => lines.Add($"{level}:{line}"));
+        flush.Register("broken", () => throw new UnauthorizedAccessException("denied"));
+
+        flush.Request("test");
+
+        Assert.Contains(lines, line => line.Contains("flush step 'broken' failed", StringComparison.Ordinal));
+    }
+}
+
+public sealed class NativeLifecycleBridgeTests
+{
+    [Fact]
+    public void NativeEventsDriveTheStateMachineAndTheFlush()
+    {
+        var flush = new SuspensionFlush();
+        var activation = new AppActivation();
+        int passes = 0;
+        flush.Register("save", () => passes++);
+        NativeLifecycleBridge.Install(activation, flush);
+
+        // didEnterBackground (1): the measured window in which writes still land.
+        NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.DidEnterBackground);
+        Assert.Equal(AppActivationState.Background, activation.State);
+        Assert.Equal(1, passes);
+
+        // willEnterForeground (2) then didBecomeActive (3): back to running.
+        NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.WillEnterForeground);
+        NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.DidBecomeActive);
+        Assert.Equal(AppActivationState.Foreground, activation.State);
+
+        // willResignActive (4) alone can end in a kill, so it flushes too.
+        NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.WillResignActive);
+        Assert.Equal(AppActivationState.Inactive, activation.State);
+        Assert.Equal(2, passes);
+
+        NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.WillTerminate);
+        Assert.Equal(AppActivationState.Terminated, activation.State);
+        Assert.Equal(3, passes);
+    }
+
+    [Fact]
+    public void RepeatedBackgroundEntriesFlushOncePerEntryButNeverThrow()
+    {
+        var flush = new SuspensionFlush();
+        var activation = new AppActivation();
+        int passes = 0;
+        flush.Register("save", () => passes++);
+        NativeLifecycleBridge.Install(activation, flush);
+
+        NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.DidEnterBackground);
+        NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.DidEnterBackground);
+        NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.DidEnterBackground);
+
+        // iOS may report the same event more than once (Godot does too); each request is a pass, and the save is
+        // idempotent, so this is safe rather than suppressed.
+        Assert.Equal(3, passes);
+        Assert.Equal(3, flush.Requests);
+    }
+}
