@@ -124,8 +124,9 @@ public sealed class ProbeTests
                 reportPath,
                 "4.7.stable.mono",
                 "test",
-                "/private/var/containers/Bundle/Application/ABC/OpenMaidSpike.app/OpenMaidSpike",
-                "/private/var/containers/Bundle/Application/ABC/OpenMaidSpike.app/",
+                AppLocation.Resolve(
+                    "/private/var/containers/Bundle/Application/ABC/OpenMaidSpike.app/OpenMaidSpike",
+                    "/private/var/containers/Bundle/Application/ABC/OpenMaidSpike.app/"),
                 engineProbes,
                 new LifecycleTrace());
 
@@ -174,8 +175,9 @@ public sealed class ProbeTests
                 Path.Combine(root, "spike_report.json"),
                 "4.7.stable.mono",
                 "resume",
-                "/private/var/mobile/Containers/Data/Application/E9BB/Documents/Applications/org.openmaid.spike.app/OpenMaidSpike",
-                "/private/var/mobile/Containers/Data/Application/E9BB/Documents/Applications/org.openmaid.spike.app/",
+                AppLocation.Resolve(
+                    "/private/var/mobile/Containers/Data/Application/E9BB/Documents/Applications/org.openmaid.spike.app/OpenMaidSpike",
+                    "/private/var/mobile/Containers/Data/Application/E9BB/Documents/Applications/org.openmaid.spike.app/"),
                 [],
                 trace);
 

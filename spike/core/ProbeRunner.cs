@@ -11,8 +11,10 @@ public static class ProbeRunner
     /// <param name="reportPath">Where the report itself will be written, recorded in the report.</param>
     /// <param name="godotVersion">The engine string the app was built with.</param>
     /// <param name="reason">Why this run happened.</param>
-    /// <param name="executablePath">The running executable, used to classify the install layout.</param>
-    /// <param name="appDirectory">Where the engine resolves <c>res://</c>.</param>
+    /// <param name="location">
+    /// The app directory and the executable it was derived from. A location that could not be resolved is reported as a
+    /// failed <c>layout.detected</c> probe with the reason, never as an empty path that reads like a normal answer.
+    /// </param>
     /// <param name="engineProbes">
     /// Probes that need the engine (the bundle/VFS ones); the platform-independent half cannot run them.
     /// </param>
@@ -22,17 +24,25 @@ public static class ProbeRunner
         string reportPath,
         string godotVersion,
         string reason,
-        string executablePath,
-        string appDirectory,
+        AppLocation location,
         IReadOnlyList<ProbeResult> engineProbes,
         LifecycleTrace trace)
     {
-        var layout = LayoutDetector.Detect(executablePath, appDirectory);
+        ArgumentNullException.ThrowIfNull(location);
+        AppLayout layout = LayoutDetector.Detect(location.ExecutablePath, location.Directory);
         var results = new List<ProbeResult>();
 
         results.AddRange(EnvironmentProbe.Run());
-        results.Add(Named("layout.detected", true,
-            $"{layout}: {LayoutDetector.Describe(layout)}; appDir={appDirectory}; executable={executablePath}"));
+        results.Add(new ProbeResult
+        {
+            Name = "layout.detected",
+            Ok = location.Resolved,
+            Detail = location.Resolved
+                ? $"{layout}: {LayoutDetector.Describe(layout)}; appDir={location.Directory}; "
+                  + $"engine res:// answered '{location.EngineReportedResDirectory}'; executable={location.ExecutablePath}"
+                : $"{layout}: {LayoutDetector.Describe(layout)}; appDir UNRESOLVED: {location.Problem}; "
+                  + $"engine res:// answered '{location.EngineReportedResDirectory}'; executable={location.ExecutablePath}",
+        });
         results.AddRange(engineProbes);
         results.AddRange(FileProbe.Run(sandboxRoot));
         results.AddRange(JsonProbe.Run(results));
@@ -52,7 +62,4 @@ public static class ProbeRunner
             Results = results,
         };
     }
-
-    private static ProbeResult Named(string name, bool ok, string detail) =>
-        new() { Name = name, Ok = ok, Detail = detail };
 }
