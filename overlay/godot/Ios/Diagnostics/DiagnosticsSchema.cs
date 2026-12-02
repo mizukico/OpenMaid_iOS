@@ -14,8 +14,13 @@ public static class DiagnosticsSchema
     /// <summary>Contract §5: at most this many draw lines per frame, then the trace is truncated.</summary>
     public const int MaxDrawCallsPerFrame = 5000;
 
-    /// <summary>The layer names the contract's example lists. The engine may not have some of them.</summary>
-    public static readonly string[] ExpectedLayerNames = ["bg", "chara", "ui", "text", "fx"];
+    /// <summary>
+    /// The layers every frame is expected to have. The engine composites into one CanvasItem shown inside <c>Main</c>
+    /// (a TextureRect plus the shell's HUD labels); the menu bar, exit dim, frozen frame and dialogs are separate
+    /// <c>CanvasLayer</c>s that exist only while open. So the one required layer is <c>canvas</c>; conditional
+    /// overlays are captured as extra passes when present and are never "missing" on a frame that does not show them.
+    /// </summary>
+    public static readonly string[] ExpectedLayerNames = Ome.Platform.Ios.Diagnostics.DiagnosticsLayerNames.Expected;
 
     public const string ShotFile = "shot.png";
     public const string DrawTraceFile = "drawtrace.jsonl";

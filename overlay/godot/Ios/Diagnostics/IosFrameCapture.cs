@@ -47,7 +47,9 @@ public static class IosFrameCapture
         var layersJson = new JsonArray();
 
         FrameDescription? frame = main.DiagnosticsLastFrame;
-        Image? shot = main.DiagnosticsCaptureViewport();
+        // The shot is forced too: the pass images are drawn after a visibility change, so a shot taken from the
+        // previous composition would put two different frames in one directory (contract §1: one composition).
+        Image? shot = main.DiagnosticsCaptureViewport(forceDraw: true);
         if (shot != null)
             Save(shot, Path.Combine(directory, DiagnosticsSchema.ShotFile), files);
         else
@@ -84,10 +86,18 @@ public static class IosFrameCapture
             }
         }
         timings.Append(" isolation=").Append((clock.ElapsedMilliseconds - isolationStart).ToString(CultureInfo.InvariantCulture));
+        // The last pass left one layer visible; draw the restored tree now, so the player never sees the isolated
+        // composition for a frame (contract §1: no permanent visibility side effect; the transient one is avoided too).
+        RenderingServer.ForceDraw();
 
         // Contract §5: the ordered draws of the frame being shown, with readable resource names.
         (string trace, int drawCount, bool truncated) =
             DrawTrace.Write(frame, main.DiagnosticsTextureName);
+        // Contract §7's front-end acceptance: the line count must be the draw count. Check the written text itself,
+        // not only the counter the writer returned, so a formatting bug cannot pass as a correct trace.
+        int written = DrawTrace.CountLines(trace);
+        if (written != drawCount)
+            log($"[diag] drawtrace mismatch: wrote {written} line(s) but counted {drawCount} draw(s)");
         string tracePath = Path.Combine(directory, DiagnosticsSchema.DrawTraceFile);
         File.WriteAllText(tracePath, trace, new UTF8Encoding(false));
         files.Add(tracePath);

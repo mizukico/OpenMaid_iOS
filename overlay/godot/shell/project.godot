@@ -1,0 +1,32 @@
+; The iOS shell's own Godot project: it boots without the engine (no engine scene, no engine assembly),
+; reports what it found, and hands over to res://Main.tscn once the engine build puts one in the project.
+;
+; Stage 1 (GAME-SHELL.md §5) exports exactly this folder: it needs no engine project, so it is the smallest
+; thing that proves "the shell boots on the phone, shows a placeholder, and explains a missing piece".
+; Stage 2 copies IosBoot.tscn and Ios/Shell/*.cs into the staged game project, so this scene stays the only
+; entry point in both stages.
+;
+; The assembly name here must match IosShell.csproj; the game stage uses the upstream name "OME" instead
+; (overlay/godot/game/project.godot).
+config_version=5
+
+[application]
+
+config/name="Open Maid iOS Shell"
+run/main_scene="res://IosBoot.tscn"
+run/flush_stdout_on_print=true
+
+[display]
+
+; The game is a 4:3 landscape canvas; the shell fixes the orientation before anything measures the viewport.
+window/size/viewport_width=640
+window/size/viewport_height=480
+window/handheld/orientation=0
+
+[dotnet]
+
+project/assembly_name="IosShell"
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)

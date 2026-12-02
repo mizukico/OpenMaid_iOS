@@ -45,3 +45,9 @@ tmp/
 # Python 工具的本地产物
 __pycache__/
 *.pyc
+internal/
+
+# 游戏字体（构建期从用户数据目录拷入，不入库）
+*.ttf
+*.otf
+*.ttc

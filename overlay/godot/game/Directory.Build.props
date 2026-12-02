@@ -1,0 +1,29 @@
+<Project>
+
+  <!-- Copied to the root of the staged upstream tree (beside godot/ and engine/) by the game-stage staging step;
+       MSBuild imports it automatically for every project below that root, so upstream/OME.csproj is never edited
+       (GAME-SHELL.md §5 step 2).
+
+       What it does, and why it has to happen here: the iOS platform layer is switched on by OME_IOS_PLATFORM and
+       brings its own project reference and its Godot-side glue (platform/ios/Ome.Platform.Ios.props). That props
+       file is imported from the staged project, which is one line the staging step would otherwise have to add to
+       a copy of OME.csproj. Doing it through the auto-imported Directory.Build.props keeps every upstream file
+       byte-identical to the submodule.
+
+       Paths: the props file lives outside the staged tree, so the staging step passes its absolute path as
+       -p:OmePlatformIosProps=<repo>/platform/ios/Ome.Platform.Ios.props. Anything else under the staged tree
+       (engine/, godot/) resolves relative to this file, exactly as it did in upstream.
+
+       Compile items: overlay sources are copied INTO the staged project directory (godot/Ios/**), where the SDK's
+       default Compile globbing picks them up. Do not add a Compile Include here or every overlay file compiles
+       twice. -->
+
+  <PropertyGroup>
+    <OmeStagedRoot>$(MSBuildThisFileDirectory)</OmeStagedRoot>
+  </PropertyGroup>
+
+  <Import Project="$(OmePlatformIosProps)"
+          Condition="'$(OmePlatformIosProps)' != '' and Exists('$(OmePlatformIosProps)')
+                     and '$(GodotTargetPlatform)' == 'ios'" />
+
+</Project>
