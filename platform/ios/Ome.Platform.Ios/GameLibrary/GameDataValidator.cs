@@ -156,6 +156,23 @@ public static class GameDataValidator
             }
         }
 
+        // ---- how many scripts will fall back to the archive original (their text stays Japanese)
+        if (indexCatalog is not null)
+        {
+            var looseNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in Directory.EnumerateFiles(root))
+            {
+                looseNames.Add(Path.GetFileName(file));
+            }
+            int missingLoose = indexCatalog.Records.Count(r =>
+                r.Name != "@" && r.Name.EndsWith(".BIN", StringComparison.OrdinalIgnoreCase) &&
+                !looseNames.Contains(r.Name));
+            if (missingLoose > 0)
+            {
+                notes.Add(GameImportMessages.ForArchiveFallback(missingLoose));
+            }
+        }
+
         // ---- packs: every archive the index names, exact size, and the index must fit inside them
         var arcSizes = new Dictionary<string, long?>(StringComparer.Ordinal);
         foreach (string arc in BaseArcs)

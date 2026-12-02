@@ -96,6 +96,7 @@ public sealed class GameLibraryTests
             result.Fingerprint.Archives);
         Assert.Equal(888, result.Fingerprint.AppendRecords["APPEND01.AAI"]);
         Assert.Equal(1_767, result.Fingerprint.AppendRecords["APPEND04.AAI"]);
+        Assert.Contains(result.Notes, n => n.Contains("87 个脚本只在归档里", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -177,7 +178,8 @@ public sealed class GameLibraryTests
         GameDataCheck only = Assert.Single(result.Failed);
         Assert.Equal("identity.system4.magic", only.Id);
         Assert.Equal("SYSTEM4.BIN 头不是 SYS4438：若头是 SYS4443，那是《魔导巧壳》，请换数据。", result.UserMessage);
-        Assert.Single(result.Notes);
+        Assert.Contains(result.Notes, n => n.Contains("头不是 SYS4438", StringComparison.Ordinal));
+        Assert.Contains(result.Notes, n => n.Contains("只在归档里", StringComparison.Ordinal));
     }
 
     [Fact]
