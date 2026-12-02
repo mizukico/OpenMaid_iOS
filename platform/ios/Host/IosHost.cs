@@ -73,6 +73,13 @@ public static class IosHost
         // layout and the engine lines, means the answer is available as soon as a game can be picked.
         EngineLaunchHost.Register(platform.Log);
 
+        // M3: the entry ran before this code existed (Godot calls it, then loads the scene), so the module initializer
+        // left `stage=engine-entry-enter` in boot.log; writing `stage=main-ready` now is what tells "the entry completed"
+        // apart from "the entry began and then died". The app log gets the same fact with the session id.
+        BootMarkers.OnMainReady();
+        platform.Log.Info("engine", $"session={EngineLaunchSession.Id}");
+        platform.Log.Info("engine", EngineLaunchText.MainEntered(EngineLaunchSession.Id));
+
         // One flush, several sources: Godot's paused notification, focus loss, the native bridge, and the host's quit.
         // The steps are idempotent; the flush guarantees the schedule.
         var flush = new SuspensionFlush((level, line) => platform.Log.Write(level, "flush", line));
@@ -204,6 +211,11 @@ public static class IosHost
         Diagnostics?.Dispose();
         Diagnostics = null;
         Platform?.Log.Close();
+        // Clear the state so a later Start() really starts again: keeping Platform non-null made Start() return early,
+        // and the launcher then stayed unregistered for the rest of the process (the library's yellow state for ever).
+        Platform = null!;
+        Layout = null!;
+        Flush = null;
     }
 
     private static string? GameIdFrom(IReadOnlyList<string> commandLine)

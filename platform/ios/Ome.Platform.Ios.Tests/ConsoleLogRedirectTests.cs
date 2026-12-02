@@ -24,8 +24,8 @@ public sealed class ConsoleLogRedirectTests
         log.Close();
 
         string text = File.ReadAllText(log.FilePath);
-        Assert.Contains("[INFO] console: engine says hello", text, StringComparison.Ordinal);
-        Assert.Contains("[WARNING] console: warn: cursor decode failed", text, StringComparison.Ordinal);
+        Assert.Contains("[INFO] [console] engine says hello", text, StringComparison.Ordinal);
+        Assert.Contains("[WARNING] [console] warn: cursor decode failed", text, StringComparison.Ordinal);
     }
 
     [Fact]

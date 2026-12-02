@@ -78,16 +78,66 @@ public static class EngineIntegration
         if (string.IsNullOrWhiteSpace(gameRoot))
             return EngineStartReport.Failed("没有给出游戏目录。", "gameRoot was empty");
 
-        if (!IsNativeAot)
+        EngineImageFacts facts = ObserveEngineImage(gameRoot);
+        return EngineEvidence.Decide(facts, gameRoot);
+    }
+
+    /// <summary>
+    /// Gathers what <see cref="EngineEvidence"/> judges: this process's AOT fact, where the engine image is, whether it
+    /// exports Godot's entry point, whether the engine's assembly is loaded, and whether the root is still there.
+    /// </summary>
+    /// <remarks>
+    /// The AOT fact alone is not the engine: Godot publishes the <i>game project's</i> assembly as an AOT image too, so a
+    /// shell build is an AOT process as well. The engine's own export table is the part that cannot be faked — it is the
+    /// symbol Godot calls into the engine image (<c>gd_mono.cpp:517</c>), and it is the same symbol the published image's
+    /// <c>nm</c> assertion looks for.
+    /// </remarks>
+    /// <param name="gameRoot">The directory the player picked.</param>
+    private static EngineImageFacts ObserveEngineImage(string gameRoot)
+    {
+        string expected = Path.Combine(AppContext.BaseDirectory, "Frameworks", "OME.framework", "OME");
+        string? image = File.Exists(expected)
+            ? expected
+            : File.Exists(Path.Combine(AppContext.BaseDirectory, "OME.dylib"))
+                ? Path.Combine(AppContext.BaseDirectory, "OME.dylib")
+                : expected;
+
+        bool exists = File.Exists(image);
+        return new EngineImageFacts(
+            ProcessIsAot: IsNativeAot,
+            Runtime: RuntimeDescription,
+            EngineImagePath: image,
+            ImageExists: exists,
+            ImageExportsEntryPoint: exists && ExportsEntryPoint(image),
+            EngineAssemblyLoaded: EngineAssemblyIsLoaded(),
+            GameRootExists: Directory.Exists(gameRoot));
+    }
+
+    /// <summary>Whether the image at <paramref name="imagePath"/> exports <see cref="EngineEvidence.EntryPoint"/>.</summary>
+    private static bool ExportsEntryPoint(string imagePath)
+    {
+        try
         {
-            return EngineStartReport.NotAvailable(
-                $"aot=False runtime={RuntimeDescription} entry=managed: this build has no engine image");
+            if (!System.Runtime.InteropServices.NativeLibrary.TryLoad(imagePath, out IntPtr handle)) return false;
+            return System.Runtime.InteropServices.NativeLibrary.TryGetExport(
+                handle, EngineEvidence.EntryPoint, out _);
+        }
+        catch (Exception)
+        {
+            // An image that cannot be opened is "no evidence", which the rule reports as packaged-but-broken.
+            return false;
+        }
+    }
+
+    /// <summary>Whether the engine's own assembly (<c>OME</c>) is loaded; supporting evidence, not a gate.</summary>
+    private static bool EngineAssemblyIsLoaded()
+    {
+        foreach (System.Reflection.Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (string.Equals(assembly.GetName().Name, "OME", StringComparison.Ordinal)) return true;
         }
 
-        if (!Directory.Exists(gameRoot))
-            return EngineStartReport.Failed($"游戏目录不存在：{gameRoot}", "DirectoryNotFound");
-
-        return EngineStartReport.Started($"aot=True,engine={RuntimeDescription},root={Path.GetFileName(gameRoot)}");
+        return false;
     }
 }
 #endif

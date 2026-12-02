@@ -47,32 +47,35 @@ public readonly record struct EngineStartReport(EngineStartOutcome Outcome, stri
 /// </summary>
 /// <remarks>
 /// <para>
-/// The wording is fixed by the shell (see <c>GameLibraryFlow</c> in the frontend's copy): the message is shown verbatim and
-/// the detail in parentheses, so the launcher produces the whole sentence:
-/// 「引擎已启动：&lt;id&gt;」 / 「引擎启动失败：&lt;原因&gt;（&lt;detail&gt;）」 / 「引擎未接入：…」.
+/// The wording lives in <see cref="EngineLaunchText"/> and nowhere else: the screen shows
+/// <see cref="EngineLaunchText.Display"/>, the log line is <see cref="EngineLaunchText.LogLine"/> of the same result, and
+/// the yellow sentence is the same constant the shell uses when no launcher is registered.
 /// </para>
 /// <para>
 /// <b>Same source for screen and log.</b> <see cref="Launch"/> builds one <see cref="EngineLaunchResult"/>, stores it in
-/// <see cref="LastResult"/>, logs it and returns it: the log line the device criterion greps for is derived from the object
-/// the screen shows, not from a second judgement.
+/// <see cref="LastResult"/>, logs it and returns it; every attempt carries the session id and a 1-based attempt number, so
+/// a reader can take the newest attempt instead of matching a line from an older launch in the appended log.
 /// </para>
 /// </remarks>
 public sealed class EngineLauncher : IEngineLauncher
 {
-    /// <summary>The yellow state's sentence, identical to the shell's own when no launcher is registered.</summary>
-    public const string NotAvailableMessage =
-        "引擎未接入：这个包只有壳，没有可启动的引擎入口（等待构建把引擎打进包里）。";
+    /// <summary>The yellow state's sentence; one constant for this launcher and the shell (see <see cref="EngineLaunchText"/>).</summary>
+    public const string NotAvailableMessage = EngineLaunchText.NotAvailable;
 
     private readonly Func<string, EngineStartReport> _start;
     private readonly Action<string>? _log;
+    private readonly string _session;
+    private int _attempts;
 
     /// <summary>Builds a launcher over the engine's start entry.</summary>
     /// <param name="start">Starts the engine on a game root; may throw, and the launcher turns that into a failure.</param>
     /// <param name="log">Receives the one line describing each attempt (channel <c>engine</c> in the host).</param>
-    public EngineLauncher(Func<string, EngineStartReport> start, Action<string>? log = null)
+    /// <param name="session">The app session's id; defaults to <see cref="EngineLaunchSession.Id"/>.</param>
+    public EngineLauncher(Func<string, EngineStartReport> start, Action<string>? log = null, string? session = null)
     {
         _start = start ?? throw new ArgumentNullException(nameof(start));
         _log = log;
+        _session = string.IsNullOrWhiteSpace(session) ? EngineLaunchSession.Id : session;
     }
 
     /// <summary>The result of the last attempt, or null before the first one.</summary>
@@ -86,7 +89,7 @@ public sealed class EngineLauncher : IEngineLauncher
         {
             if (string.IsNullOrWhiteSpace(gameRoot))
             {
-                result = EngineLaunchResult.Failed("引擎启动失败：没有给出游戏目录。", "gameRoot was empty");
+                result = EngineLaunchResult.Failed(EngineLaunchText.Failed("没有给出游戏目录。"), "gameRoot was empty");
             }
             else
             {
@@ -96,29 +99,20 @@ public sealed class EngineLauncher : IEngineLauncher
         catch (Exception error)
         {
             // The screen has to show a reason; an exception escaping here would leave it on the library page with nothing.
-            result = EngineLaunchResult.Failed($"引擎启动失败：{error.Message}", error.GetType().Name);
+            result = EngineLaunchResult.Failed(EngineLaunchText.Failed(error.Message), error.GetType().Name);
         }
 
         LastResult = result;
-        _log?.Invoke(Describe(result, gameRoot));
+        _attempts++;
+        _log?.Invoke(EngineLaunchText.LogLine(result, gameRoot, _session, _attempts));
         return result;
     }
 
-    /// <summary>The log line for a result; the device criterion matches its prefix.</summary>
-    /// <param name="result">What the screen will show.</param>
-    /// <param name="gameRoot">Where the launch was attempted.</param>
-    public static string Describe(EngineLaunchResult result, string gameRoot) => result.Status switch
-    {
-        EngineLaunchStatus.Started => $"launch=started id={result.Message} root={gameRoot}",
-        EngineLaunchStatus.NotAvailable => $"launch=not-available detail={result.Detail ?? "<none>"} root={gameRoot}",
-        _ => $"launch=failed message={result.Message} detail={result.Detail ?? "<none>"} root={gameRoot}",
-    };
-
     private static EngineLaunchResult Map(EngineStartReport report) => report.Outcome switch
     {
-        EngineStartOutcome.Started => EngineLaunchResult.Started($"引擎已启动：{report.Identifier}"),
+        EngineStartOutcome.Started => EngineLaunchResult.Started(EngineLaunchText.Started(report.Identifier)),
         EngineStartOutcome.NotAvailable => EngineLaunchResult.NotAvailable(NotAvailableMessage),
-        _ => EngineLaunchResult.Failed($"引擎启动失败：{report.Identifier}", report.Detail),
+        _ => EngineLaunchResult.Failed(EngineLaunchText.Failed(report.Identifier), report.Detail),
     };
 }
 

@@ -91,8 +91,10 @@ public sealed class EngineLauncherTests : IDisposable
         EngineLaunchResult result = launcher.Launch("/games/arterial");
 
         string line = Assert.Single(log);
-        Assert.Equal(EngineLauncher.Describe(result, "/games/arterial"), line);
+        // One source: the line is built from the very result the screen shows, by the text type.
+        Assert.Equal(EngineLaunchText.LogLine(result, "/games/arterial", EngineLaunchSession.Id, 1), line);
         Assert.Contains("launch=started", line);
+        Assert.Contains("attempt=1", line);
         Assert.Contains(result.Message, line);
     }
 
