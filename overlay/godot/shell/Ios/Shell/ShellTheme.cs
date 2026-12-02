@@ -56,6 +56,7 @@ internal static class ShellTheme
     private static Font? _font;
     private static string _source = "unresolved";
     private static bool? _hasCjk;
+    private static bool _usingEngineDefault;
 
     /// <summary>The UI font; never null, never throws — the system font is the last candidate.</summary>
     public static Font Font
@@ -74,9 +75,10 @@ internal static class ShellTheme
             catch (Exception error)
             {
                 Warn($"resolve failed: {error.GetType().Name}: {error.Message}");
-                _source = "system (resolve failed)";
+                _source = "none (engine default)";
                 _hasCjk = false;
-                _font = NewSystemFont();
+                _usingEngineDefault = true;
+                _font = EngineDefaultFont();
             }
 
             return _font;
@@ -134,9 +136,17 @@ internal static class ShellTheme
         try
         {
             Font font = Font;
-            // A font that cannot even draw Latin must not replace a working default: an unresolved SystemFont as the
-            // global fallback would blank the engine's own theme too (buttons, tooltips), which is exactly the
-            // "black screen, no borders" a device reports. Keep the engine default and let the self-check say so.
+            // The engine's own default is already in place: installing it as the theme would be a no-op, and replacing
+            // ThemeDB.FallbackFont with the value it already holds is pointless. Report it and leave the theme alone.
+            if (_usingEngineDefault)
+            {
+                Installed = false;
+                return;
+            }
+
+            // A font that cannot even draw Latin must not replace a working default: an unresolved font as the global
+            // fallback would blank the engine's own theme too (buttons, tooltips), which is exactly the "black screen, no
+            // borders" a device reports. Keep the engine default and let the self-check say so.
             bool usable = SafeCanDraw(font, 'A') && SafeCanDraw(font, '0');
             if (!usable)
             {
@@ -191,34 +201,100 @@ internal static class ShellTheme
     private static Font Resolve()
     {
         // A smoke switch, not a product path: on a development host the system font always resolves a hanzi, so the
-        // device's "no CJK anywhere" state can only be exercised by deciding it. The font object is still a working
-        // SystemFont (Latin draws), and only the decision is forced.
+        // device's "no CJK anywhere" state can only be exercised by deciding it. No SystemFont is created here — the
+        // engine's own default carries the Latin glyphs.
         if (HasArgument("--font-none"))
         {
             _source = "none (simulated by --font-none)";
             _hasCjk = false;
-            return NewSystemFont();
+            _usingEngineDefault = true;
+            return EngineDefaultFont();
         }
 
         Font? bundled = FindBundled(out string bundledSource);
         Font? embedded = bundled is null ? TryEmbeddedEngineFont() : null;
-        Font system = NewSystemFont();
-        bool systemHasCjk = SafeHasCjk(system);
+        // Only asked for when nothing better exists, and only built when the platform names a real font file: a
+        // SystemFont whose family does not resolve makes FreeType log "Error loading font: ''" the moment a glyph is
+        // asked for, which the headless gate (correctly) counts as a failure.
+        Font? system = bundled is null && embedded is null ? TrySystemFont() : null;
+        bool systemHasCjk = system is not null && SafeHasCjk(system);
 
         FontChoice choice = FontSourcePolicy.Decide(bundled is not null, embedded is not null, systemHasCjk);
-        _source = choice.Source switch
-        {
-            FontSource.Bundled => bundledSource,
-            FontSource.Embedded => "OME.Assets.NotoSansJP-Regular.otf",
-            _ => choice.Detail,
-        };
         _hasCjk = choice.HasCjk;
-        return choice.Source switch
+        switch (choice.Source)
         {
-            FontSource.Bundled => bundled!,
-            FontSource.Embedded => embedded!,
-            _ => system,
-        };
+            case FontSource.Bundled:
+                _source = bundledSource;
+                return bundled!;
+            case FontSource.Embedded:
+                _source = "OME.Assets.NotoSansJP-Regular.otf";
+                return embedded!;
+            default:
+                if (system is not null)
+                {
+                    _source = choice.Detail;
+                    return system;
+                }
+
+                // No system font either: keep the engine's default (Latin only) instead of creating an empty one.
+                _source = "none (engine default)";
+                _usingEngineDefault = true;
+                return EngineDefaultFont();
+        }
+    }
+
+    /// <summary>
+    /// A system font, but only when the platform resolves one of <see cref="SystemNames"/> to a real file. Returns null
+    /// when none does — then no <see cref="SystemFont"/> object exists at all, so nothing can log a FreeType error for an
+    /// empty path.
+    /// </summary>
+    /// <returns>A working system font, or null.</returns>
+    public static Font? TrySystemFont()
+    {
+        // The smoke's "no font anywhere" switch covers this too: the CI runner the gate runs on has no font that
+        // resolves, so the case has to be exercisable on a host where one would.
+        if (HasArgument("--font-none"))
+        {
+            return null;
+        }
+
+        foreach (string name in SystemNames)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(OS.GetSystemFontPath(name)))
+                {
+                    continue;
+                }
+
+                return new SystemFont { FontNames = [name], AllowSystemFallback = true };
+            }
+            catch (Exception error)
+            {
+                Warn($"system font '{name}': {error.GetType().Name}: {error.Message}");
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The engine's own default font: the UI keeps it when no custom font could be resolved.</summary>
+    private static Font EngineDefaultFont()
+    {
+        try
+        {
+            Font? fallback = ThemeDB.FallbackFont;
+            if (fallback is not null)
+            {
+                return fallback;
+            }
+        }
+        catch (Exception error)
+        {
+            Warn($"ThemeDB.FallbackFont: {error.GetType().Name}: {error.Message}");
+        }
+
+        return new FontFile();
     }
 
     /// <summary>Finds the first usable bundled font; an explicit <c>--font-file=&lt;path&gt;</c> wins over the candidates.</summary>
@@ -315,15 +391,7 @@ internal static class ShellTheme
 
     private static Font NewSystemFont()
     {
-        try
-        {
-            return new SystemFont { FontNames = SystemNames, AllowSystemFallback = true };
-        }
-        catch (Exception error)
-        {
-            Warn($"system font creation failed: {error.GetType().Name}: {error.Message}");
-            return new SystemFont();
-        }
+        return TrySystemFont() ?? EngineDefaultFont();
     }
 
     private static Font? TryLoad(string path)

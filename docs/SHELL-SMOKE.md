@@ -54,6 +54,9 @@ page instead of crashing.
    (`[smoke] guidance=ascii text=NO CJK FONT …`).
 5. Font state matches the case: `hint=ok` (A, C) or `hint=font-missing-cjk` (B); in case C `font=` names the family and
    `src=` names the file.
+6. No `FreeType` line anywhere: a font that cannot load is an engine error, and the shell must not create one. Case B
+   additionally asserts `sys=none`, i.e. no `SystemFont` object was built at all when no family resolves — the exact
+   state the CI runner was in when the v0.3.0 gate failed with `ERROR: FreeType: Error loading font: ''`.
 
 ## What is stubbed (and what is not)
 

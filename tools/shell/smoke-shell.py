@@ -119,6 +119,11 @@ class Smoke:
         self.check(f"{key} no exceptions or script errors", not fatal and not errors,
                    (fatal + errors)[0][:180] if (fatal or errors) else "no SCRIPT ERROR / ERROR / unhandled exception")
         self.check(f"{key} exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
+        # A font that cannot load is an engine error line, and the shell must not create one: this is the failure the
+        # v0.3.0 gate hit (SystemFont with an empty path), so it gets its own check rather than being filtered out.
+        freetype = [line for line in lines if "FreeType" in line]
+        self.check(f"{key} no FreeType font errors", not freetype,
+                   freetype[0][:180] if freetype else "no FreeType lines")
         self.check(f"{key} boot completed", "[shell] boot ok" in output,
                    "found '[shell] boot ok'" if "[shell] boot ok" in output else "no boot ok marker")
 
@@ -157,6 +162,10 @@ class Smoke:
             ascii_guidance = "[smoke] guidance=ascii" in output and "NO CJK FONT" in output
             self.check(f"{key} ASCII guidance printed", ascii_guidance,
                        "guidance=ascii + NO CJK FONT" if ascii_guidance else "no ASCII guidance line")
+            # The CI runner has no font that resolves: the case must also prove no SystemFont object was created.
+            no_system = "sys=none" in output
+            self.check(f"{key} no SystemFont object exists", no_system,
+                       "sys=none in the self-check" if no_system else "self-check still reports a system family")
 
         if case.expect_font_family:
             family = next((re.search(r"font=([^|]+)", line).group(1).strip()

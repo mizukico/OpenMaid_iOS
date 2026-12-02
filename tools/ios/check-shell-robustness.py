@@ -92,14 +92,25 @@ class Checker:
             f"{catches} catch (Exception) blocks",
         )
         self.check(
-            "ShellTheme.Font falls back to a system font object",
-            re.search(r"get\s*\{\s*[\s\S]*?catch \(Exception[\s\S]*?_font = NewSystemFont\(\)", theme) is not None,
-            "Font getter catches and assigns NewSystemFont()",
+            "ShellTheme.Font falls back to the engine default object",
+            re.search(r"get\s*\{\s*[\s\S]*?catch \(Exception[\s\S]*?_font = EngineDefaultFont\(\)", theme) is not None,
+            "Font getter catches and assigns EngineDefaultFont()",
+        )
+        self.check(
+            "No SystemFont is created unless the platform resolves a real family",
+            "OS.GetSystemFontPath(" in theme and "return null;" in theme
+            and re.search(r"public static Font\? TrySystemFont\(\)[\s\S]{0,900}?return null;", theme) is not None,
+            "TrySystemFont() checks GetSystemFontPath and returns null",
+        )
+        self.check(
+            "The self-check probes the system font through the guarded lookup",
+            "ShellTheme.TrySystemFont()" in selfcheck and "new SystemFont" not in selfcheck,
+            "shell self-check has no SystemFont construction",
         )
         self.check(
             "ShellTheme resolves through FontSourcePolicy and always has a default",
-            "FontSourcePolicy.Decide" in theme and re.search(r"_ => system", theme) is not None,
-            "Decide(...) plus a '_ => system' default arm",
+            "FontSourcePolicy.Decide" in theme and re.search(r"default:[\s\S]{0,600}?EngineDefaultFont\(\)", theme) is not None,
+            "Decide(...) plus a default arm that keeps the engine font",
         )
         for member in ("HasCjk", "FamilyName", "GlyphCount", "Install"):
             self.check(
