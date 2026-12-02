@@ -94,9 +94,9 @@ presets = open(preset_path, encoding="utf-8").read()
 if "include_filter=" in presets and re.search(r'^include_filter="Assets/\*\.txt"$', presets, re.MULTILINE):
     print("export_presets.cfg: Assets/*.txt already included")
 else:
-    presets = re.sub(r'^include_filter="[^"]*"$', 'include_filter="Assets/*.txt"', presets, count=1, flags=re.MULTILINE)
+    presets = re.sub(r'^include_filter="[^"]*"$', 'include_filter="Assets/*.txt,Assets/fonts/*.otf"', presets, count=1, flags=re.MULTILINE)
     open(preset_path, "w", encoding="utf-8", newline="\n").write(presets)
-    print("export_presets.cfg: include_filter=Assets/*.txt (lets an injected hanzi-3656.txt into the pck)")
+    print("export_presets.cfg: include_filter=Assets/*.txt,Assets/fonts/*.otf (lets an injected hanzi-3656.txt into the pck)")
 PY
 
 # A character list staged here (by the build machine, never by the repository) goes where the shell

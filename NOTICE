@@ -26,6 +26,16 @@
 - 许可：MIT
 - 使用方式：CI 下载官方 `4.7-stable-mono` 编辑器与导出模板，按官方 SHA-512 清单校验。
 
+## Noto Sans SC（随包字体）
+
+- 来源：<https://github.com/notofonts/noto-cjk>（Google / Adobe）
+- 文件：`overlay/godot/shell/Assets/fonts/NotoSansSC-Regular.otf`（8,331,336 字节，SHA-256 `faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9`）
+- 许可：SIL Open Font License 1.1（OFL-1.1），允许随软件分发与嵌入，保留本声明即可
+- 使用方式：随 app 打包在 `res://Assets/fonts/NotoSansSC-Regular.otf`，运行期由壳/引擎加载为主字体，
+  系统字体（PingFang SC）只作兜底；不写入 `Info.plist` 的 `UIAppFonts`
+- 说明：这是与游戏无关的开源字体，因此可以进公开仓库；游戏自带的 `AGE-EXTEND.TTF` 属游戏资源，
+  只在构建机本地注入，不入库
+
 ## 第三方商标与作品
 
 本仓库不包含任何游戏本体、游戏资源、存档或角色素材。游戏数据由用户自行提供并在设备本地使用。

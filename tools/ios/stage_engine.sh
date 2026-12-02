@@ -45,6 +45,16 @@ cp -R "$ROOT/overlay/godot/." "$STAGE/upstream/godot/"
 rm -rf "$STAGE/upstream/godot/shell" "$STAGE/upstream/godot/game"
 echo "left out of the engine stage: overlay/godot/shell (own project), overlay/godot/game (stage 2)"
 
+# The OFL font ships with the app: it is an open font, not game data, so it lives in the repository
+# and CI carries it (unlike AGE-EXTEND.TTF, which is injected on the build machine). The front end
+# resolves res://Assets/fonts/NotoSansSC-Regular.otf for both stages, so the engine stage needs the
+# same path the shell project uses.
+if [[ -d "$ROOT/overlay/godot/shell/Assets/fonts" ]]; then
+  mkdir -p "$STAGE/upstream/godot/Assets/fonts"
+  cp "$ROOT"/overlay/godot/shell/Assets/fonts/*.otf "$STAGE/upstream/godot/Assets/fonts/"
+  echo "Assets/fonts: $(ls -1 "$STAGE/upstream/godot/Assets/fonts" | paste -sd, -)"
+fi
+
 # 3. The patches: upstream files with the iOS-only `#if OME_IOS_PLATFORM` halves added. Applied with
 #    `git apply` because that is how they were proven (`git apply --check` on the pinned commit).
 #
