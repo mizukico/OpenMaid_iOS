@@ -101,6 +101,11 @@ def main() -> int:
     ap.add_argument("--dir", default=None)
     ap.add_argument("--tools-repo", default=None, help="checkout that holds tools/ios/*.py for --run-gates")
     ap.add_argument("--run-gates", action="store_true")
+    ap.add_argument("--project-godot", default=None,
+                    help="project.godot the IPA was exported from; passed to check-ipa-audio.py so its "
+                         "session-policy assertion decides instead of reporting N/A")
+    ap.add_argument("--strict-gates", action="store_true",
+                    help="exit non-zero when any gate fails (CI use); default only records the exit codes")
     ap.add_argument("--json", default=None)
     args = ap.parse_args()
 
@@ -197,18 +202,28 @@ def main() -> int:
         if args.run_gates:
             tools = args.tools_repo or args.repo
             ipa = next((p for n, p in paths.items() if n.endswith(".ipa")), None)
+            shell_gate = os.path.join(tools, "tools/ios/verify-engine-shell.py")
+            audio_gate = os.path.join(tools, "tools/ios/check-ipa-audio.py")
+            audio_cmd = [sys.executable, audio_gate, ipa or ""]
+            if args.project_godot:
+                audio_cmd += ["--project-godot", args.project_godot]
             gates = [
-                ("verify-engine-shell", [sys.executable, os.path.join(tools, "tools/ios/verify-engine-shell.py"), ipa]),
-                ("check-ipa-audio", [sys.executable, os.path.join(tools, "tools/ios/check-ipa-audio.py"), ipa]),
+                ("verify-engine-shell", [sys.executable, shell_gate, ipa or ""], shell_gate),
+                ("check-ipa-audio", audio_cmd, audio_gate),
             ]
-            for name, cmd in gates:
-                if not ipa or not os.path.exists(cmd[1]):
+            for name, cmd, tool_path in gates:
+                if not ipa or not os.path.exists(tool_path):
                     report["gates"][name] = {"ran": False, "why": "ipa or tool missing"}
-                    print("  gate %-22s SKIPPED (ipa=%s tool=%s)" % (name, bool(ipa), os.path.exists(cmd[1])))
+                    print("  gate %-22s SKIPPED (ipa=%s tool=%s)" % (name, bool(ipa), os.path.exists(tool_path)))
                     continue
                 code, out, err = run(cmd)
-                report["gates"][name] = {"ran": True, "exit": code}
-                print("  gate %-22s exit=%d" % (name, code))
+                report["gates"][name] = {
+                    "ran": True, "exit": code,
+                    "tool": os.path.relpath(tool_path, tools).replace("\\", "/"),
+                    "tool_sha256": sha256_of(tool_path),
+                    "command": " ".join(cmd[1:]),
+                }
+                print("  gate %-22s exit=%d tool=%s…" % (name, code, sha256_of(tool_path)[:12]))
                 if code != 0:
                     print("     " + (out or err).strip().splitlines()[-1][:200])
 
@@ -216,7 +231,12 @@ def main() -> int:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(report, fh, ensure_ascii=False, indent=2)
         print("json -> %s" % args.json)
-    return 0 if report["state"] == "ASSETS" else 3
+    if report["state"] != "ASSETS":
+        return 3
+    if args.strict_gates and any(g.get("ran") and g.get("exit") != 0 for g in report["gates"].values()):
+        print("STRICT: at least one gate failed")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

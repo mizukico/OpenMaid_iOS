@@ -109,6 +109,11 @@ def main() -> int:
     ap.add_argument("--ipa", required=True)
     ap.add_argument("--build-info", default=None)
     ap.add_argument("--dir", default=None)
+    ap.add_argument("--expect-font", action="append", default=[],
+                    metavar="PATH:BYTES:SHA256",
+                    help="a font the package is expected to carry, e.g. "
+                         "Payload/OpenMaid.app/Resources/Fonts/AGE-EXTEND.TTF:322372:d8a4...; "
+                         "without this option the tool expects no fonts at all")
     args = ap.parse_args()
 
     ipa = Path(args.ipa)
@@ -123,9 +128,16 @@ def main() -> int:
 
     with zipfile.ZipFile(ipa) as zf:
         names = [n.filename for n in zf.infolist()]
-        app = next((n for n in names if n.endswith(".app/")), None)
+        # A repacked IPA may carry no directory entries at all, so derive the app prefix from the
+        # file paths instead of expecting a "*.app/" entry.
+        app = None
+        for n in names:
+            parts = n.split("/")
+            if len(parts) >= 3 and parts[0] == "Payload" and parts[1].endswith(".app"):
+                app = "Payload/" + parts[1] + "/"
+                break
         if not app:
-            print("FAIL no .app in the IPA")
+            print("FAIL no *.app under Payload/ in the IPA")
             return 2
         ome_name = app + "Frameworks/OME.framework/OME"
         check("OME.framework/OME present", ome_name in names, ome_name if ome_name in names else "missing")
@@ -176,7 +188,29 @@ def main() -> int:
     check("Info.plist no UIBackgroundModes", "UIBackgroundModes" not in plist, repr(plist.get("UIBackgroundModes")))
     check("Info.plist no UIAppFonts", "UIAppFonts" not in plist, repr(plist.get("UIAppFonts")))
     fonts = [n for n in names_all if "/Resources/Fonts/" in n or n.lower().endswith((".ttf", ".otf", ".ttc"))]
-    check("no fonts shipped", not fonts, str(fonts))
+    if args.expect_font:
+        want = {}
+        for spec in args.expect_font:
+            parts = spec.rsplit(":", 2)
+            if len(parts) != 3:
+                sys.exit("--expect-font wants PATH:BYTES:SHA256, got %r" % spec)
+            want[parts[0]] = (int(parts[1]), parts[2].lower())
+        for path, (size, digest) in want.items():
+            check("font %s present" % path.rsplit("/", 1)[-1], path in names_all,
+                  path if path in names_all else "missing")
+        # re-open for hashes (the zip was closed above)
+        with zipfile.ZipFile(ipa) as zf2:
+            for path, (size, digest) in want.items():
+                if path not in names_all:
+                    continue
+                data = zf2.read(path)
+                check("font bytes %s" % path.rsplit("/", 1)[-1], len(data) == size, "%d vs %d" % (len(data), size))
+                check("font sha256 %s" % path.rsplit("/", 1)[-1],
+                      hashlib.sha256(data).hexdigest() == digest, hashlib.sha256(data).hexdigest()[:16] + "…")
+        extra = [n for n in fonts if n not in want]
+        check("no fonts beyond the expected ones", not extra, str(extra))
+    else:
+        check("no fonts shipped", not fonts, str(fonts))
 
     failed = [r for r in rows if not r[1]]
     print("\nchecks=%d pass=%d fail=%d" % (len(rows), len(rows) - len(failed), len(failed)))
