@@ -19,6 +19,7 @@ public partial class SettingsScreen : Control
     public override void _Ready()
     {
         BuildLayout();
+        ShellSelfCheck.Add(this, "settings");
         Refresh();
     }
 

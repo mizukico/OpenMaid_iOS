@@ -20,10 +20,14 @@ public partial class GameLibraryScreen : Control
     private VBoxContainer _entries = null!;
     private Label _status = null!;
     private Label _launch = null!;
+    private Label _selfCheck = null!;
 
     public override void _Ready()
     {
         BuildLayout();
+        // The ASCII self-check goes above the list: it renders even when the Chinese font is missing, and its
+        // data= field answers "do I need to put the game data in" without reading anything else.
+        _selfCheck = ShellSelfCheck.Add(this, "library");
         Refresh();
     }
 
@@ -69,14 +73,17 @@ public partial class GameLibraryScreen : Control
         LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
         if (screen.State == LibraryScreenState.Guidance)
         {
-            _status.Text = "还没有游戏数据";
-            _launch.Text = screen.Guidance;
+            _status.Text = ShellTheme.HasCjk ? "还没有游戏数据" : "SHELL OK: no game data yet (this is normal)";
+            _launch.Text = ShellTheme.HasCjk ? screen.Guidance : ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory());
+            ShellSelfCheck.Refresh(_selfCheck, "library", "data=guidance games=0");
             return;
         }
 
         int usable = screen.Entries.Count(e => e.Ok);
         string engine = EngineLaunchBridge.Current is null ? "引擎：未接入" : "引擎：已注册";
         _status.Text = $"扫描到 {screen.Entries.Count} 个目录，其中 {usable} 个可用 · {engine}";
+        ShellSelfCheck.Refresh(_selfCheck, "library",
+            $"data=library games={screen.Entries.Count} usable={usable} engine={(EngineLaunchBridge.Current is null ? "none" : "registered")}");
         foreach (GameLibraryEntry entry in screen.Entries)
         {
             _entries.AddChild(EntryRow(entry));
