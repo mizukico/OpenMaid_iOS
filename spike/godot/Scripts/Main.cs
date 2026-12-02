@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
@@ -11,11 +10,16 @@ namespace Spike;
 /// <summary>
 /// The device side of the Phase 1 spike. It shows the engine and .NET versions on screen, runs
 /// every probe, writes the report into the sandbox and prints it to the Xcode console, and counts
-/// the pause/resume notifications so the lifecycle check has evidence instead of a claim.
+/// each lifecycle notification separately so a missing resume can be pinned to a specific kind.
 /// </summary>
 public partial class Main : Control
 {
     private const string ReportFileName = "spike_report.json";
+
+    /// <summary>Do not auto-rerun more often than this; focus notifications can arrive in bursts.</summary>
+    private static readonly TimeSpan AutoRunDebounce = TimeSpan.FromSeconds(2);
+
+    private readonly LifecycleTrace _trace = new();
 
     private RichTextLabel _log = null!;
     private Label _status = null!;
@@ -27,8 +31,7 @@ public partial class Main : Control
     private string _appDirectory = "";
     private string _executablePath = "";
     private string _godotVersion = "";
-    private int _paused;
-    private int _resumed;
+    private DateTime _lastAutoRunUtc = DateTime.MinValue;
     private bool _running;
 
     public override void _Ready()
@@ -67,28 +70,52 @@ public partial class Main : Control
 
     public override void _Notification(int what)
     {
+        var utc = DateTime.UtcNow;
         switch (what)
         {
             case (int)NotificationApplicationPaused:
-                _paused++;
-                AppendLine($"notification  paused x{_paused}");
-                UpdateLifecycleHint();
+                Record("APPLICATION_PAUSED", utc);
                 break;
             case (int)NotificationApplicationResumed:
-                _resumed++;
-                AppendLine($"notification  resumed x{_resumed}");
-                UpdateLifecycleHint();
-                // A resume re-runs the probes: the risk the lifecycle check looks for is sandbox or
-                // audio state that does not survive going to the background, and now it is measured.
-                _ = RunAllAsync("resume");
+                Record("APPLICATION_RESUMED", utc);
                 break;
             case (int)NotificationApplicationFocusIn:
-                AppendLine("notification  focus in");
+                Record("APPLICATION_FOCUS_IN", utc);
                 break;
             case (int)NotificationApplicationFocusOut:
-                AppendLine("notification  focus out");
+                Record("APPLICATION_FOCUS_OUT", utc);
+                break;
+            case (int)NotificationWMWindowFocusIn:
+                Record("WM_WINDOW_FOCUS_IN", utc);
+                break;
+            case (int)NotificationWMWindowFocusOut:
+                Record("WM_WINDOW_FOCUS_OUT", utc);
+                break;
+            case (int)NotificationOsMemoryWarning:
+                Record("OS_MEMORY_WARNING", utc);
                 break;
         }
+    }
+
+    /// <summary>
+    /// Counts one notification and, when it is a "came back" event, re-runs the probes. The rerun is
+    /// triggered by the focus notifications too: APPLICATION_RESUMED is the kind that goes missing on
+    /// the device, and waiting only for it would leave the tester with a stale report.
+    /// </summary>
+    private void Record(string name, DateTime utc)
+    {
+        _trace.Touch(name, utc);
+        AppendLine($"notification  {name} x{_trace.CountOf(name)} @{utc:HH:mm:ss.fff}");
+        UpdateLifecycleHint();
+
+        var cameBack = name is "APPLICATION_RESUMED" or "APPLICATION_FOCUS_IN" or "WM_WINDOW_FOCUS_IN";
+        if (!cameBack || _running || utc - _lastAutoRunUtc < AutoRunDebounce)
+        {
+            return;
+        }
+
+        _lastAutoRunUtc = utc;
+        _ = RunAllAsync("resume");
     }
 
     private async Task RunAllAsync(string reason)
@@ -113,8 +140,7 @@ public partial class Main : Control
                     _executablePath,
                     _appDirectory,
                     engineProbes,
-                    _paused,
-                    _resumed)
+                    _trace)
                 .ConfigureAwait(false);
 
             var json = SpikeReport.ToJson(report);
@@ -146,7 +172,7 @@ public partial class Main : Control
             AppendLine($"[{mark}] {result.Name,-30} {result.ElapsedMs,5} ms  {result.Detail}");
         }
         AppendLine("");
-        AppendLine($"paused={_paused} resumed={_resumed} layout={report.Layout}");
+        AppendLine($"pause side {_trace.PauseSideCount} / resume side {_trace.ResumeSideCount} layout={report.Layout}");
 
         _status.Text = report.Passed
             ? $"PASS  {report.Results.Count} probes, run={reason} ({report.GeneratedAtUtc})"
@@ -167,8 +193,8 @@ public partial class Main : Control
     }
 
     /// <summary>
-    /// Tells the tester what to do next, which is the difference between "the lifecycle probe failed"
-    /// and "nobody backgrounded the app, so it was never measured".
+    /// Says what to do next and shows the per-type counts on screen, so a tester can see that, say,
+    /// APPLICATION_RESUMED stayed at 0 while WM_WINDOW_FOCUS_IN moved.
     /// </summary>
     private void UpdateLifecycleHint()
     {
@@ -177,17 +203,24 @@ public partial class Main : Control
             return;
         }
 
-        if (_paused == 0 && _resumed == 0)
+        var paused = _trace.CountOf("APPLICATION_PAUSED");
+        var resumed = _trace.CountOf("APPLICATION_RESUMED");
+        var focusIn = _trace.CountOf("WM_WINDOW_FOCUS_IN");
+        var focusOut = _trace.CountOf("WM_WINDOW_FOCUS_OUT");
+
+        if (paused == 0 && _trace.ResumeSideCount == 0)
         {
             _hint.Text = "Lifecycle not measured yet: send the app to the background " +
                          "(App Switcher or lock screen), bring it back, then tap \"Run probes again\".";
             return;
         }
 
-        _hint.Text = $"Lifecycle: paused x{_paused}, resumed x{_resumed}" +
-                     (_paused >= 1 && _resumed >= 1
-                         ? " - background round trip recorded."
-                         : " - one direction only so far, come back to the foreground to complete it.");
+        _hint.Text = $"Lifecycle: PAUSED x{paused}, RESUMED x{resumed}, " +
+                     $"WM_FOCUS_OUT x{focusOut}, WM_FOCUS_IN x{focusIn}  " +
+                     $"(pause side {_trace.PauseSideCount} / resume side {_trace.ResumeSideCount})" +
+                     (_trace.PauseSideCount != _trace.ResumeSideCount
+                         ? "  - asymmetric, see the report"
+                         : "");
     }
 
     private void ShowPaths()
