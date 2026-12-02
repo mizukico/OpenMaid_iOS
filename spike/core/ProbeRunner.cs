@@ -3,7 +3,7 @@ namespace SpikeCore;
 /// <summary>
 /// One run of every probe, in the order a reader wants them: what the device is, how the app was
 /// installed, what the file system allows, what the engine's own VFS can read, what JSON survives,
-/// what the threads do, and whether a background round trip actually happened.
+/// what the threads do, and what the lifecycle notifications actually did.
 /// </summary>
 public static class ProbeRunner
 {
@@ -16,8 +16,7 @@ public static class ProbeRunner
     /// <param name="engineProbes">
     /// Probes that need the engine (the bundle/VFS ones); the platform-independent half cannot run them.
     /// </param>
-    /// <param name="paused">How many times the app has been sent to the background.</param>
-    /// <param name="resumed">How many times it has come back.</param>
+    /// <param name="trace">Per-type lifecycle notification counters collected since launch.</param>
     public static async Task<SpikeReport> RunAllAsync(
         string sandboxRoot,
         string reportPath,
@@ -26,8 +25,7 @@ public static class ProbeRunner
         string executablePath,
         string appDirectory,
         IReadOnlyList<ProbeResult> engineProbes,
-        int paused,
-        int resumed)
+        LifecycleTrace trace)
     {
         var layout = LayoutDetector.Detect(executablePath, appDirectory);
         var results = new List<ProbeResult>();
@@ -39,7 +37,9 @@ public static class ProbeRunner
         results.AddRange(FileProbe.Run(sandboxRoot));
         results.AddRange(JsonProbe.Run(results));
         results.AddRange(await ThreadProbe.RunAsync().ConfigureAwait(false));
-        results.Add(LifecycleProbe.Run(paused, resumed));
+        results.Add(LifecycleProbe.RoundTrip(trace));
+        results.Add(LifecycleProbe.Trace(trace));
+        results.Add(LifecycleProbe.Order(trace));
 
         return new SpikeReport
         {

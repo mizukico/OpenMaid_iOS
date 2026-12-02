@@ -4,8 +4,8 @@ namespace SpikeCore.Tests;
 
 /// <summary>
 /// What must hold on any platform: the source-generated JSON path works, the file probes work in a
-/// writable directory, the thread probes complete, and the two judgement probes (layout, lifecycle)
-/// say the right thing from paths and counters alone. These run on the Linux runner; the device run
+/// writable directory, the thread probes complete, and the judgement probes (layout, lifecycle) say
+/// the right thing from paths and counters alone. These run on the Linux runner; the device run
 /// repeats them under AOT.
 /// </summary>
 public sealed class ProbeTests
@@ -109,9 +109,14 @@ public sealed class ProbeTests
 
         try
         {
+            // The real engine half adds four bundle probes; mirror that count so the total is the
+            // same as on the device.
             var engineProbes = new List<ProbeResult>
             {
                 new() { Name = "bundle.read-vfs", Ok = true, Detail = "fake engine probe" },
+                new() { Name = "bundle.pack-present", Ok = true, Detail = "fake engine probe" },
+                new() { Name = "bundle.loose-file-view", Ok = true, Diagnostic = true, Detail = "fake" },
+                new() { Name = "bundle.write-per-layout", Ok = true, Detail = "fake engine probe" },
             };
 
             var report = await ProbeRunner.RunAllAsync(
@@ -122,8 +127,7 @@ public sealed class ProbeTests
                 "/private/var/containers/Bundle/Application/ABC/OpenMaidSpike.app/OpenMaidSpike",
                 "/private/var/containers/Bundle/Application/ABC/OpenMaidSpike.app/",
                 engineProbes,
-                paused: 0,
-                resumed: 0);
+                new LifecycleTrace());
 
             Assert.False(string.IsNullOrWhiteSpace(report.GeneratedAtUtc));
             Assert.Equal("test", report.Reason);
@@ -131,7 +135,7 @@ public sealed class ProbeTests
             Assert.Equal("SystemBundle", report.Layout);
             Assert.Contains(report.Results, r => r.Name == "layout.detected");
             Assert.Contains(report.Results, r => r.Name == "bundle.read-vfs");
-            Assert.True(report.Results.Count >= 13, $"only {report.Results.Count} probes");
+            Assert.True(report.Results.Count >= 18, $"only {report.Results.Count} probes");
 
             // No background round trip happened, so the lifecycle probe must say so, not pass.
             var lifecycle = Assert.Single(report.Results, r => r.Name == "lifecycle.background-roundtrip");
@@ -161,6 +165,10 @@ public sealed class ProbeTests
 
         try
         {
+            var trace = new LifecycleTrace();
+            trace.Touch("APPLICATION_PAUSED", DateTime.UtcNow);
+            trace.Touch("APPLICATION_RESUMED", DateTime.UtcNow);
+
             var report = await ProbeRunner.RunAllAsync(
                 root,
                 Path.Combine(root, "spike_report.json"),
@@ -169,17 +177,124 @@ public sealed class ProbeTests
                 "/private/var/mobile/Containers/Data/Application/E9BB/Documents/Applications/org.openmaid.spike.app/OpenMaidSpike",
                 "/private/var/mobile/Containers/Data/Application/E9BB/Documents/Applications/org.openmaid.spike.app/",
                 [],
-                paused: 1,
-                resumed: 1);
+                trace);
 
             Assert.Equal("LiveContainer", report.Layout);
             var lifecycle = Assert.Single(report.Results, r => r.Name == "lifecycle.background-roundtrip");
             Assert.True(lifecycle.Ok, lifecycle.Detail);
+            Assert.Contains("APPLICATION_PAUSED x1", lifecycle.Detail);
         }
         finally
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+}
+
+/// <summary>
+/// The lifecycle counters decide whether saving may hang off PAUSED and whether restoring may hang
+/// off RESUMED, so the counting and the verdict are pinned here, including the asymmetry the device
+/// actually showed (paused 4, resumed 3).
+/// </summary>
+public sealed class LifecycleTests
+{
+    [Fact]
+    public void CountsEachKindSeparatelyWithTimestamps()
+    {
+        var trace = new LifecycleTrace();
+        var first = new DateTime(2026, 12, 2, 8, 10, 11, DateTimeKind.Utc);
+        var second = first.AddSeconds(7);
+
+        trace.Touch("APPLICATION_PAUSED", first);
+        trace.Touch("WM_WINDOW_FOCUS_OUT", first);
+        trace.Touch("WM_WINDOW_FOCUS_IN", second);
+        trace.Touch("NOT_A_TRACKED_KIND", second);
+
+        Assert.Equal(1, trace.CountOf("APPLICATION_PAUSED"));
+        Assert.Equal(1, trace.CountOf("WM_WINDOW_FOCUS_OUT"));
+        Assert.Equal(1, trace.CountOf("WM_WINDOW_FOCUS_IN"));
+        Assert.Equal(0, trace.CountOf("APPLICATION_RESUMED"));
+        Assert.Equal(2, trace.PauseSideCount);   // APPLICATION_PAUSED + WM_WINDOW_FOCUS_OUT
+        Assert.Equal(1, trace.ResumeSideCount);  // WM_WINDOW_FOCUS_IN
+        Assert.Equal(3, trace.Recent.Count);     // the untracked kind is ignored, not recorded
+        Assert.Contains("2026-12-02T08:10:11", trace.Types.Single(t => t.Name == "APPLICATION_PAUSED").LastUtc);
+    }
+
+    [Fact]
+    public void ReportsTheAsymmetryTheDeviceShowed()
+    {
+        var trace = new LifecycleTrace();
+        for (var i = 0; i < 4; i++)
+        {
+            trace.Touch("APPLICATION_PAUSED", DateTime.UtcNow);
+        }
+
+        for (var i = 0; i < 3; i++)
+        {
+            trace.Touch("APPLICATION_RESUMED", DateTime.UtcNow);
+        }
+
+        var result = LifecycleProbe.RoundTrip(trace);
+
+        Assert.True(result.Ok);
+        Assert.Contains("ASYMMETRIC", result.Detail);
+        Assert.Contains("APPLICATION_PAUSED x4", result.Detail);
+        Assert.Contains("APPLICATION_RESUMED x3", result.Detail);
+    }
+
+    [Fact]
+    public void MissingResumeSideIsAFailure()
+    {
+        var trace = new LifecycleTrace();
+        trace.Touch("APPLICATION_PAUSED", DateTime.UtcNow);
+        trace.Touch("APPLICATION_PAUSED", DateTime.UtcNow);
+
+        var result = LifecycleProbe.RoundTrip(trace);
+
+        Assert.False(result.Ok);
+        Assert.Contains("resume side 0", result.Detail);
+        Assert.Contains("Run probes again", result.Detail);
+    }
+
+    [Fact]
+    public void WindowFocusInCountsAsTheResumeSide()
+    {
+        // The device loses APPLICATION_RESUMED sometimes; a focus notification must still complete
+        // the round trip, otherwise the probe would report a broken lifecycle that is really a
+        // missing notification.
+        var trace = new LifecycleTrace();
+        trace.Touch("APPLICATION_PAUSED", DateTime.UtcNow);
+        trace.Touch("WM_WINDOW_FOCUS_IN", DateTime.UtcNow);
+
+        var result = LifecycleProbe.RoundTrip(trace);
+
+        Assert.True(result.Ok);
+        Assert.Contains("resume side 1", result.Detail);
+        Assert.DoesNotContain("ASYMMETRIC", result.Detail);
+    }
+
+    [Fact]
+    public void TraceAndOrderListEveryKind()
+    {
+        var trace = new LifecycleTrace();
+        trace.Touch("APPLICATION_PAUSED", DateTime.UtcNow);
+
+        var traceResult = LifecycleProbe.Trace(trace);
+        var orderResult = LifecycleProbe.Order(trace);
+
+        Assert.True(traceResult.Diagnostic);
+        Assert.Contains("APPLICATION_RESUMED: x0 (never)", traceResult.Detail);
+        Assert.Contains("APPLICATION_PAUSED: x1 @", traceResult.Detail);
+        Assert.True(orderResult.Diagnostic);
+        Assert.Contains("APPLICATION_PAUSED", orderResult.Detail);
+    }
+
+    [Fact]
+    public void EmptyTraceSaysNothingHappened()
+    {
+        var order = LifecycleProbe.Order(new LifecycleTrace());
+
+        Assert.Equal("no lifecycle events recorded", order.Detail);
     }
 }
 
