@@ -426,16 +426,27 @@ if [[ "$PROJECT_KIND" == "engine" ]]; then
 fi
 
 # --- 7. Record what this build actually was. ----------------------------------------------------
+# What a Release publishes, SHA256SUMS.txt itself excluded: the IPA, the build record, the artifact
+# list and the symbol listings. Listed in build-info.json so an audit can recount the release without
+# trusting the release page, and so SHA256SUMS.txt can be checked against a declared set.
+RELEASE_ASSETS=("$(basename "$IPA_PATH")" "build-info.json" "ARTIFACTS.txt")
+for release_symbol_file in "$SYMBOLS_DIR"/nm-*.txt; do
+  if [[ -f "$release_symbol_file" ]]; then
+    RELEASE_ASSETS+=("symbols/$(basename "$release_symbol_file")")
+  fi
+done
 BUILD_INFO="$OUT_DIR/build-info.json"
 python3 - "$BUILD_INFO" "$MODE" "$TEAM_ID" "$BUNDLE_ID" "$SCHEME" "$XCODE_CONFIGURATION" \
           "$ARCHIVE_PATH" "$APP_PATH" "$APP_BIN" "$XCODE_ZIP" "$IPA_PATH" \
           "$PINNED_DOTNET" "$RESOLVED_DOTNET" "$DEPLOY_TARGETS" "$AOT_FRAMEWORKS" \
-          "$PROJECT_KIND" "$ENGINE_DYLIB" "$ENGINE_SYMBOL" "$EMBEDDED_OME" "$EMBEDDED_SYMBOL" <<'PY'
+          "$PROJECT_KIND" "$ENGINE_DYLIB" "$ENGINE_SYMBOL" "$EMBEDDED_OME" "$EMBEDDED_SYMBOL" \
+          "${RELEASE_ASSETS[@]}" <<'PY'
 import hashlib, json, os, subprocess, sys
 
 (info_path, mode, team, bundle, scheme, configuration, archive, app, app_bin,
  xcode_zip, ipa, dotnet_pinned, dotnet_resolved, deploy_targets, aot_frameworks,
  project_kind, engine_library, engine_symbol, embedded_engine, embedded_symbol) = sys.argv[1:21]
+release_assets = sorted(sys.argv[21:])
 
 def run(*cmd):
     try:
@@ -506,6 +517,8 @@ info = {
     "engineEmbedded": os.path.basename(embedded_engine) if embedded_engine else "",
     "engineEmbeddedSha256": sha256(embedded_engine) if embedded_engine and os.path.exists(embedded_engine) else "",
     "engineEmbeddedSymbol": embedded_symbol,
+    "releaseAssetCount": len(release_assets),
+    "releaseAssets": release_assets,
     "signed": False,
     "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }
@@ -546,3 +559,28 @@ PY
 
 echo "== done =="
 ls -l "$OUT_DIR"
+
+# --- 9. SHA256SUMS.txt for the whole Release, generated here and not in CI: a checksum is a local
+#         script away (user's rule: what does not need Xcode does not need a runner), and the file it
+#         checksums is the same file this script wrote. It covers every published asset - IPA,
+#         build-info.json, ARTIFACTS.txt and every symbol listing - and not itself. The set is the one
+#         build-info.json records as releaseAssets, so the two cannot drift apart silently. --------
+python3 - "$OUT_DIR" "${RELEASE_ASSETS[@]}" <<'PY'
+import hashlib, os, sys
+
+out_dir, assets = sys.argv[1], sys.argv[2:]
+lines = []
+for name in sorted(assets):
+    path = os.path.join(out_dir, name)
+    if not os.path.exists(path):
+        raise SystemExit(f"release asset missing on disk: {path}")
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    lines.append(f"{digest.hexdigest()}  ./{name.replace(os.sep, '/')}")
+sums = os.path.join(out_dir, "SHA256SUMS.txt")
+open(sums, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
+print(f"SHA256SUMS.txt: {len(lines)} asset(s)")
+print("\n".join(lines))
+PY

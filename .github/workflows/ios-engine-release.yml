@@ -168,7 +168,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # 资产：未签名 IPA + SHA256SUMS.txt + build-info.json + ARTIFACTS.txt + 引擎清单。
+      # 资产：未签名 IPA + SHA256SUMS.txt + build-info.json + ARTIFACTS.txt + 符号清单。
+      # SHA256SUMS.txt 由 build_ios.sh 在本地算好（覆盖全部发布资产，除它自己），这里只做三件事：
+      # 复算校验、与 build-info.json 声明的 releaseAssets 对齐、原样上传。集合不再在 CI 里重新猜测。
       - name: Publish the unsigned engine shell to GitHub Releases
         if: startsWith(github.ref, 'refs/tags/')
         env:
@@ -176,27 +178,32 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          ( cd artifacts && shasum -a 256 ./*.ipa > SHA256SUMS.txt )
-          cat artifacts/SHA256SUMS.txt
+          cd artifacts
+          test -f SHA256SUMS.txt
+          echo "== recompute every published asset from SHA256SUMS.txt =="
+          shasum -a 256 -c SHA256SUMS.txt
+          python3 -c 'import json;info=json.load(open("build-info.json"));declared=sorted(info.get("releaseAssets") or []);actual=sorted(l.split(None,1)[1].strip().lstrip("./") for l in open("SHA256SUMS.txt") if l.strip());print("declared=%d actual=%d count_field=%s"%(len(declared),len(actual),info.get("releaseAssetCount")));assert declared==actual,("release asset mismatch",sorted(set(declared)^set(actual)))'
+          UPLOAD=()
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            UPLOAD+=("$f")
+          done < <(awk '{print $2}' SHA256SUMS.txt)
           cat > release-notes.md <<'EOF'
           未签名 IPA，需自行重签（SideStore / LiveContainer）。本包是**引擎壳**：Godot 外壳 + OME 引擎
           （NativeAOT，`OME.dylib` 经 `OME_aot.xcframework` 内嵌），不含任何游戏数据（D-017）。
           数据按 D-017 放进 app 沙盒的 Documents/Games/arterial/。
 
           引擎入口符号：`godotsharp_game_main_init`，见 `ARTIFACTS.txt` 与同批上传的 `nm-*.txt`。
+          `SHA256SUMS.txt` 覆盖本 Release 的**全部**资产（IPA、build-info.json、ARTIFACTS.txt、symbols/*.txt），
+          在下载目录执行 `shasum -a 256 -c SHA256SUMS.txt` 即可逐条复算。
           哈希是每轮不同的（`.a`/`.dylib` 内含时间戳），请以本 run 的 `ARTIFACTS.txt` 为准，不要把哈希当恒定量。
           本次未链入 FFmpeg（媒体线尚未接入 iOS），因此不含 LGPL 重链接材料；接入后按 v0.1.6 的方式同批发布。
           EOF
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "OpenMaid iOS 引擎壳 $TAG" --notes-file release-notes.md --verify-tag
-          gh release upload "$TAG" \
-            artifacts/*.ipa \
-            artifacts/SHA256SUMS.txt \
-            artifacts/build-info.json \
-            artifacts/ARTIFACTS.txt \
-            artifacts/symbols/*.txt \
-            --clobber
+          gh release upload "$TAG" "${UPLOAD[@]}" SHA256SUMS.txt --clobber
           gh release edit "$TAG" --notes-file release-notes.md
+          cd ..
           {
             echo "### Published $TAG"
             cat artifacts/SHA256SUMS.txt
