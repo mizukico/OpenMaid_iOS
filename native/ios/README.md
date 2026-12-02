@@ -63,6 +63,16 @@ bash native/ios/published-relink-check.sh <下载的 tarball> PUBLISHED-RELINK-C
 
 前者不信任 configure 行：它从 `.a` 本身取导出符号、shim 的 44 个 FFmpeg 未定义符号是否全部解析、codec/demuxer/parser 注册表里真正有哪些组件、所有目标文件是否 `platform ios` + `minos 27.0`、有没有 GPL/非自由组件符号；后者对**发布字节**复跑链接冒烟。`ios-ffmpeg.yml` 的 `published-symbols` / `published-relink` 两个 job 把这两步绑到某个 release tag 上（`-f release_tag=<tag>`），run 的 artifact 就是清单本身。
 
+## 音频解码验收
+
+OGG/Vorbis 与 WAV 不走 FFmpeg，走 Godot 原生解码器。模块是否真的编进了导出模板，只能看 IPA 本身：
+
+```bash
+python3 tools/ios/check-ipa-audio.py dist/OpenMaidSpike-release.ipa
+```
+
+它搜主可执行文件与 framework 二进制里的模块特征串/类名（`vorbis_synthesis_idheader`、`AudioStreamOggVorbis`、`OggPacketSequence`、`AudioStreamWAV`），全 PASS 才返回 0。理由与源码证据见 `native/ios/AGF-DECODE-NOTES.md` 同类说明：官方 4.7 模板默认包含该模块，不需要改任何导出配置。
+
 ## 脚本自己会检查什么
 
 - 源码 tarball 的大小与 SHA256 必须等于清单，源码树每次重建；
