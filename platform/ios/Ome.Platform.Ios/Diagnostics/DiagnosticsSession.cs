@@ -156,7 +156,7 @@ public sealed class DiagnosticsSession : IDisposable
 
     /// <summary>
     /// Takes the pending capture, if any: allocates the frame number and creates <c>frames/NNNN/</c>. The frontend
-    /// then writes the images into that folder and calls <see cref="EndFrame"/>.
+    /// then writes the images, the trace and the manifest into that folder and calls <see cref="EndFrame"/>.
     /// </summary>
     public bool TryTakeCaptureRequest(out CaptureRequest request)
     {
@@ -165,44 +165,69 @@ public sealed class DiagnosticsSession : IDisposable
         lock (_gate)
         {
             if (_pending is not { } pending) return false;
-            var taken = new CaptureRequest(_nextSeq++, pending.Trigger, pending.Reason);
-            _pending = null;
-            try
-            {
-                Directory.CreateDirectory(Path.Combine(Root, taken.RelativeDirectory));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                Log.WriteException(LogLevel.Error, "diag", error, "a frame folder could not be created");
-                return false;
-            }
-            Log.Write(LogLevel.Info, "frame",
-                      $"capture {taken.FolderName} trigger={FrameIndex.TriggerName(taken.Trigger)}"
-                      + (taken.Reason is { Length: > 0 } reason ? $" reason={reason}" : ""));
-            request = taken;
-            return true;
+            return TakeLocked(pending, out request);
         }
     }
 
     /// <summary>
-    /// Accepts a finished frame: writes its <c>manifest.json</c>, keeps the newest frame count, and rewrites
-    /// <c>index.json</c>. A frame the frontend could not complete still ends here, with what it is missing recorded.
+    /// Allocates the next frame for a caller that decides on its own to capture — the frontend's <c>IDiagnosticsHost</c>
+    /// does, through <c>NextFrameDirectory</c>. A request the runtime queued is honoured first, so both paths share one
+    /// numbering; otherwise <paramref name="trigger"/> names why this frame exists.
     /// </summary>
+    public bool BeginFrame(out CaptureRequest request, CaptureTrigger trigger = CaptureTrigger.Manual,
+                           string? reason = null)
+    {
+        request = null!;
+        if (!_enabled) return false;
+        lock (_gate)
+        {
+            CaptureRequest source = _pending ?? new CaptureRequest(0, trigger, reason);
+            return TakeLocked(source, out request);
+        }
+    }
+
+    private bool TakeLocked(CaptureRequest source, out CaptureRequest request)
+    {
+        request = null!;
+        var taken = new CaptureRequest(_nextSeq++, source.Trigger, source.Reason);
+        _pending = null;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(Root, taken.RelativeDirectory));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Log.WriteException(LogLevel.Error, "diag", error, "a frame folder could not be created");
+            return false;
+        }
+        Log.Write(LogLevel.Info, "frame",
+                  $"capture {taken.FolderName} trigger={FrameIndex.TriggerName(taken.Trigger)}"
+                  + (taken.Reason is { Length: > 0 } why ? $" reason={why}" : ""));
+        request = taken;
+        return true;
+    }
+
+    /// <summary>
+    /// Closes a frame the frontend has finished writing: <b>validates its manifest</b> (the frontend writes it, the
+    /// runtime only checks it), keeps the newest frame count, and rewrites <c>index.json</c>. A frame whose manifest is
+    /// missing a contract field, contradicts itself, or names a file that is not there stays in the package but is
+    /// recorded as incomplete with the reason, which is what a support report has to show.
+    /// </summary>
+    /// <param name="capture">What the frontend reports it wrote; the manifest is the authority for the files.</param>
     public void EndFrame(FrameCaptureInfo capture)
     {
         ArgumentNullException.ThrowIfNull(capture);
-        capture.Validate();
         if (!_enabled) return;
         try
         {
-            FrameIndex.WriteManifest(Root, capture, Stamp);
             IReadOnlyList<int> pruned = FrameIndex.Prune(Root, Options.MaxFrames);
             if (pruned.Count > 0)
                 Log.Write(LogLevel.Info, "frame", $"pruned {pruned.Count} old frame(s): {string.Join(",", pruned)}");
-            var validation = FrameIndex.Scan(Root).FirstOrDefault(frame => frame.Seq == capture.Seq);
-            if (validation is { Complete: false })
+            FrameValidation validation = FrameIndex.ValidateFrame(Root, capture.Seq);
+            if (!validation.Complete)
                 Log.Write(LogLevel.Warning, "frame",
-                          $"frame {capture.Seq} is incomplete: missing {string.Join(", ", validation.Missing)}");
+                          $"frame {capture.Seq} is incomplete: missing [{string.Join(", ", validation.Missing)}] "
+                          + $"errors [{string.Join("; ", validation.Errors)}]");
             FrameIndex.WriteIndex(Root, Stamp);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
