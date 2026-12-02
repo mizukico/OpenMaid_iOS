@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Runs on a development host and checks the three iOS blockers at the source level: it compiles the *patched*
+       upstream files, not copies of them, so the assertions describe the code the build actually uses.
+
+       The upstream patches are applied first (tools/ios/apply_engine_patches.sh). Without them this project fails with a
+       message naming that script instead of compiling against the unpatched engine. -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Ome.Engine.Ios.Tests</RootNamespace>
+    <!-- Where the patched engine lives. Override when the checkout is not the delivery layout. -->
+    <OmeUpstreamEngineDir Condition="'$(OmeUpstreamEngineDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\upstream\engine\</OmeUpstreamEngineDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 1. OwnLibrary: no libdl on an Apple mobile platform. -->
+    <Compile Include="$(OmeUpstreamEngineDir)Ome.Engine.Frontend\NativeImageLocation.cs"
+             Link="Patched\Frontend\NativeImageLocation.cs" />
+    <Compile Include="$(OmeUpstreamEngineDir)Ome.Engine.Frontend\OwnLibrary.cs"
+             Link="Patched\Frontend\OwnLibrary.cs" />
+    <!-- 2. The window layer: capabilities instead of window-only work. -->
+    <Compile Include="$(OmeUpstreamEngineDir)Ome.Engine.Devices\Window\IWindowDevice.cs"
+             Link="Patched\Devices\IWindowDevice.cs" />
+    <Compile Include="$(OmeUpstreamEngineDir)Ome.Engine.Devices\Window\WindowDeviceCapabilities.cs"
+             Link="Patched\Devices\WindowDeviceCapabilities.cs" />
+    <!-- 3. FFmpeg: a static archive in the app image instead of a file search. -->
+    <Compile Include="$(OmeUpstreamEngineDir)Ome.Engine.Frontend\FfmpegLibraryBinding.cs"
+             Link="Patched\Frontend\FfmpegLibraryBinding.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <Target Name="OmeEnginePatchesMustBeApplied" BeforeTargets="CoreCompile"
+          Condition="!Exists('$(OmeUpstreamEngineDir)Ome.Engine.Frontend\NativeImageLocation.cs')">
+    <Error Text="The engine patches are not applied: $(OmeUpstreamEngineDir)Ome.Engine.Frontend\NativeImageLocation.cs is missing. Run 'bash tools/ios/apply_engine_patches.sh' from the repository root (upstream must be at the pinned submodule commit), then test again." />
+  </Target>
+
+</Project>

@@ -1,0 +1,158 @@
+diff --git a/engine/Ome.Engine.Devices/Window/IWindowDevice.cs b/engine/Ome.Engine.Devices/Window/IWindowDevice.cs
+index 6cdb0c1..706479b 100644
+--- a/engine/Ome.Engine.Devices/Window/IWindowDevice.cs
++++ b/engine/Ome.Engine.Devices/Window/IWindowDevice.cs
+@@ -11,6 +11,20 @@ public interface IWindowDevice
+     /// <summary>Show the game in a window (with its menu bar) or fullscreen (without one).</summary>
+     void ShowScreenMode(bool windowed);
+ 
++    /// <summary>
++    /// Whether this platform has a window the game can be moved, sized or minimised in. One screen and one presentation
++    /// (a phone or a tablet) says false: the call sites below then skip window-only work instead of pretending, and a
++    /// switch to a window means nothing.
++    /// </summary>
++    /// <remarks>OME-iOS-ENGINE-PATCH: a defaulted member, so a device that has windows keeps saying nothing new.</remarks>
++    bool SupportsWindowedMode => true;
++
++    /// <summary>
++    /// Whether a window carries the port's own chrome — the menu bar above the game, the title bar, the system-menu strip.
++    /// False where the chrome is the system's (no menu bar to draw, no top-edge strip to arm).
++    /// </summary>
++    bool SupportsMenuChrome => true;
++
+     /// <summary>The game's area at the monitor's 96 dpi: the window's client below the menu bar, or the screen in
+     /// fullscreen; null for a window that cannot say.</summary>
+     (int Width, int Height)? GameAreaSize => null;
+diff --git a/engine/Ome.Engine.Devices/Window/WindowDeviceCapabilities.cs b/engine/Ome.Engine.Devices/Window/WindowDeviceCapabilities.cs
+new file mode 100644
+index 0000000..eadef43
+--- /dev/null
++++ b/engine/Ome.Engine.Devices/Window/WindowDeviceCapabilities.cs
+@@ -0,0 +1,39 @@
++namespace Ome.Engine.Devices;
++
++/// <summary>
++/// The questions the front end asks a window device before doing window-only work, kept in one place so "this platform
++/// has no window" reads the same at every call site and can be checked without a screen.
++/// </summary>
++/// <remarks>
++/// OME-iOS-ENGINE-PATCH: added for the iOS port. The front end used to assume a window: it restored a kept position,
++/// created a menu strip and wrote the position back at exit. On iOS those steps are not "sometimes unavailable" — there
++/// is one screen, no frame to move and no system menu — so each is gated once, here.
++/// </remarks>
++public static class WindowDeviceCapabilities
++{
++    /// <summary>
++    /// Whether the kept window position is read at startup and written at exit (AGE's set:SaveWinPos). A platform with no
++    /// window has nothing to keep.
++    /// </summary>
++    public static bool KeepsWindowPosition(IWindowDevice device)
++    {
++        ArgumentNullException.ThrowIfNull(device);
++        return device.SupportsWindowedMode;
++    }
++
++    /// <summary>Whether the port creates its own window chrome (menu bar, title bar, the fullscreen top-edge strip).</summary>
++    public static bool CreatesWindowChrome(IWindowDevice device)
++    {
++        ArgumentNullException.ThrowIfNull(device);
++        return device.SupportsWindowedMode && device.SupportsMenuChrome;
++    }
++
++    /// <summary>
++    /// Whether the game may be given a window size at all (op 0x353's —display:WindowSize— and display:WindowFlexible).
++    /// </summary>
++    public static bool SizesWindow(IWindowDevice device)
++    {
++        ArgumentNullException.ThrowIfNull(device);
++        return device.SupportsWindowedMode;
++    }
++}
+diff --git a/godot/Main.ScreenMode.cs b/godot/Main.ScreenMode.cs
+index 3183e58..4f46d67 100644
+--- a/godot/Main.ScreenMode.cs
++++ b/godot/Main.ScreenMode.cs
+@@ -31,8 +31,17 @@ public partial class Main : IWindowDevice
+     private ulong? _stripDwellStartMs;          // g_dwSystemMenuDwellStartMs, armed by the top two rows
+     private ulong _stripDwellNextTickMs;
+ 
+-    /// <summary>display_windowed (ctx+0x9a298), the shell native's: a window until it starts.</summary>
+-    private bool Windowed => _shell?.Windowed ?? true;
++    /// <summary>display_windowed (ctx+0x9a298), the shell native's: a window until it starts — on a platform that has
++    /// windows. iOS shows the game on the device's one screen, so display:ScreenMode reads as fullscreen there and every
++    /// window-only step below follows from it (menu bar, watch of the frame, kept position).</summary>
++    /// <remarks>OME-iOS-ENGINE-PATCH: upstream returned the shell's setting as it was.</remarks>
++    private bool Windowed => WindowDeviceCapabilities.SizesWindow(this) && (_shell?.Windowed ?? true);
++
++    /// <summary>iOS has no window to move, size or minimise: one screen, one presentation.</summary>
++    bool IWindowDevice.SupportsWindowedMode => !OperatingSystem.IsIOS();
++
++    /// <summary>iOS has no menu bar above a window: the chrome is the system's, and the touch UI replaces the rest.</summary>
++    bool IWindowDevice.SupportsMenuChrome => !OperatingSystem.IsIOS();
+ 
+     /// <summary>display:ForceScreen 1: a window stays a window.</summary>
+     private bool ForceScreen => _shell?.ForceScreen == true;
+@@ -44,9 +53,12 @@ public partial class Main : IWindowDevice
+         Window root = GetTree().Root;
+         _windowedSize = root.Size;
+         _windowedPosition = root.Position;
+-        RestoreWindowPosition(root);
+-        CreateMenuStrip();
+-        _shell!.StartScreenMode(windowedArgument: Array.IndexOf(userArgs, "--windowed") >= 0);
++        // A platform with no window keeps no position and draws no chrome: both steps are skipped rather than run
++        // against a screen that cannot move (OME-iOS-ENGINE-PATCH).
++        if (WindowDeviceCapabilities.KeepsWindowPosition(this)) RestoreWindowPosition(root);
++        if (WindowDeviceCapabilities.CreatesWindowChrome(this)) CreateMenuStrip();
++        _shell!.StartScreenMode(
++            windowedArgument: WindowDeviceCapabilities.SizesWindow(this) && Array.IndexOf(userArgs, "--windowed") >= 0);
+     }
+ 
+     /// <summary>Native's settings loader and engine_create_main_window (4.38D): with set:SaveWinPos the window opens
+@@ -55,6 +67,11 @@ public partial class Main : IWindowDevice
+     /// </summary>
+     private void RestoreWindowPosition(Window root)
+     {
++        if (!WindowDeviceCapabilities.KeepsWindowPosition(this))
++        {
++            _keepsWindowPosition = false;
++            return;
++        }
+         int screenCount = DisplayServer.GetScreenCount();
+         _keepsWindowPosition = _catalog.StartupSettings.SaveWindowPosition && _omeIni != null && screenCount > 0
+                                && DisplayServer.GetName() != "headless";
+@@ -81,6 +98,7 @@ public partial class Main : IWindowDevice
+     private void KeepWindowPosition()
+     {
+         if (!_keepsWindowPosition || _omeIni == null) return;
++        if (!WindowDeviceCapabilities.KeepsWindowPosition(this)) return;   // OME-iOS-ENGINE-PATCH: no frame to keep
+         try
+         {
+             _omeIni.SaveWindowPosition(new WindowPosition(_windowedPosition.X, _windowedPosition.Y));
+@@ -97,6 +115,7 @@ public partial class Main : IWindowDevice
+     /// §5.5; the game's is inside its binaries) and the game's title.</summary>
+     private void CreateMenuStrip()
+     {
++        if (!WindowDeviceCapabilities.CreatesWindowChrome(this)) return;   // OME-iOS-ENGINE-PATCH: no strip on one screen
+         if (_shellMenu == null || _menuItems == null) return;
+         _menuStrip = new SystemMenuStrip(_shellMenu.CreateBar(), _catalog.Title, ShellAssets.IconTexture(16))
+         {
+@@ -167,6 +186,7 @@ public partial class Main : IWindowDevice
+     /// and moved the client 5 px up and left, which SAVEWINPOS then kept.</summary>
+     void IWindowDevice.ShowWindowSizeable(bool sizeable)
+     {
++        if (!WindowDeviceCapabilities.SizesWindow(this)) return;   // OME-iOS-ENGINE-PATCH: no frame to drag
+         bool window = DisplayServer.WindowGetMode() == DisplayServer.WindowMode.Windowed;
+         Vector2I size = DisplayServer.WindowGetSize(), position = DisplayServer.WindowGetPosition();
+         DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.ResizeDisabled, !sizeable);
+@@ -214,7 +234,10 @@ public partial class Main : IWindowDevice
+         }
+         else
+         {
+-            DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
++            // OME-iOS-ENGINE-PATCH: a platform with no window is already fullscreen; asking its display server to switch
++            // modes is a call it does not implement.
++            if (WindowDeviceCapabilities.SizesWindow(this))
++                DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
+         }
+     }
+ 
