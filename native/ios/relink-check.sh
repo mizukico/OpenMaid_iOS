@@ -2,11 +2,16 @@
 # Prove the LGPL relink promise with a real link: build a tiny iPhoneOS arm64 Mach-O that calls
 # the shim's ABI, against this build's own object files plus the FFmpeg archives.
 #
-#   native/ios/relink-check.sh <relink-dir> <output-report>
+#   native/ios/relink-check.sh <relink-dir> <output-report> [shipped-tarball]
 #
 # <relink-dir> is what build-ios.sh ships for third parties: our ome_movie.o, the shim archive and
 # the five FFmpeg archives. A third party that swaps in a self-built FFmpeg repeats exactly this
 # link, so a green run here means the shipped materials are sufficient to relink, not just present.
+#
+# [shipped-tarball] is the release tarball itself. When given, the same link is repeated against the
+# archives extracted from it, so the artifact a third party downloads is proven linkable rather
+# than only the working copy that produced it. On failure the first Undefined symbols line is
+# printed verbatim, which is the only form of that report a bug filer needs.
 #
 # macOS only.
 set -euo pipefail
@@ -79,3 +84,52 @@ if [[ -n "$unresolved" ]]; then
 fi
 say "symbols: every av*/sws*/swr* reference resolved inside the executable"
 say "relink: OK"
+
+# The shim's public ABI, printed so a release note can state exactly what callers may rely on
+# without anyone having to run nm by hand.
+say "shim exports:"
+nm -gj "$relink_dir/libome_movie_ffmpeg.a" 2>/dev/null \
+    | sed 's/^_//' | grep '^ome_movie' | sort -u | tee -a "$report"
+
+# --- The same link against the published tarball -----------------------------------------------
+# relink/ is a convenience copy that ships beside the tarball; what a third party downloads is the
+# tarball. Linking against the extracted archives catches a packaging error that a green link
+# against relink/ would hide (missing archive inside the tar, wrong inner path, truncated member).
+shipped_archive="${3:-}"
+if [[ -n "$shipped_archive" ]]; then
+    mkdir -p "$work/shipped"
+    tar -xzf "$shipped_archive" -C "$work/shipped"
+    shipped_lib="$work/shipped/ome-ffmpeg/lib"
+    if [[ ! -d "$shipped_lib" ]]; then
+        say "CHECK FAILED: $(basename "$shipped_archive") does not contain ome-ffmpeg/lib"
+        exit 1
+    fi
+
+    link_log="$work/shipped-link.log"
+    if "$cc" "${arch_flags[@]}" -O2 -o "$work/shipped_probe" "$work/abi_probe.c" \
+        -Wl,-force_load,"$shipped_lib/libome_movie_ffmpeg.a" \
+        "$shipped_lib/libavformat.a" \
+        "$shipped_lib/libavcodec.a" \
+        "$shipped_lib/libswscale.a" \
+        "$shipped_lib/libswresample.a" \
+        "$shipped_lib/libavutil.a" 2>"$link_log"; then
+        say "shipped: abi_probe linked against $(basename "$shipped_archive") archives"
+        shipped_archs="$(lipo -info "$work/shipped_probe")"
+        say "shipped binary: $shipped_archs"
+        case "$shipped_archs" in
+            *arm64*) ;;
+            *) say "CHECK FAILED: shipped probe is not arm64"; exit 1 ;;
+        esac
+        say "shipped relink: OK"
+    else
+        say "CHECK FAILED: link against $(basename "$shipped_archive") failed"
+        first_error="$(grep -m1 -A1 'Undefined symbols for architecture' "$link_log" | tr '\n' ' ' || true)"
+        if [[ -n "$first_error" ]]; then
+            say "first error: $first_error"
+        else
+            say "first error: $(head -n 3 "$link_log" | tr '\n' ' ')"
+        fi
+        head -n 20 "$link_log" | tee -a "$report"
+        exit 1
+    fi
+fi
