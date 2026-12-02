@@ -47,6 +47,17 @@ case "$PROJECT_KIND" in
     APP_NAME="OpenMaid"
     ARTIFACT_STEM="openmaid-ios-engine"
     ;;
+  shell)
+    # The engine-free shell (GAME-SHELL.md §5 stage 1): four pages - game library, font coverage, text
+    # preview, settings - behind IosBoot.cs, with no engine in the package. It exists so a device build
+    # can be checked before the engine is finished.
+    SHELL_STAGE="${SHELL_STAGE:-$ROOT/.tmp/shell-stage}"
+    bash "$ROOT/tools/ios/stage_shell.sh" "$SHELL_STAGE"
+    PROJECT_DIR="$SHELL_STAGE/shell"
+    PROJECT_FILE="IosShell.csproj"
+    APP_NAME="OpenMaidShell"
+    ARTIFACT_STEM="openmaid-ios-shell"
+    ;;
   *)
     echo "error: unknown project '$PROJECT_KIND' (expected spike or engine)" >&2
     exit 2
