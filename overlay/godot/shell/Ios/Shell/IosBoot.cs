@@ -116,7 +116,18 @@ public partial class IosBoot : Control
             _detail.Text = $"{EngineScenePath} 存在但载入失败：查看 logcat/Console 里的 Godot 错误。";
             return;
         }
-        AddChild(scene.Instantiate());
+        Node engine = scene.Instantiate();
+        AddChild(engine);
+#if OME_IOS_PLATFORM
+        // The runtime registers the diagnostics host; the front end must ask for the capture. In the game stage this
+        // file is compiled into the engine assembly (GAME-SHELL.md §5 step 2), so this is the one place that can wire
+        // the triggers without patching upstream Main.cs. TryEnable is idempotent, so a build that also applies
+        // patches/ios/0002 stays correct.
+        if (engine is Main main)
+        {
+            Ome.Ios.Diagnostics.IosDiagnosticsBootstrap.TryEnable(main);
+        }
+#endif
         GetNode<Control>("Layout").Visible = false;
         GetNode<ColorRect>("Background").Visible = false;
         // The engine draws and handles input from here on; the shell must not eat either.
