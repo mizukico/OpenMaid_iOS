@@ -155,20 +155,19 @@ echo "== dotnet build ($XCODE_CONFIGURATION, GodotTargetPlatform=ios) =="
 #         exist. Left to the SDK's own project property, ILC runs and emits OME.dylib. --------------
 ENGINE_PUBLISH_DIR=""
 if [[ "$PROJECT_KIND" == "engine" ]]; then
-  ENGINE_PUBLISH_DIR="$OUT_DIR/engine-publish/ios-arm64"
-  rm -rf "$OUT_DIR/engine-publish"
-  mkdir -p "$ENGINE_PUBLISH_DIR"
   echo "== dotnet publish (NativeAOT through Godot.NET.Sdk, ios-arm64) =="
-  # Audit #W98 method A: the AOT analyzer is off for this publish (the ILC diagnostics it reported were
-  # all on GodotSharp's own reflection-based members; see tools/ios/stage_engine.sh). PublishAot itself
-  # stays on - the image is still NativeAOT.
+  # Arguments deliberately identical to the exporter's own publish (ExportPlugin.cs -> BuildManager:
+  # -c ExportRelease -r ios-arm64 --self-contained true -p:GodotTargetPlatform=ios, no -o, no extra
+  # globals): this run is the fail-fast copy of the step Godot repeats during export, so it must not
+  # leave intermediate state compiled under different properties than the one that follows it
+  # (run 46927817734: this publish succeeded, Godot's identical-in-spirit one then failed).
+  # The AOT analyzer stays off through the project property that tools/ios/stage_engine.sh adds.
   ( cd "$PROJECT_DIR" && dotnet publish "$PROJECT_FILE" -c ExportRelease -r ios-arm64 --self-contained true \
-      -p:GodotTargetPlatform=ios -p:EnableAotAnalyzer=false \
-      -p:DebugType=None -p:DebugSymbols=false \
-      -o "$ENGINE_PUBLISH_DIR" ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
+      -p:GodotTargetPlatform=ios ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
+  ENGINE_PUBLISH_DIR="$PROJECT_DIR/bin/ExportRelease/net10.0/ios-arm64/publish"
   if [[ ! -f "$ENGINE_PUBLISH_DIR/OME.dylib" ]]; then
-    echo "error: the NativeAOT publish wrote no OME.dylib into $ENGINE_PUBLISH_DIR" >&2
-    ls -l "$ENGINE_PUBLISH_DIR" >&2 || true
+    echo "error: the NativeAOT publish wrote no OME.dylib under $ENGINE_PUBLISH_DIR" >&2
+    find "$PROJECT_DIR/bin" -name 'OME.*' -maxdepth 6 -print 2>/dev/null | head -n 20 >&2 || true
     exit 1
   fi
   echo "published: $ENGINE_PUBLISH_DIR/OME.dylib ($(wc -c <"$ENGINE_PUBLISH_DIR/OME.dylib" | tr -d ' ') bytes)"
