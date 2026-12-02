@@ -1,24 +1,24 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace Ome.Platform.Ios;
 
 /// <summary>
-/// Judges whether a directory holds 《創刻のアテリアル》 / AGE 4.38D (SYS4438) v2.00 plus its append layers, to the
-/// point where an import flow can say "this is the right data" without trusting a file name.
+/// Judges whether a directory holds one of the works this port recognises, to the point where an import flow can say
+/// "this is the right data" without trusting a file name.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The criteria, their ids, their order and the failure semantics follow <c>tools/audit/validate-game-data.py</c>
-/// (DATA-VALIDATION-2026-12-02.md §1) for identity, index and the six DATA packs: presence, exact byte sizes, the
-/// catalog's own parse, its archive list and record counts, and every catalog offset inside the archive it names.
+/// The work is identified first, from the exact leading bytes of <c>SYSTEM4.BIN</c> (see <see cref="GameTitles"/>;
+/// SYS4438 for 《創刻のアテリアル》, SYS4443 for 《魔導巧殻》). Every later expectation — index signature, index record
+/// counts, archive list and archive sizes — then comes from that work's entry, so a second game is accepted by its own
+/// bytes instead of being refused by the first game's hard-coded magic. An unknown magic is still a failure: the table
+/// is a whitelist, not "any SYS4 header".
 /// </para>
 /// <para>
-/// The append layers are judged generically, because the game itself enumerates every <c>*.AAI</c> in the root and
-/// mounts the archive each one names (upstream <c>InstallIntake</c>/<c>Sys4AssetCatalog</c>): any number of layers,
-/// any numbering, hiding included. So this class enumerates <c>*.AAI</c> instead of listing 01..03, requires at
-/// least one, requires the equally-named <c>.ALF</c> to be present, and requires every record to fit inside it —
-/// with no "letter-perfect numbering" rule and no fixed record counts.
+/// If the identity file says one work but the index carries another work's signature, the directory mixes two games'
+/// data and is refused with a message that names both; nothing is guessed.
 /// </para>
 /// </remarks>
 public static class GameDataValidator
@@ -29,60 +29,17 @@ public static class GameDataValidator
     /// <summary>The resource index the game reads to locate every asset.</summary>
     public const string IndexFile = "SYS4INI.BIN";
 
-    /// <summary>Exact size of the identity file for this release, in bytes.</summary>
+    /// <summary>Bytes the identity check reads: enough for every registered work's magic.</summary>
+    private const int IdentityHeadBytes = 12;
+
+    /// <summary>Arterial's identity-file size, kept for fixtures and older callers (each work's size is in
+    /// <see cref="GameTitles"/>).</summary>
     public const long IdentityBytes = 14_400;
-
-    /// <summary>Exact size of the resource index for this release, in bytes.</summary>
-    public const long IndexBytes = 447_630;
-
-    /// <summary>Records in <see cref="IndexFile"/> including <c>@</c> placeholders.</summary>
-    public const int BaseFileCount = 21_501;
-
-    /// <summary>Records in <see cref="IndexFile"/> with a real name.</summary>
-    public const int BaseRealEntries = 21_349;
-
-    /// <summary>Identity-file header. The trailing <c>0x0b</c> is what separates this work from SYS4443.</summary>
-    public static ReadOnlySpan<byte> IdentityMagic => [0x53, 0x59, 0x53, 0x34, 0x34, 0x33, 0x38, 0x20, 0x0b, 0x00, 0x00, 0x00];
-
-    private static readonly string[] BaseArcs =
-        ["DATA1.ALF", "DATA2.ALF", "DATA3.ALF", "DATA4.ALF", "DATA5.ALF", "DATA6.ALF"];
-
-    private static readonly Dictionary<string, long> ExpectedBytes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["SYSTEM4.BIN"] = 14_400,
-        ["SYS4INI.BIN"] = 447_630,
-        ["DATA1.ALF"] = 635_742_734,
-        ["DATA2.ALF"] = 1_681_107_129,
-        ["DATA3.ALF"] = 242_701_957,
-        ["DATA4.ALF"] = 851_592_429,
-        ["DATA5.ALF"] = 608_887_316,
-        ["DATA6.ALF"] = 625_964_852,
-        ["APPEND01.ALF"] = 113_265_900,
-        ["APPEND02.ALF"] = 974_975,
-        ["APPEND03.ALF"] = 158_335_749,
-        ["APPEND04.ALF"] = 288_089_324,
-    };
-
-    private static readonly Dictionary<string, string> ExpectedSha256 = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["SYSTEM4.BIN"] = "9e14182e50704b8464e5cbc66c38303fe236efa3c696af0e04504339caef342e",
-        ["SYS4INI.BIN"] = "3b0d7671bf6a0c2b3aebbde4630ae0f143c58e21272202587aa3845491bc0277",
-        ["DATA1.ALF"] = "b7a9c2dd255b3f0ee687773964edf522703040bd519b4a9f2cb4797970243ae1",
-        ["DATA2.ALF"] = "bf0561915a3a7ad5899a115a1eb03b8daf06e8a7690f5c2b046026110cc00295",
-        ["DATA3.ALF"] = "b1cc4f54dca80c3eba50bcb484e2ba3752caf18b20265ac9934c28aa86ae1dd4",
-        ["DATA4.ALF"] = "12c07a95c18f416492b164edc3a224f5eba5ac677e1b5bcfadad49ff953477dc",
-        ["DATA5.ALF"] = "24790e6baaf63911318d27cbca45c81410cc382934287defbe40b87dfe59be71",
-        ["DATA6.ALF"] = "c3596b84d37681bce2c5f1c2d4b5040347a232ebb0735475940775c5e424998d",
-        ["APPEND01.ALF"] = "f40cecddc5b9e5a2fefcc94b9e8a97dc58fd9bcfdc39e990cf1f7965136a7b62",
-        ["APPEND02.ALF"] = "e2f31064eda381e4e04442517e1af12469c37182146d16354e0cfb4a2b793b02",
-        ["APPEND03.ALF"] = "12bf7807b6d5be82881553a0f986303f5e90df0ee8d435abe2e425cbae26e6fa",
-        ["APPEND04.ALF"] = "6775e872fa6a4371c66b13ac0a96c1e0791e406e2adbe9b88f57edd83bc847f7",
-    };
 
     /// <summary>Checks one game directory.</summary>
     /// <param name="directory">The directory that holds the flat game files.</param>
-    /// <param name="deep">Also compare SHA-256 of the known files (minutes; default is structural).</param>
-    /// <returns>Every judged item, the fingerprint and the user-facing message.</returns>
+    /// <param name="deep">Also compare SHA-256 of the files this release pins (arterial only).</param>
+    /// <returns>Every judged item, the work's key, the fingerprint and the user-facing message.</returns>
     public static GameDataValidationResult Validate(string directory, bool deep = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -100,59 +57,76 @@ public static class GameDataValidator
             return ok;
         }
 
-        // ---- identity: exact size, then the exact 12-byte header (a wrong header means another AGE work)
+        // ---- identity: the exact header decides the work, then the exact size
         string identityPath = Path.Combine(root, IdentityFile);
         long? identitySize = FileSize(identityPath);
-        bool identitySizeOk = Add(identitySize == IdentityBytes, "identity.system4.bytes",
-            identitySize is { } s ? $"{s} 字节（期望 {IdentityBytes}）" : "文件不存在");
-        string magicHex = "missing";
-        if (identitySizeOk)
+        byte[] head = identitySize is > 0 ? ReadHead(identityPath, IdentityHeadBytes) : [];
+        GameTitle? title = head.Length > 0 ? GameTitles.Detect(head) : null;
+        string magicHex = head.Length > 0 ? Convert.ToHexString(head).ToLowerInvariant() : "missing";
+
+        Add(identitySize is not null && title is not null && identitySize == title.System4Bytes,
+            "identity.system4.bytes",
+            identitySize is { } s
+                ? $"{s} 字节（{(title is null ? "未知作品，无法确定期望值" : $"期望 {title.System4Bytes}，{title.DisplayName}")}）"
+                : "文件不存在");
+        Add(title is not null, "identity.system4.magic",
+            title is not null
+                ? $"头 {Spaced(head)} = {title.DisplayName}（{title.Key}）"
+                : $"头 {Spaced(head)} 不属于任何已登记作品（未知作品；已登记：{string.Join("、", GameTitles.All.Select(t => t.Key))}）");
+        if (title is null)
         {
-            byte[] head = ReadHead(identityPath, IdentityMagic.Length);
-            magicHex = Convert.ToHexString(head).ToLowerInvariant();
-            bool magicOk = Add(head.AsSpan().SequenceEqual(IdentityMagic), "identity.system4.magic",
-                $"头 12 字节 {Spaced(head)}（期望 {Spaced(IdentityMagic)}）");
-            if (!magicOk)
-            {
-                notes.Add("头不是 SYS4438：可能是别的 AGE 作品（例如 SYS4443 的《魔导巧壳》），不是本移植目标。");
-            }
+            notes.Add("未知作品：SYSTEM4.BIN 的头不匹配任何已登记作品，导入被拒绝；新增作品需在 GameTitles 登记。");
         }
 
-        // ---- index: present, exact size, parses, names exactly the base archives, counts agree
+        // ---- expectations from the work's own entry (unknown work falls back to the first entry's archive list)
+        GameTitle profile = title ?? GameTitles.All[0];
+        IReadOnlyList<string> archives = profile.Archives;
+
+        // ---- index: present, exact size, parses with THIS work's signature, names exactly its archives
         string indexPath = Path.Combine(root, IndexFile);
         long? indexSize = FileSize(indexPath);
         if (Add(indexSize is not null, "index.sys4ini.present",
                 indexSize is { } n ? $"{n} 字节" : "SYS4INI.BIN 不存在"))
         {
-            if (Add(indexSize == IndexBytes, "index.sys4ini.bytes", $"{indexSize} 字节（期望 {IndexBytes}）"))
+            bool bytesOk = Add(indexSize == profile.IndexBytes, "index.sys4ini.bytes",
+                $"{indexSize} 字节（期望 {profile.IndexBytes}，{profile.DisplayName}）");
+            try
             {
-                try
-                {
-                    indexCatalog = Sys4Catalog.Load(indexPath);
-                }
-                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
-                {
-                    Add(false, "index.sys4ini.parses", $"解析失败：{ex.Message}");
-                }
+                indexCatalog = Sys4Catalog.Load(indexPath);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                Add(false, "index.sys4ini.parses", $"解析失败：{ex.Message}");
+            }
 
-                if (indexCatalog is not null)
+            if (indexCatalog is not null)
+            {
+                string signature = SignatureOf(indexPath);
+                GameTitle? signatureOwner = GameTitles.ByIndexSignature(signature);
+                bool sameWork = string.Equals(signature, profile.IndexSignature, StringComparison.Ordinal);
+                if (!sameWork)
+                {
+                    Add(false, "index.sys4ini.parses",
+                        $"索引签名 {signature.TrimEnd()} 属于{signatureOwner?.DisplayName ?? "另一作品"}"
+                        + $"（{signatureOwner?.Key ?? "未登记"}），但本目录 SYSTEM4.BIN 是{profile.DisplayName}（{profile.Key}）："
+                        + "目录混放了两部作品的数据，已拒绝。");
+                    notes.Add("混放：SYSTEM4.BIN 与 SYS4INI.BIN 不是同一部作品，导入被拒绝。");
+                }
+                else if (bytesOk)
                 {
                     Add(true, "index.sys4ini.parses",
-                        $"签名 {indexCatalog.Signature}，解压后 {indexCatalog.Archives.Count} 个档案名 / {indexCatalog.Records.Count} 条记录");
-                    Add(indexCatalog.Archives.SequenceEqual(BaseArcs), "index.sys4ini.arcs",
-                        $"{string.Join(", ", indexCatalog.Archives)}（期望 {string.Join(", ", BaseArcs)}）");
-                    Add(indexCatalog.Records.Count == BaseFileCount, "index.sys4ini.records",
-                        $"{indexCatalog.Records.Count} 条（期望 {BaseFileCount}）");
-                    Add(indexCatalog.RealRecords.Count == BaseRealEntries, "index.sys4ini.real_entries",
-                        $"{indexCatalog.RealRecords.Count} 条具名记录（期望 {BaseRealEntries}），占位符 {indexCatalog.Records.Count - indexCatalog.RealRecords.Count} 条");
+                        $"签名 {signature.TrimEnd()}，解压后 {indexCatalog.Archives.Count} 个档案名 / {indexCatalog.Records.Count} 条记录");
+                    Add(indexCatalog.Archives.SequenceEqual(archives), "index.sys4ini.arcs",
+                        $"{string.Join(", ", indexCatalog.Archives)}（期望 {string.Join(", ", archives)}）");
+                    Add(indexCatalog.Records.Count == profile.IndexRecords, "index.sys4ini.records",
+                        $"{indexCatalog.Records.Count} 条（期望 {profile.IndexRecords}）");
+                    Add(indexCatalog.RealRecords.Count == profile.IndexRealEntries, "index.sys4ini.real_entries",
+                        $"{indexCatalog.RealRecords.Count} 条具名记录（期望 {profile.IndexRealEntries}），占位符 {indexCatalog.Records.Count - indexCatalog.RealRecords.Count} 条");
                 }
             }
         }
 
-        // ---- how many scripts will fall back to an archive copy that really has text (they will show Japanese).
-        //      A script without a loose file is NOT reported by itself: most archive-only scripts are pure logic and
-        //      carry no strings at all (audit #W72: 0 CP932 and 0 GBK hits across all 87 of them), so claiming they
-        //      "will show Japanese" would mislead the user.
+        // ---- how many scripts will fall back to an archive copy that really has text (they will show Japanese)
         if (indexCatalog is not null)
         {
             var looseNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -189,15 +163,18 @@ public static class GameDataValidator
 
         // ---- packs: every archive the index names, exact size, and the index must fit inside them
         var arcSizes = new Dictionary<string, long?>(StringComparer.Ordinal);
-        foreach (string arc in BaseArcs)
+        foreach (string arc in archives)
         {
             long? got = FileSize(Path.Combine(root, arc));
             arcSizes[arc] = got;
-            Add(got == ExpectedBytes[arc], $"packs.{arc.ToLowerInvariant()}.bytes",
-                got is { } b ? $"{b} 字节（期望 {ExpectedBytes[arc]}）" : "文件不存在");
+            long? expected = profile.ArchiveBytes.TryGetValue(arc, out long bytes) ? bytes : null;
+            Add(expected is { } want ? got == want : got is > 0, $"packs.{arc.ToLowerInvariant()}.bytes",
+                got is { } b
+                    ? (expected is { } w ? $"{b} 字节（期望 {w}）" : $"{b} 字节")
+                    : "文件不存在");
         }
 
-        if (indexCatalog is { Records.Count: > 0 })
+        if (indexCatalog is { Records.Count: > 0 } && indexCatalog.Archives.SequenceEqual(archives))
         {
             var worst = new Dictionary<string, long>(StringComparer.Ordinal);
             var bad = new List<string>();
@@ -234,15 +211,13 @@ public static class GameDataValidator
                 bad.Count == 0 ? "全部记录落在档案范围内" : $"{bad.Count} 条记录越界，例：{string.Join("; ", bad.Take(3))}");
         }
 
-        // ---- append layers: every *.AAI in the root, its equally-named .ALF, and its records inside that ALF.
-        //      Nothing is enumerated by number: the game mounts what it finds, so 01..04 is a property of this
-        //      release, not of the format (APPEND04 is even a hidden file; a root listing includes it).
-        var rootFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // ---- append layers: every *.AAI in the root, its equally-named .ALF, and its records inside that ALF
+        var rootFiles = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         foreach (string file in Directory.EnumerateFiles(root))
         {
-            rootFiles.Add(Path.GetFileName(file));
+            rootFiles[Path.GetFileName(file)] = new FileInfo(file).Length;
         }
-        string[] aaiFiles = rootFiles
+        string[] aaiFiles = rootFiles.Keys
             .Where(n => n.EndsWith(".AAI", StringComparison.OrdinalIgnoreCase))
             .Order(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -259,7 +234,7 @@ public static class GameDataValidator
             string alfFile = Path.GetFileNameWithoutExtension(aaiFile).ToUpperInvariant() + ".ALF";
             string aaiPath = Path.Combine(root, aaiFile);
 
-            bool alfPresent = rootFiles.Contains(alfFile);
+            bool alfPresent = rootFiles.ContainsKey(alfFile);
             Add(alfPresent, $"{prefix}.alf.present",
                 alfPresent ? alfFile : $"缺 {alfFile}（{aaiFile} 存在，同名的数据文件不在）");
 
@@ -274,6 +249,15 @@ public static class GameDataValidator
                 continue;
             }
 
+            string aaiSignature = SignatureOf(aaiPath);
+            if (!string.Equals(aaiSignature, profile.AaiSignature, StringComparison.Ordinal))
+            {
+                Add(false, $"{prefix}.parses",
+                    $"追加索引签名 {aaiSignature.TrimEnd()} 与{profile.DisplayName}的 {profile.AaiSignature.TrimEnd()} 不符："
+                    + "疑似混放另一部作品的数据");
+                continue;
+            }
+
             int realCount = catalog.RealRecords.Count;
             appendRecords[aaiFile] = realCount;
             Add(catalog.Archives.Count == 1 && catalog.Archives[0].Equals(alfFile, StringComparison.OrdinalIgnoreCase),
@@ -282,17 +266,17 @@ public static class GameDataValidator
 
             if (alfPresent)
             {
-                long alfBytes = FileSize(Path.Combine(root, alfFile)) ?? 0;
+                long alfBytes = rootFiles[alfFile];
                 long end = realCount == 0 ? 0 : catalog.RealRecords.Max(r => r.Offset + r.Size);
                 Add(end <= alfBytes, $"{prefix}.index_fits", $"索引最大末端 {end} / 档案 {alfBytes}");
             }
         }
 
-        // ---- deep: byte identity against the recorded fingerprints (only for files this release pins)
+        // ---- deep: byte identity against the fingerprints pinned for arterial (other works have none yet)
         if (deep)
         {
             var deepNames = new List<string> { IdentityFile, IndexFile };
-            deepNames.AddRange(BaseArcs);
+            deepNames.AddRange(archives);
             deepNames.AddRange(aaiFiles.Select(a => Path.GetFileNameWithoutExtension(a).ToUpperInvariant() + ".ALF"));
             foreach (string name in deepNames.Distinct(StringComparer.OrdinalIgnoreCase))
             {
@@ -303,9 +287,9 @@ public static class GameDataValidator
                     Add(false, label, "文件不存在，无法比对哈希");
                     continue;
                 }
-                if (!ExpectedSha256.TryGetValue(name, out string? want))
+                if (title?.Key != GameTitles.Arterial || !DeepHashes.TryGetValue(name, out string? want))
                 {
-                    notes.Add($"{name} 不在本发布的指纹表里（新增层），未做哈希比对。");
+                    notes.Add($"{name} 不在本发布的指纹表里（{title?.Key ?? "未知作品"}），未做哈希比对。");
                     continue;
                 }
                 string got = Sha256Of(path);
@@ -327,8 +311,25 @@ public static class GameDataValidator
             appendRecords,
             hashes);
 
-        return new GameDataValidationResult(root, checks.All(c => !c.Required || c.Ok), checks, notes, fingerprint);
+        return new GameDataValidationResult(root, checks.All(c => !c.Required || c.Ok), checks, notes, fingerprint,
+            title?.Key ?? string.Empty);
     }
+
+    private static readonly Dictionary<string, string> DeepHashes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["SYSTEM4.BIN"] = "9e14182e50704b8464e5cbc66c38303fe236efa3c696af0e04504339caef342e",
+        ["SYS4INI.BIN"] = "3b0d7671bf6a0c2b3aebbde4630ae0f143c58e21272202587aa3845491bc0277",
+        ["DATA1.ALF"] = "b7a9c2dd255b3f0ee687773964edf522703040bd519b4a9f2cb4797970243ae1",
+        ["DATA2.ALF"] = "bf0561915a3a7ad5899a115a1eb03b8daf06e8a7690f5c2b046026110cc00295",
+        ["DATA3.ALF"] = "b1cc4f54dca80c3eba50bcb484e2ba3752caf18b20265ac9934c28aa86ae1dd4",
+        ["DATA4.ALF"] = "12c07a95c18f416492b164edc3a224f5eba5ac677e1b5bcfadad49ff953477dc",
+        ["DATA5.ALF"] = "24790e6baaf63911318d27cbca45c81410cc382934287defbe40b87dfe59be71",
+        ["DATA6.ALF"] = "c3596b84d37681bce2c5f1c2d4b5040347a232ebb0735475940775c5e424998d",
+        ["APPEND01.ALF"] = "f40cecddc5b9e5a2fefcc94b9e8a97dc58fd9bcfdc39e990cf1f7965136a7b62",
+        ["APPEND02.ALF"] = "e2f31064eda381e4e04442517e1af12469c37182146d16354e0cfb4a2b793b02",
+        ["APPEND03.ALF"] = "12bf7807b6d5be82881553a0f986303f5e90df0ee8d435abe2e425cbae26e6fa",
+        ["APPEND04.ALF"] = "6775e872fa6a4371c66b13ac0a96c1e0791e406e2adbe9b88f57edd83bc847f7",
+    };
 
     private static long? FileSize(string path)
     {
@@ -336,7 +337,8 @@ public static class GameDataValidator
         return info.Exists ? info.Length : null;
     }
 
-    private static byte[] ReadHead(string path, int count)    {
+    private static byte[] ReadHead(string path, int count)
+    {
         byte[] buffer = new byte[count];
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         int read = 0;
@@ -351,6 +353,9 @@ public static class GameDataValidator
         }
         return read == count ? buffer : buffer[..read];
     }
+
+    /// <summary>The eight-byte signature a catalog or an index starts with (<c>S4IC438 </c>, <c>S4AC443 </c>).</summary>
+    private static string SignatureOf(string path) => Encoding.ASCII.GetString(ReadHead(path, 8));
 
     /// <summary>Reads one archive slice (a resource), used to see whether an archive-only script carries text.</summary>
     private static byte[] ReadSlice(string path, long offset, long size)

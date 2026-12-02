@@ -141,34 +141,18 @@ public sealed class GameLibraryTests
     }
 
     [Fact]
-    public void AnotherAgeWorkFailsOnTheHeaderAlone()
+    public void UnknownWorkMagicFailsAndSaysSo()
     {
-        if (!Directory.Exists(RealData))
-        {
-            return; // the full fixture needs the real catalogs this machine has
-        }
-
         using var dir = new TempGameDirectory();
-        dir.WriteIdentity(System4443Magic);
-        File.Copy(Path.Combine(RealData, "SYS4INI.BIN"), Path.Combine(dir.Path, "SYS4INI.BIN"));
-        foreach (string aai in new[] { "APPEND01.AAI", "APPEND02.AAI", "APPEND03.AAI", "APPEND04.AAI" })
-        {
-            File.Copy(Path.Combine(RealData, aai), Path.Combine(dir.Path, aai));
-        }
-        foreach ((string name, long size) in Packs)
-        {
-            dir.WriteSparse(name, size);
-        }
+        dir.WriteIdentity(System9999Magic);
 
         GameDataValidationResult result = GameDataValidator.Validate(dir.Path);
 
         Assert.False(result.Ok);
-        Assert.Equal(38, result.Checks.Count);
-        GameDataCheck only = Assert.Single(result.Failed);
-        Assert.Equal("identity.system4.magic", only.Id);
-        Assert.Equal("SYSTEM4.BIN 头不是 SYS4438：若头是 SYS4443，那是《魔导巧壳》，请换数据。", result.UserMessage);
-        Assert.Contains(result.Notes, n => n.Contains("头不是 SYS4438", StringComparison.Ordinal));
-        Assert.DoesNotContain(result.Notes, n => n.Contains("汉化没有覆盖", StringComparison.Ordinal));
+        Assert.Contains(result.Failed, c => c.Id == "identity.system4.magic");
+        Assert.Equal(string.Empty, result.TitleKey);
+        Assert.Contains(result.Notes, n => n.Contains("未知作品", StringComparison.Ordinal));
+        Assert.Contains("未知作品", GameImportMessages.For("identity.system4.magic"));
     }
 
     [Fact]
@@ -206,8 +190,9 @@ public sealed class GameLibraryTests
     private static readonly byte[] System4Magic =
         [0x53, 0x59, 0x53, 0x34, 0x34, 0x33, 0x38, 0x20, 0x0b, 0x00, 0x00, 0x00];
 
-    private static readonly byte[] System4443Magic =
-        [0x53, 0x59, 0x53, 0x34, 0x34, 0x34, 0x33, 0x20, 0x0b, 0x00, 0x00, 0x00];
+    /// <summary>A magic no registered work has (the identity check must refuse it rather than accept any SYS4 header).</summary>
+    private static readonly byte[] System9999Magic =
+        [0x53, 0x59, 0x53, 0x39, 0x39, 0x39, 0x39, 0x20, 0x01, 0x00, 0x00, 0x00];
 
     /// <summary>A throwaway directory that stands in for one game install.</summary>
     private sealed class TempGameDirectory : IDisposable

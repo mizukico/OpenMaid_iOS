@@ -53,12 +53,14 @@ public sealed record GameDataFingerprint(
 /// <param name="Checks">Every judged item, in the reference script's order.</param>
 /// <param name="Notes">Extra context lines (not verdicts).</param>
 /// <param name="Fingerprint">What the import saw, for the library entry.</param>
+/// <param name="TitleKey">The recognised work's key (<c>arterial</c>, <c>madou</c>), empty when unknown.</param>
 public sealed record GameDataValidationResult(
     string Directory,
     bool Ok,
     IReadOnlyList<GameDataCheck> Checks,
     IReadOnlyList<string> Notes,
-    GameDataFingerprint Fingerprint)
+    GameDataFingerprint Fingerprint,
+    string TitleKey = "")
 {
     /// <summary>Required items that failed, in check order. The first one decides the user message.</summary>
     public IReadOnlyList<GameDataCheck> Failed =>

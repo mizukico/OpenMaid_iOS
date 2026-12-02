@@ -1,20 +1,22 @@
 namespace Ome.Platform.Ios;
 
 /// <summary>One game directory in the library: whether it can be played, what it looked like, and why not.</summary>
-/// <param name="Id">The directory name, which is also the game id the launcher hands to the engine
-/// (<c>arterial</c> for this work).</param>
+/// <param name="Id">The recognised work's key (<c>arterial</c>, <c>madou</c>), or the directory name when the work is
+/// unknown.</param>
 /// <param name="Directory">Absolute path of the game directory.</param>
 /// <param name="Ok">Whether every required import check passed; only then may the entry be launched.</param>
 /// <param name="Fingerprint">What the import saw, kept so versions can be told apart.</param>
 /// <param name="FailedChecks">Ids of the required checks that failed, in check order.</param>
 /// <param name="UserMessage">The message to show for this entry; empty when it is usable.</param>
+/// <param name="TitleKey">The recognised work's key, empty when the identity bytes matched no registered work.</param>
 public sealed record GameLibraryEntry(
     string Id,
     string Directory,
     bool Ok,
     GameDataFingerprint Fingerprint,
     IReadOnlyList<string> FailedChecks,
-    string UserMessage);
+    string UserMessage,
+    string TitleKey = "");
 
 /// <summary>
 /// The minimal game library: it scans <c>&lt;Documents&gt;/Games/&lt;id&gt;/</c>, runs the import check on every
@@ -26,7 +28,7 @@ public static class GameLibrary
     /// <summary>The folder under Documents that holds the game directories.</summary>
     public const string GamesFolderName = "Games";
 
-    /// <summary>The game id this port targets (《創刻のアテリアル》).</summary>
+    /// <summary>The game id this port targets (銆婂壍鍒汇伄銈儐銉偄銉€?.</summary>
     public const string ArterialId = "arterial";
 
     /// <summary><c>&lt;documents&gt;/Games</c>, the root the import screen scans.</summary>
@@ -55,13 +57,16 @@ public static class GameLibrary
         foreach (string directory in Directory.EnumerateDirectories(root).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
         {
             GameDataValidationResult result = GameDataValidator.Validate(directory, deep);
+            string title = result.TitleKey;
+            string id = string.IsNullOrEmpty(title) ? Path.GetFileName(directory) : title;
             entries.Add(new GameLibraryEntry(
-                Path.GetFileName(directory),
+                id,
                 result.Directory,
                 result.Ok,
                 result.Fingerprint,
                 result.Failed.Select(c => c.Id).ToList(),
-                result.UserMessage));
+                result.UserMessage,
+                title));
         }
         return entries;
     }
@@ -73,3 +78,4 @@ public static class GameLibrary
     public static IReadOnlyList<GameLibraryEntry> ScanDocuments(string documentsDirectory, bool deep = false) =>
         Scan(GamesRoot(documentsDirectory), deep);
 }
+
