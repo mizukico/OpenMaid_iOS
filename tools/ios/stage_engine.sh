@@ -35,7 +35,8 @@ echo "upstream commit: $UPSTREAM_COMMIT ($(git -C "$UPSTREAM" describe --tags --
 
 # 2. The overlay: files this repository owns on top of upstream (diagnostics glue, iOS partials).
 echo "-- overlay/godot --"
-( cd "$ROOT/overlay/godot" && find . -type f ! -name '.gitkeep' -print | sed 's|^\./||' | sort )
+# No `find`: on Windows it can resolve to C:\Windows\System32\FIND.EXE, which fails on these flags.
+( cd "$ROOT/overlay/godot" && git -C "$ROOT" ls-files 'overlay/godot/*' | sed 's|^overlay/godot/||' | sort )
 cp -R "$ROOT/overlay/godot/." "$STAGE/upstream/godot/"
 
 # overlay/godot now carries three projects, not one: this engine overlay (Ios/Diagnostics), the
@@ -85,7 +86,7 @@ done
 marker_checks=(
   "Ome.Platform.Ios.Host.IosHost|0001 host wiring"
   "IosDiagnosticsBootstrap|0002 diagnostics hook"
-  "OperatingSystem.IsIOS()|0003 OwnLibrary without libdl"
+  "NativeImageLocation|0003 OwnLibrary without libdl"
   "OME_IOS_STATIC_NATIVE|0004 FFmpeg static symbol binding"
   "SupportsWindowedMode|0005 window capabilities"
   "Ome.Ios.Native.props|0006 native static link"
@@ -127,7 +128,7 @@ rm -rf "$STAGE/platform/ios"/*/bin "$STAGE/platform/ios"/*/obj "$STAGE/platform/
 mkdir -p "$STAGE/build"
 if [[ -d "$ROOT/build/ios-ffmpeg-dist/lib" ]]; then
   ln -sfn "$ROOT/build/ios-ffmpeg-dist" "$STAGE/build/ios-ffmpeg-dist"
-  echo "build/ios-ffmpeg-dist: linked ($(find "$ROOT/build/ios-ffmpeg-dist/lib" -maxdepth 1 -name '*.a' | wc -l | tr -d ' ') archives)"
+  echo "build/ios-ffmpeg-dist: linked ($(ls -1 "$ROOT/build/ios-ffmpeg-dist/lib"/*.a 2>/dev/null | wc -l | tr -d ' ') archives)"
 else
   echo "build/ios-ffmpeg-dist: absent - the publish stops at OmeIosNativeArchivesMustExist until the" \
        "ios-ffmpeg artifact is unpacked (a compile-only check passes -p:OmeIosRequireNativeArchives=false)"
