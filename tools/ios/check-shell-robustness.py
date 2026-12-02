@@ -235,20 +235,30 @@ class Checker:
             self.check("The font control probe exists (bare project, default theme font)", False,
                        "missing tools/shell/font-probe/probe.gd")
 
-        # 11. The FreeType waiver is conditional: empty path only, and only with this run's probe evidence.
+        # 11. The FreeType waiver is conditional: per pattern, empty path only, and only with this run's probe evidence.
         smoke = self.read("tools/shell/smoke-shell.py")
         self.check(
-            "The FreeType waiver is conditional on the same run's probe",
-            "def judge_freetype(" in smoke
-            and "FREETYPE_EMPTY_PATH" in smoke
-            and re.search(r"if empty_path and probe_reproduced:", smoke) is not None
-            and "if self.waived_empty_path:" in smoke,
-            "judge_freetype(empty_path and probe_reproduced) + reported waiver line",
+            "The FreeType waiver is conditional on the same run's probe, per pattern",
+            "def judge_waivable(" in smoke
+            and "for name, pattern in WAIVABLE.items()" in smoke
+            and "if kind not in reproduced:" in smoke
+            and "self.waived_counts" in smoke,
+            "judge_waivable(reproduced patterns) + per-pattern waived counters",
         )
         self.check(
             "A FreeType line with a named path is never waived",
-            re.search(r'other = \[line for line in lines if "FreeType" in line and FREETYPE_EMPTY_PATH not in line\]', smoke) is not None,
-            "lines naming a file stay in the unwaived set",
+            re.search(r'if "FreeType" in line:\s*\n\s*unwaived\.append\(line\)', smoke) is not None,
+            "every non-waivable FreeType line lands in unwaived",
+        )
+        self.check(
+            "The font-cache companion needs its cause in the same output",
+            "require_freetype_sibling" in smoke and "has_empty_path_sibling" in smoke,
+            "companion waived only next to an empty-path line",
+        )
+        self.check(
+            "The summary counts both waiver kinds",
+            'f"{name}={self.waived_counts[name]}"' in smoke,
+            "waived: freetype-empty-path=N, ensure-cache-for-size=M",
         )
 
         return self.report()

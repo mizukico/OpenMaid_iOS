@@ -58,7 +58,7 @@ tries and what a freshly built `SystemFont` does with it.
   assembly created an unloadable font. That is how the v0.3.0 failure was traced: the shell used to construct a
   `SystemFont` for each candidate family; it now constructs none and reads the font file the platform names.
 
-## The one waived line (and why it is conditional)
+## The waived lines (and why they are conditional)
 
 The gate runs on a macOS CI runner where Godot's own default theme initialises a font with an empty path, so **even the
 bare probe** prints:
@@ -67,34 +67,44 @@ bare probe** prints:
 ERROR: FreeType: Error loading font: '' (face_index=0).
 ```
 
-That line cannot come from our code any more (the shell constructs no `SystemFont`, and every font it hands to FreeType
-comes from real bytes), so the gate waives it — under three conditions, all checked in the same run:
+and the same load then makes the glyph cache complain:
 
-1. **Only the empty-path form** is waivable: `FreeType: Error loading font: ''`. A line naming a file
-   (`… font: 'Noto.ttf'`) or carrying any non-empty path is **always a failure**, because that is a font we handed over.
-2. **The same run's probe must reproduce it.** The probe runs *before* the cases; if it prints the empty-path line, the
-   environment has the quirk and the case's identical line is waived. If the probe is clean, the same case line stays a
-   failure — the waiver can never be granted without this run's evidence.
-3. **The waiver is reported, never silent.** The summary line ends with
-   `waived: freetype-empty-path=N (probe reproduced)`; with nothing waived it says `…=0 (probe clean)` or
-   `…=0 (probe not run)` for `--no-probe`.
+```
+ERROR: Condition "!_ensure_cache_for_size(fd, size, ffsd)" is true.
+```
 
-`--no-probe` exists to show the rule is conditional: with the probe disabled there is no evidence, so an empty-path line
-in a case fails. `--self-test` proves the same four cases without Godot:
+Neither can come from our code (the shell constructs no `SystemFont`, and every font it hands to FreeType comes from real
+bytes), so the gate waives them — under four conditions, all checked in the same run:
+
+1. **Only these two patterns** are waivable: the empty-path FreeType line and the `_ensure_cache_for_size` companion.
+   A FreeType line naming a file (`… font: 'Noto.ttf'`), or any other `ERROR:` line, is **always a failure**.
+2. **The same run's probe must reproduce that pattern.** The probe runs *before* the cases and records each waivable
+   pattern it printed; only those may be waived. If the probe is clean, the same case line stays a failure.
+3. **The companion needs its cause in the same output**: a `_ensure_cache_for_size` line is waived only in a run that
+   also printed an empty-path FreeType line — "same load" is evidence, not an assumption. A companion on its own fails.
+4. **The waiver is reported per pattern, never silent.** The summary line ends with
+   `waived: freetype-empty-path=N, ensure-cache-for-size=M (probe reproduced: <patterns>)`; with nothing waived it says
+   `…=0 … (probe clean)` or `(probe not run)` for `--no-probe`.
+
+`--no-probe` exists to show the rule is conditional: with the probe disabled there is no evidence, so a waivable line in
+a case fails. `--self-test` proves the rule without Godot:
 
 ```
 PASS  empty path + probe reproduced -> waived
 PASS  empty path + probe clean -> FAIL
 PASS  named path + probe reproduced -> FAIL
-PASS  no FreeType -> pass
-self-test: PASS (4/4)
+PASS  no waivable line -> pass
+PASS  companion + its cause + probe reproduced -> waived
+PASS  companion + probe reproduced it, empty path clean -> FAIL
+PASS  companion + probe did not reproduce it -> FAIL
+self-test: PASS (7/7)
 ```
 
-**When the exemption stops applying:** the day the probe no longer reproduces the line (a different runner, a Godot
-version that fixes it), the same case line becomes a hard failure again and the gate will say so — at which point the
-shell is expected to be clean anyway.
+**When the exemption stops applying:** the day the probe no longer reproduces a pattern (a different runner, a Godot
+version that fixes it), the same case line becomes a hard failure again and the gate says so — at which point the shell
+is expected to be clean anyway.
 
-## Assertions (49 in the current run)
+## Assertions (53 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
 2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.
