@@ -24,6 +24,10 @@ on:
         description: "macOS runner label (xcode-27 provides Xcode 27.x / iPhoneOS SDK 27.x)"
         required: true
         default: "xcode-27"
+      release_tag:
+        description: "Release tag whose published tarball the manifest and published-link jobs check"
+        required: false
+        default: "v0.1.6-spike"
 
 permissions:
   contents: read
@@ -116,3 +120,115 @@ jobs:
           path: build/ios-ffmpeg-dist/*
           if-no-files-found: error
           retention-days: 30
+
+  # --- Verification of the published artifact ---------------------------------------------------
+  # The `ffmpeg` job proves this build links. These two answer the other question: do the bytes a
+  # third party downloads from the release link, and what exactly is inside them. They run only on
+  # workflow_dispatch, start from the release asset, and check it against the release's own .sha256.
+  # Dispatch: gh workflow run ios-ffmpeg.yml --ref <branch> -f release_tag=<tag>
+  published-symbols:
+    name: symbol and component manifest of the published artifact
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ASSET: ome-ios-ffmpeg-8.1.3-arm64-lgpl-static.tar.gz
+      PUBLISHED_TAG: ${{ inputs.release_tag || 'v0.1.6-spike' }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download the published artifact and its checksum
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${PUBLISHED_TAG}"
+          mkdir -p dist
+          curl -sSLf -o "dist/$ASSET" "$base/$ASSET"
+          curl -sSLf -o "dist/$ASSET.sha256" "$base/$ASSET.sha256"
+          ( cd dist && sha256sum -c "$ASSET.sha256" )
+          cat "dist/$ASSET.sha256"
+
+      - name: Unpack the tarball
+        run: |
+          mkdir -p dist/extracted
+          tar -xzf "dist/$ASSET" -C dist/extracted
+          ls -l dist/extracted/ome-ffmpeg/lib
+
+      - name: Install LLVM (llvm-nm, llvm-ar, llvm-objdump)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq llvm
+          LLVM_BIN="$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)"
+          echo "LLVM_BIN=$LLVM_BIN" >> "$GITHUB_ENV"
+          "$LLVM_BIN/llvm-nm" --version | head -n 1
+
+      - name: Read the manifest (fails on broken ABI, unresolved symbol, GPL component or non-iOS object)
+        run: |
+          python3 native/ios/link-manifest.py \
+            --lib-dir dist/extracted/ome-ffmpeg/lib \
+            --json dist/ffmpeg-link-manifest.json | tee dist/ffmpeg-link-manifest.txt
+          grep -q '^result: OK$' dist/ffmpeg-link-manifest.txt
+
+      - name: Publish the manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-link-manifest-${{ inputs.release_tag || 'v0.1.6-spike' }}
+          path: |
+            dist/ffmpeg-link-manifest.txt
+            dist/ffmpeg-link-manifest.json
+          if-no-files-found: error
+
+  published-relink:
+    name: link an arm64 iPhoneOS executable against the published archives
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      ASSET: ome-ios-ffmpeg-8.1.3-arm64-lgpl-static.tar.gz
+      PUBLISHED_TAG: ${{ inputs.release_tag || 'v0.1.6-spike' }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download the published artifact and its checksum
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${PUBLISHED_TAG}"
+          mkdir -p dist
+          curl -sSLf -o "dist/$ASSET" "$base/$ASSET"
+          curl -sSLf -o "dist/$ASSET.sha256" "$base/$ASSET.sha256"
+          ( cd dist && shasum -a 256 -c "$ASSET.sha256" )
+
+      - name: Relink against the published tarball
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          bash native/ios/published-relink-check.sh "dist/$ASSET" dist/PUBLISHED-RELINK-CHECK.txt
+          cat dist/PUBLISHED-RELINK-CHECK.txt
+
+      # The four assertions the release gate has always used, plus "no framework beyond libSystem",
+      # which is what makes the single-line link recipe in the manifest correct.
+      - name: Assert the published link smoke passed
+        run: |
+          report=dist/PUBLISHED-RELINK-CHECK.txt
+          grep -q '^relink: OK$' "$report"
+          grep -q '^shipped relink: OK$' "$report"
+          grep -q 'shipped binary: .*is architecture: arm64' "$report"
+          grep -q 'ome_movie_open' "$report"
+          grep -q '^/usr/lib/libSystem.B.dylib$' "$report"
+          if sed -n '/^dynamic dependencies:$/,/^symbols:/p' "$report" | sed '1d;$d' \
+              | grep -Ev '^/usr/lib/libSystem\.B\.dylib$'; then
+            echo "unexpected dynamic dependency" >&2
+            exit 1
+          fi
+          echo "published link smoke: arm64 iOS executable, libSystem only, all 9 ABI exports resolved"
+
+      - name: Publish the link report
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-relink-check-${{ inputs.release_tag || 'v0.1.6-spike' }}
+          path: dist/PUBLISHED-RELINK-CHECK.txt
+          if-no-files-found: error
+

@@ -12,8 +12,7 @@
 | `relink-check.sh` | 用产出的材料真的链接一个 arm64 iOS Mach-O，证明可重链接 |
 | `link-manifest.py` | 从发布 tarball 里读出符号/组件/Mach-O 事实（LLVM 工具即可，任意平台），生成链接清单 |
 | `published-relink-check.sh` | 对**已发布**的 tarball 做一次重链接 + 5 条 grep 硬断言（macOS） |
-| `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact |
-| `.github/workflows/ios-ffmpeg-link-manifest.yml` | 手动触发：对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
+| `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact；`workflow_dispatch` 时另外对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
 
 ## 工具链口径
 
@@ -60,7 +59,7 @@ python3 native/ios/link-manifest.py --lib-dir <解开>/ome-ffmpeg/lib --json man
 bash native/ios/published-relink-check.sh <下载的 tarball> PUBLISHED-RELINK-CHECK.txt
 ```
 
-前者不信任 configure 行：它从 `.a` 本身取导出符号、shim 的 44 个 FFmpeg 未定义符号是否全部解析、codec/demuxer/parser 注册表里真正有哪些组件、所有目标文件是否 `platform ios` + `minos 27.0`、有没有 GPL/非自由组件符号；后者对**发布字节**复跑链接冒烟。`ios-ffmpeg-link-manifest.yml` 把这两步绑到某个 release tag 上，run 的 artifact 就是清单本身。
+前者不信任 configure 行：它从 `.a` 本身取导出符号、shim 的 44 个 FFmpeg 未定义符号是否全部解析、codec/demuxer/parser 注册表里真正有哪些组件、所有目标文件是否 `platform ios` + `minos 27.0`、有没有 GPL/非自由组件符号；后者对**发布字节**复跑链接冒烟。`ios-ffmpeg.yml` 的 `published-symbols` / `published-relink` 两个 job 把这两步绑到某个 release tag 上（`-f release_tag=<tag>`），run 的 artifact 就是清单本身。
 
 ## 脚本自己会检查什么
 
