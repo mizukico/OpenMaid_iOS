@@ -92,6 +92,17 @@ def run_gates(ipa_path: str, allow_failures: bool) -> tuple[list[dict], int]:
         # The audit's contract (ENGINE-v0.2.2-VERIFY §6): a record an auditor can reproduce - which
         # tool (by hash), the exact command, the counts it printed, and the real exit code.
         counts = {key: int(value) for value, key in re.findall(r"(\d+)\s+(PASS|FAIL|WARN|N/A)", text)}
+        if not counts:
+            # Some gates print one line per check ("PASS  macho.exports...") and put their summary on stderr
+            # in a format that is not a count table; count the verdict lines instead of leaving the record
+            # empty, without touching the gate itself.
+            for line in output.splitlines():
+                head = line.strip().split(" ", 1)[0]
+                if head in ("PASS", "FAIL", "WARN", "N/A"):
+                    counts[head] = counts.get(head, 0) + 1
+            verdict = [line for line in output.splitlines() if line.strip().startswith("VERDICT")]
+            if verdict and "OK" in verdict[-1]:
+                counts.setdefault("VERDICT_OK", 1)
         records.append({
             "tool": rel_path,
             "toolSha256": sha256_file(script),
