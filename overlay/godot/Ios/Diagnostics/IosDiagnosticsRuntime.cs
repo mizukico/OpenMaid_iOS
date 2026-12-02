@@ -54,6 +54,9 @@ public partial class IosDiagnosticsRuntime : Node
 
     public override void _Ready()
     {
+        // The debug page's two buttons reach the host through this bridge.
+        Ome.Platform.Ios.Diagnostics.DiagnosticsActionsBridge.Current = new IosDiagnosticsActions();
+
         // An unhandled exception on this thread is the contract's "断言/异常自动" trigger. The capture may fail
         // during teardown; that is logged by the triggers and never allowed to replace the original exception.
         _onUnhandled = (_, _) =>
