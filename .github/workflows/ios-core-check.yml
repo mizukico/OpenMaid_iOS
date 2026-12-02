@@ -3,6 +3,10 @@ name: iOS core check
 # The cheap half of the Phase 1 gate: the platform-independent C# is built and tested on Linux,
 # the AOT analyzers judge it the way a release build will, and the repository is checked for data
 # that must never be published. No macOS minutes are spent here.
+#
+# The second job is here because one test cannot pass for the right reason without a POSIX host:
+# the refusal path of AtomicFileWriter makes a directory 0555 and expects the write to fail, which
+# is the branch an iOS container behaves like. It is the only place that branch is ever executed.
 
 on:
   push:
@@ -11,11 +15,13 @@ on:
     paths:
       - "spike/**"
       - "tools/ios/**"
+      - "platform/ios/**"
       - ".github/workflows/ios-core-check.yml"
   pull_request:
     paths:
       - "spike/**"
       - "tools/ios/**"
+      - "platform/ios/**"
       - ".github/workflows/ios-core-check.yml"
   workflow_dispatch:
 
@@ -84,3 +90,61 @@ jobs:
               raise SystemExit("spike/global.json does not pin the locked .NET SDK")
           print(f"SDK {expected_sdk}, TFM {expected_tfm}, .NET {lock['dotnet']['sdk']}: as locked")
           PY
+
+  platform-posix:
+    # Runs the platform layer's own tests on the host whose file semantics match an iOS container.
+    # The refusal test below is the reason this job exists: on Windows it exercises the read-only
+    # attribute, and the 0555 directory branch was never executed anywhere before this job.
+    name: run the platform layer tests on a POSIX host
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Read the pinned .NET SDK version
+        run: |
+          version="$(python3 -c "import json; print(json.load(open('tools/ios/versions.lock.json'))['dotnet']['sdk'])")"
+          echo "DOTNET_VERSION=$version" >> "$GITHUB_ENV"
+          echo "pinned .NET SDK: $version"
+
+      - name: Install the pinned .NET SDK
+        run: |
+          curl -sSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+          chmod +x /tmp/dotnet-install.sh
+          /tmp/dotnet-install.sh --version "$DOTNET_VERSION" --install-dir "$HOME/.dotnet"
+          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+
+      - name: Show the host the POSIX branch runs on
+        run: |
+          set -euo pipefail
+          uname -a
+          echo "dotnet=$(dotnet --version)"
+          echo "uid=$(id -u) user=$(id -un)"
+          # A refusal test that makes a directory 0555 relies on the process not being root: root
+          # ignores the mode, the write would succeed, and the test would prove nothing (or pass for
+          # the wrong reason). Fail loudly instead of reporting a green run that measured nothing.
+          if [ "$(id -u)" -eq 0 ]; then
+            echo "::error::running as root, so the 0555 write-refusal test cannot measure anything"
+            exit 1
+          fi
+
+      - name: Build the platform layer and its tests
+        run: |
+          dotnet build platform/ios/Ome.Platform.Ios.Tests/Ome.Platform.Ios.Tests.csproj \
+            -c Debug -v minimal
+
+      - name: Run the platform layer tests
+        run: |
+          dotnet test platform/ios/Ome.Platform.Ios.Tests/Ome.Platform.Ios.Tests.csproj \
+            -c Debug --no-build --logger "console;verbosity=normal"
+
+      - name: Prove the POSIX refusal branch ran (focused, verbose)
+        run: |
+          dotnet test platform/ios/Ome.Platform.Ios.Tests/Ome.Platform.Ios.Tests.csproj \
+            -c Debug --no-build \
+            --filter "FullyQualifiedName~ARefusedReplacementKeepsTheOldSaveAndLeavesNoStagingFile" \
+            --logger "console;verbosity=detailed"
+
