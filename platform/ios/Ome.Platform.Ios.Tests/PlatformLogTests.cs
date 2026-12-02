@@ -85,4 +85,78 @@ public sealed class AtomicFileWriterTests
 
         Assert.Equal(bytes, File.ReadAllBytes(path));
     }
+
+    [Fact]
+    public void ARefusedReplacementKeepsTheOldSaveAndLeavesNoStagingFile()
+    {
+        // A write can be refused (a read-only container, a denied attribute). The refusal must reach the caller as a
+        // failure, must not publish the staging file, and must leave the previous save byte-for-byte in place.
+        using var container = new TestContainer();
+        string directory = Path.Combine(container.Home, "Saves");
+        string path = Path.Combine(directory, "SAVE0001.BIN");
+        AtomicFileWriter.WriteAllText(path, "old-save");
+
+        var flush = new SuspensionFlush();
+        flush.Register("game-save", () => AtomicFileWriter.WriteAllText(path, "new-save"));
+
+        // Hosts refuse differently: on Windows the read-only attribute blocks the rename over the target, on a POSIX
+        // host the rename needs a writable folder instead (the file's own mode does not matter there, which is also
+        // how an iOS container behaves). Either way the same invariant must hold.
+        bool readOnlyTarget = OperatingSystem.IsWindows();
+        try
+        {
+            if (readOnlyTarget)
+                File.SetAttributes(path, FileAttributes.ReadOnly);
+            else
+                File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+            flush.Request("read-only-probe");
+        }
+        finally
+        {
+            if (readOnlyTarget)
+                File.SetAttributes(path, FileAttributes.Normal);
+            else
+                File.SetUnixFileMode(directory,
+                                     UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        Assert.Equal(1, flush.FailedSteps);
+        Assert.False(flush.IsRunning);
+        Assert.Equal("old-save", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFileSystemEntries(directory));
+    }
+
+    [Fact]
+    public void ASaveThatFailsOnAFullDiskKeepsTheOldSaveAndTheNextFlushRecovers()
+    {
+        // A full volume makes the write fail with IOException while the previous save is already on disk. That save must
+        // survive, the failure must be recorded rather than thrown out to the suspending app, and the next request (the
+        // app asks more than once) must still be able to write.
+        using var container = new TestContainer();
+        string directory = Path.Combine(container.Home, "Saves");
+        string path = Path.Combine(directory, "SAVE0001.BIN");
+        AtomicFileWriter.WriteAllText(path, "old-save");
+
+        var flush = new SuspensionFlush();
+        int attempts = 0;
+        flush.Register("game-save", () =>
+        {
+            if (++attempts == 1) throw new IOException("No space left on device");
+            AtomicFileWriter.WriteAllText(path, "new-save");
+        });
+
+        flush.Request("disk-full");
+
+        Assert.Equal(1, flush.FailedSteps);
+        Assert.False(flush.IsRunning);
+        Assert.Equal("old-save", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFileSystemEntries(directory));
+
+        flush.Request("after-a-failed-save");
+
+        Assert.Equal(1, flush.FailedSteps);
+        Assert.Equal("new-save", File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFileSystemEntries(directory));
+    }
 }
