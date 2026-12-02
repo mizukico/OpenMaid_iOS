@@ -158,12 +158,13 @@ jobs:
 
   engine-patches:
     # The three iOS blockers live in patches/ios, not in the submodule: this job applies them to the pinned upstream,
-    # compiles the engine with the iOS define (which is what turns on the static FFmpeg branch), and runs the two test
-    # suites that check the patched code rather than copies of it. No macOS minutes: it is all C# and MSBuild.
+    # stages the port's overlay, compiles the *game assembly* and the engine with the iOS define (which is what turns on
+    # the static FFmpeg branch), and runs the two test suites that check the patched code rather than copies of it.
+    # No macOS minutes: it is all C# and MSBuild.
     #
-    # The game assembly (godot/OME.csproj) is not built here yet: patches 0001 and 0002 compile overlay/godot files, and
-    # overlay/godot/Ios/Diagnostics/LayerIsolation.cs does not compile against upstream (CanvasLayer is a Node, not a
-    # CanvasItem). Tracked as a 移植前端 item; add the build step back when it lands.
+    # The game assembly is built here because that is the only place the overlay, the platform layer's host files and the
+    # iOS-only property groups are compiled together — a broken overlay or a platform/host mismatch fails here, not on a
+    # macOS runner twenty minutes later.
     name: apply the engine patches and test the patched code
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -194,6 +195,31 @@ jobs:
 
       - name: Apply the iOS engine patches
         run: bash tools/ios/apply_engine_patches.sh
+
+      - name: Stage the port's overlay into the game project
+        # patches 0001 and 0002 compile the overlay's diagnostics types from inside the game assembly, so the game
+        # project cannot be built without them. This is the same copy the export step performs.
+        run: |
+          mkdir -p upstream/godot/Ios
+          cp -r overlay/godot/Ios/. upstream/godot/Ios/
+          find upstream/godot/Ios -name '*.cs' | sort
+
+      - name: Compile the engine with the iOS target (turns on OME_IOS_STATIC_NATIVE)
+        run: |
+          dotnet build upstream/engine/Ome.Engine.Frontend/Ome.Engine.Frontend.csproj \
+            -c Release -p:GodotTargetPlatform=ios -v minimal
+          dotnet build upstream/engine/Ome.Engine.Devices/Ome.Engine.Devices.csproj \
+            -c Release -p:GodotTargetPlatform=ios -v minimal
+
+      - name: Compile the platform layer on its own
+        run: dotnet build platform/ios/Ome.Platform.Ios/Ome.Platform.Ios.csproj -c Release -v minimal
+
+      - name: Build the game assembly for iOS (overlay + platform host + engine together)
+        # The FFmpeg archives come from the macOS job (ios-ffmpeg.yml); a C# compile does not link them, so the
+        # existence gate is off for this step only. A real export leaves it on and fails when an archive is missing.
+        run: |
+          dotnet build upstream/godot/OME.csproj -c Release -t:Rebuild \
+            -p:GodotTargetPlatform=ios -p:OmeIosRequireNativeArchives=false -v minimal
 
       - name: Compile the engine with the iOS target (turns on OME_IOS_STATIC_NATIVE)
         run: |
