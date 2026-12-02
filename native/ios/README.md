@@ -18,6 +18,7 @@
 | `DEVICE-SAMPLES-NOTES.md` | 真机验收抽样集：12 个样本覆盖全部播放路径，三级判定与失败三分法 |
 | `PERF-BUDGET-NOTES.md` | 按真机 5.9 GB 上限反推的内存/吞吐预算：两档分配、图片 LRU 阈值、音频流式阈值、影片帧预算、三个真机指标 |
 | `MDQK-DIFF-NOTES.md` | 《魔导巧壳》（SYS4443）与 SYS4438 的资源差异：结构/解码同构，106 个影片全为 MPEG-1；差异只在索引规模、CP932 日文正文、最大图尺寸 |
+| `MDQK-HANHUA-NOTES.md` | 魔导巧壳汉化补丁（外挂 DLL）译文可抽性：离线不可抽，运行时内存可抽；三条路线与成本 |
 | `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact；`workflow_dispatch` 时另外对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
 
 ## 工具链口径
