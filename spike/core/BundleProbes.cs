@@ -134,7 +134,8 @@ public static class BundleProbes
         watch.Stop();
         string expected = expectedWritable ? "writable" : "read-only";
         string observed = wrote ? "writable" : "read-only";
-        string detail = $"layout={layout} expects {expected}, observed {observed}; wrote {target}";
+        // The audit's acceptance line is "target=" in the detail: the path is the evidence, a relative one would not be.
+        string detail = $"layout={layout} expects {expected}, observed {observed}; target={target}";
         if (failure is not null) detail += $" ({failure})";
         detail += "; " + LayoutDetector.Describe(layout);
         return wrote == expectedWritable

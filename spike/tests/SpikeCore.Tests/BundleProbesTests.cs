@@ -115,6 +115,10 @@ public sealed class BundleProbesTests
 
         Assert.True(result.Ok, result.Detail);
         string expected = Path.Combine(app.Root, BundleProbes.WriteProbeFileName);
+        // The audit reads this line by "target=": it must name the absolute path that was written. The app directory
+        // keeps POSIX separators (it comes from the device's path shape), so the comparison normalises both sides.
+        string normalizedDetail = result.Detail.Replace('\\', '/');
+        Assert.Contains($"target={expected.Replace('\\', '/')}", normalizedDetail);
         Assert.Contains(expected.Replace('\\', '/'), result.Detail.Replace('\\', '/'));
         // The layout the probe judged against is the same one the detector reports for this path.
         AppLayout expectedLayout = LayoutDetector.Detect(app.Executable, app.Root);

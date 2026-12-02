@@ -89,8 +89,8 @@ public static class BundleProbe
                 int children = instance.GetChildCount();
                 string path = instance.SceneFilePath;
                 return new ProbeVerdict(true,
-                    $"{MainScene}: loaded and instantiated through the engine VFS ({children} children, "
-                    + $"scene-path='{path}'; {seen})");
+                    $"{MainScene}: loaded and instantiated through the engine VFS (scene-root='{path}', "
+                    + $"{children} children; {seen})");
             }
             finally
             {
