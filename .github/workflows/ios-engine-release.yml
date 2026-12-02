@@ -112,22 +112,32 @@ jobs:
           set -euo pipefail
           TARGET_SHA="$(git rev-parse HEAD)"
           echo "commit: $TARGET_SHA"
-          RUN_ID="$(gh run list --workflow ios-ffmpeg.yml --limit 100 \
+          # Several ios-ffmpeg runs can exist for one commit (a tag push skips, a dispatch builds).
+          # Walk them newest first and take the first whose *build* job succeeded.
+          RUN_IDS="$(gh run list --workflow ios-ffmpeg.yml --limit 100 \
             --json databaseId,headSha \
-            --jq "[.[] | select(.headSha == \"$TARGET_SHA\")][0].databaseId" || true)"
-          if [ -z "${RUN_ID}" ] || [ "${RUN_ID}" = "null" ]; then
+            --jq "[.[] | select(.headSha == \"$TARGET_SHA\")][].databaseId" || true)"
+          if [ -z "${RUN_IDS}" ]; then
             echo "::error::no ios-ffmpeg run on $TARGET_SHA; dispatch ios-ffmpeg on that commit first"
             exit 1
           fi
-          BUILD_JOB="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
-            --jq '[.jobs[] | select(.name | startswith("build arm64 iPhoneOS static FFmpeg"))][0] | "\(.databaseId) \(.conclusion)"' || true)"
-          BUILD_JOB_ID="${BUILD_JOB%% *}"
-          BUILD_JOB_CONCLUSION="${BUILD_JOB##* }"
-          echo "ffmpeg archives: run $RUN_ID, build job $BUILD_JOB_ID = $BUILD_JOB_CONCLUSION"
-          if [ "${BUILD_JOB_CONCLUSION}" != "success" ]; then
-            echo "::error::the ios-ffmpeg build job on $TARGET_SHA is '$BUILD_JOB_CONCLUSION', not success"
+          RUN_ID=""
+          BUILD_JOB_CONCLUSION=""
+          for candidate in $RUN_IDS; do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
+              --jq '[.jobs[] | select(.name | startswith("build arm64 iPhoneOS static FFmpeg"))][0].conclusion' || true)"
+            echo "run $candidate: build job = ${result:-none}"
+            if [ "$result" = "success" ]; then
+              RUN_ID="$candidate"
+              BUILD_JOB_CONCLUSION="$result"
+              break
+            fi
+          done
+          if [ -z "${RUN_ID}" ]; then
+            echo "::error::no ios-ffmpeg run on $TARGET_SHA has a successful build job"
             exit 1
           fi
+          echo "ffmpeg archives: run $RUN_ID (build job $BUILD_JOB_CONCLUSION)"
           rm -rf ffmpeg-download build/ios-ffmpeg-dist
           GH_TOKEN="$GH_TOKEN" gh run download "$RUN_ID" --pattern 'ios-ffmpeg-arm64-*' --dir ffmpeg-download
           TARBALL="$(find ffmpeg-download -name 'ome-ios-ffmpeg-*.tar.gz' -print -quit)"
