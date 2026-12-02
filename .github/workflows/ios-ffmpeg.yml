@@ -1,0 +1,109 @@
+name: iOS FFmpeg
+
+# Builds the arm64 iPhoneOS static FFmpeg + `ome_movie` shim that the app links in, and the
+# relink materials the LGPL static-link promise in NOTICE depends on.
+#
+# This is the only build in the project that needs no game data and no signing: it takes the pinned
+# FFmpeg release tarball, produces static archives, and proves they link on iOS.
+#
+# Runner: xcode-27 (GitHub-hosted, Xcode 27.x / iPhoneOS SDK 27.x), matching
+# tools/ios/versions.lock.json. Change inputs.runner when switching images.
+#
+# Triggers: workflow_dispatch any time, or a push touching this workflow's inputs whose commit
+# message contains [ios-ffmpeg]. Ordinary pushes do not spend macOS minutes.
+
+on:
+  push:
+    paths:
+      - "native/ios/**"
+      - "tools/ios/versions.lock.json"
+      - ".github/workflows/ios-ffmpeg.yml"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label (xcode-27 provides Xcode 27.x / iPhoneOS SDK 27.x)"
+        required: true
+        default: "xcode-27"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ffmpeg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ffmpeg:
+    name: build arm64 iPhoneOS static FFmpeg and relink materials
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ios-ffmpeg]')
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Report the toolchain the runner actually provides
+        run: |
+          uname -srm
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          "$(xcrun --sdk iphoneos --find clang)" --version | head -n 1
+          python3 --version
+          sysctl -n hw.ncpu
+
+      - name: Read the pinned iOS target from the lock file
+        run: |
+          target="$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['target']['iosDeploymentTarget'])")"
+          floor="$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['xcode']['minimumIosSdk'])")"
+          {
+            echo "IOS_DEPLOYMENT_TARGET=$target"
+            echo "MIN_IOS_SDK=$floor"
+          } >> "$GITHUB_ENV"
+          echo "pinned deployment target: $target, SDK floor: $floor"
+
+      # The build script also reads tools/ios/versions.lock.json itself and refuses a runner whose
+      # SDK is older than the floor; the environment above records the same values in the artifact.
+      - name: Bootstrap the pinned FFmpeg source
+        run: bash native/ios/bootstrap-ios.sh
+
+      - name: Build static libraries and relink materials
+        run: bash native/ios/build-ios.sh "" build/ios-ffmpeg-dist
+
+      - name: Show the target checks
+        if: always()
+        run: |
+          report=build/ios-ffmpeg-dist/VERIFICATION-ios-arm64.txt
+          check=build/ios-ffmpeg-dist/RELINK-CHECK.txt
+          for file in "$report" "$check"; do
+            if [ -f "$file" ]; then
+              echo "===== $(basename "$file") ====="
+              cat "$file"
+              { echo "## $(basename "$file")"; echo '```'; cat "$file"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "missing $file" >&2
+              exit 1
+            fi
+          done
+
+      - name: Show the build configuration
+        if: always()
+        run: |
+          config=build/ios-ffmpeg-dist/BUILD-CONFIG-ios-arm64.txt
+          if [ -f "$config" ]; then
+            cat "$config"
+            { echo '## Build configuration'; echo '```'; cat "$config"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload static libraries, provenance and relink materials
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ffmpeg-arm64-${{ github.sha }}
+          path: build/ios-ffmpeg-dist/*
+          if-no-files-found: error
+          retention-days: 30
