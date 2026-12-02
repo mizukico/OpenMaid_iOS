@@ -199,8 +199,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: openmaid-ios-engine-release-logs-${{ github.run_number }}
-          path: artifacts/logs
-          if-no-files-found: warn
+          path: |
+            artifacts/logs
+            .tmp/engine-stage/upstream/godot/.godot/mono/**/*.log
+            .tmp/engine-stage/upstream/godot/.godot/mono/**/*.binlog
+          if-no-files-found: ignore
           retention-days: 30
 
       # 资产：未签名 IPA + SHA256SUMS.txt + build-info.json + ARTIFACTS.txt + 符号清单。
