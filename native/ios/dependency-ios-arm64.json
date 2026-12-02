@@ -1,0 +1,89 @@
+{
+  "provider": "Open Maid iOS minimal FFmpeg build",
+  "target": "ios-arm64",
+  "status": "scripts written, first hosted run recorded in docs/ios/MEDIA-LOG.md",
+  "ffmpeg_version": "8.1.3",
+  "source_archive": "ffmpeg-8.1.3.tar.xz",
+  "source_url": "https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz",
+  "source_size": 11732036,
+  "source_sha256": "7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3",
+  "source_pin_from": "upstream/native/ome_movie_ffmpeg/ffmpeg-source.json",
+  "license": "LGPL-2.1-or-later",
+  "license_file": "COPYING.LGPLv2.1",
+  "license_compliance": {
+    "gpl_components": false,
+    "nonfree_components": false,
+    "version3_components": false,
+    "patent_note": "Phase 1 enables only MPEG-1 Video and MPEG-1/2 Audio Layer I/II, whose patents have expired. h264/aac stay off until a third game needs them.",
+    "relink_offer": "The iOS native build is reproducible from this manifest plus bootstrap-ios.sh/build-ios.sh; the app's own source is public, so LGPL-2.1 section 6 is satisfied by source plus a rebuildable toolchain."
+  },
+  "common_configure_flags": [
+    "--disable-everything",
+    "--disable-autodetect",
+    "--disable-programs",
+    "--disable-doc",
+    "--disable-network",
+    "--disable-avdevice",
+    "--disable-avfilter",
+    "--disable-debug",
+    "--disable-gray",
+    "--disable-runtime-cpudetect",
+    "--enable-small",
+    "--disable-zlib",
+    "--disable-bzlib",
+    "--disable-lzma",
+    "--disable-iconv",
+    "--disable-sdl2",
+    "--disable-xlib",
+    "--disable-libxcb",
+    "--disable-securetransport",
+    "--disable-videotoolbox",
+    "--disable-audiotoolbox",
+    "--disable-gpl",
+    "--disable-nonfree",
+    "--disable-version3",
+    "--enable-static",
+    "--disable-shared"
+  ],
+  "phase1_components": {
+    "demuxer": ["mpegps", "mpegvideo", "wav", "xwma"],
+    "decoder": ["mpeg1video", "mp1", "mp1float", "mp2", "mp2float", "wmav2"],
+    "parser": ["mpegvideo", "mpegaudio"],
+    "note": "mov/asf/h264/aac/wmv2 are deliberately absent: the first two games use MPEG program streams only, and H.264/AAC would add patent obligations. wav+xwma+wmav2 are kept because they are tiny and cover AGE 4.72's xWMA voices through ome_sound_decode."
+  },
+  "phase3_components_if_needed": {
+    "demuxer": ["mov", "asf"],
+    "decoder": ["h264", "aac", "wmv2"],
+    "parser": ["h264", "aac"],
+    "note": "Only for AGE 4.82J titles (MP4/ASF). Requires a separate patent/license review before enabling."
+  },
+  "target_configure_flags": [
+    "--target-os=darwin",
+    "--arch=arm64",
+    "--enable-cross-compile",
+    "--enable-pthreads",
+    "--disable-w32threads"
+  ],
+  "target_env": {
+    "cc": "xcrun --sdk iphoneos --find clang",
+    "sysroot": "xcrun --sdk iphoneos --show-sdk-path",
+    "arch_flags": "-arch arm64 -miphoneos-version-min=<tools/ios/versions.lock.json target.iosDeploymentTarget> -isysroot <sysroot>",
+    "bitcode": "none",
+    "toolchain_lock": "tools/ios/versions.lock.json (xcode.minimumIosSdk is enforced as a floor; target.iosDeploymentTarget is the default deployment target and IPHONEOS_DEPLOYMENT_TARGET may override it)"
+  },
+  "relink_materials": {
+    "note": "NOTICE promises a third party can replace FFmpeg and relink. The build ships these so the promise is verifiable, not just stated.",
+    "ships": ["ome_movie.o", "libome_movie_ffmpeg.a", "libavformat.a", "libavcodec.a", "libswscale.a", "libswresample.a", "libavutil.a", "configure-line.txt", "LINK.txt"],
+    "verified_by": "native/ios/relink-check.sh (links an arm64 iOS Mach-O against the shipped set and fails on any unresolved av*/sws*/swr* symbol)"
+  },
+  "outputs": [
+    "libavformat.a",
+    "libavcodec.a",
+    "libavutil.a",
+    "libswscale.a",
+    "libswresample.a",
+    "libome_movie_ffmpeg.a"
+  ],
+  "final_link_flags": "static archives, no system dependencies beyond libSystem; -force_load per archive only if the AOT link drops unreferenced objects (see native/ios/README.md)",
+  "abi": 4
+}
