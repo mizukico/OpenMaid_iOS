@@ -225,6 +225,19 @@ if [[ "$ARCHS" != "arm64" ]]; then
   exit 1
 fi
 
+# --- 5b. The Files app must reach Documents/OpenMaidLogs; assert it on the built .app, not the template. ----
+# Without both keys iOS hides the app's Documents entirely, and the support flow's "drag OpenMaidLogs out of the
+# Files app" instruction becomes false (a LiveContainer install has no working in-app export button to fall back on).
+APP_INFO_PLIST="$APP_PATH/Info.plist"
+for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
+  value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_INFO_PLIST" 2>/dev/null || true)"
+  echo "info.plist $key=$value"
+  if [[ "$value" != "true" ]]; then
+    echo "error: $APP_INFO_PLIST has no $key=true; the Files app cannot show Documents/OpenMaidLogs." >&2
+    exit 1
+  fi
+done
+
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
 IPA_PATH="$OUT_DIR/$(basename "$APP_PATH" .app)-${MODE}.ipa"
 IPA_DIR="$OUT_DIR/ipa-$MODE"
