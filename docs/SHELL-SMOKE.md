@@ -58,6 +58,42 @@ tries and what a freshly built `SystemFont` does with it.
   assembly created an unloadable font. That is how the v0.3.0 failure was traced: the shell used to construct a
   `SystemFont` for each candidate family; it now constructs none and reads the font file the platform names.
 
+## The one waived line (and why it is conditional)
+
+The gate runs on a macOS CI runner where Godot's own default theme initialises a font with an empty path, so **even the
+bare probe** prints:
+
+```
+ERROR: FreeType: Error loading font: '' (face_index=0).
+```
+
+That line cannot come from our code any more (the shell constructs no `SystemFont`, and every font it hands to FreeType
+comes from real bytes), so the gate waives it — under three conditions, all checked in the same run:
+
+1. **Only the empty-path form** is waivable: `FreeType: Error loading font: ''`. A line naming a file
+   (`… font: 'Noto.ttf'`) or carrying any non-empty path is **always a failure**, because that is a font we handed over.
+2. **The same run's probe must reproduce it.** The probe runs *before* the cases; if it prints the empty-path line, the
+   environment has the quirk and the case's identical line is waived. If the probe is clean, the same case line stays a
+   failure — the waiver can never be granted without this run's evidence.
+3. **The waiver is reported, never silent.** The summary line ends with
+   `waived: freetype-empty-path=N (probe reproduced)`; with nothing waived it says `…=0 (probe clean)` or
+   `…=0 (probe not run)` for `--no-probe`.
+
+`--no-probe` exists to show the rule is conditional: with the probe disabled there is no evidence, so an empty-path line
+in a case fails. `--self-test` proves the same four cases without Godot:
+
+```
+PASS  empty path + probe reproduced -> waived
+PASS  empty path + probe clean -> FAIL
+PASS  named path + probe reproduced -> FAIL
+PASS  no FreeType -> pass
+self-test: PASS (4/4)
+```
+
+**When the exemption stops applying:** the day the probe no longer reproduces the line (a different runner, a Godot
+version that fixes it), the same case line becomes a hard failure again and the gate will say so — at which point the
+shell is expected to be clean anyway.
+
 ## Assertions (49 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.

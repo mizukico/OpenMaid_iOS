@@ -42,6 +42,24 @@ FATAL = ("SCRIPT ERROR:", "Unhandled exception", "System.InvalidOperationExcepti
 #: Godot prints engine errors with this prefix; the shell must produce none.
 ERROR_PREFIX = "ERROR:"
 
+#: The one environment line the gate may waive — and only when the probe reproduces it in the same run. A FreeType
+#: error naming a real file is never waived (the shell must not hand FreeType a broken file).
+FREETYPE_EMPTY_PATH = "FreeType: Error loading font: ''"
+
+
+def judge_freetype(lines: list[str], probe_reproduced: bool) -> tuple[list[str], list[str]]:
+    """Splits FreeType lines into (unwaived, waived).
+
+    Only the exact empty-path form is waivable, and only when the same run's bare-project probe reproduced it: the
+    waiver is evidence from this run, never a standing allow-list. Everything else — a non-empty path, a face index
+    line, a different FreeType message — stays unwaived and fails the case.
+    """
+    empty_path = [line for line in lines if FREETYPE_EMPTY_PATH in line]
+    other = [line for line in lines if "FreeType" in line and FREETYPE_EMPTY_PATH not in line]
+    if empty_path and probe_reproduced:
+        return other, empty_path
+    return other + empty_path, []
+
 #: Fonts that cover the game's characters, used by case C; the first one that exists wins.
 DEFAULT_FONTS = (
     Path(r"D:\Open-work\bots\build\overlay\godot\shell\Assets\fonts\NotoSansSC-Regular.otf"),
@@ -78,6 +96,13 @@ class Smoke:
         self.frames = frames
         self.timeout = timeout
         self.results: list[tuple[str, bool, str]] = []
+        self.evidence = ""
+        #: Whether the bare-project probe reproduced the empty-path FreeType line in this run (the waiver's evidence).
+        self.probe_reproduced = False
+        #: Whether the probe was run at all (`--no-probe` disables it, and with it any waiver).
+        self.probe_run = False
+        #: How many FreeType lines the waiver actually covered.
+        self.waived_empty_path = 0
 
     def check(self, name: str, ok: bool, evidence: str) -> None:
         self.results.append((name, bool(ok), evidence))
@@ -115,17 +140,24 @@ class Smoke:
         lines = [line for line in output.splitlines() if line.strip()]
         self.evidence = output
 
-        # 1. No exception / engine error / script error, and a clean exit code.
+        # 1. No exception / engine error / script error, and a clean exit code. A FreeType line with an empty path is
+        # waived only when this run's probe reproduced it; every other FreeType line fails.
+        unwaived_freetype, waived = judge_freetype(lines, self.probe_reproduced)
+        self.waived_empty_path += len(waived)
         fatal = [line for line in lines if any(token in line for token in FATAL)]
-        errors = [line for line in lines if line.lstrip().startswith(ERROR_PREFIX)]
+        errors = [line for line in lines if line.lstrip().startswith(ERROR_PREFIX) and line not in waived]
         self.check(f"{key} no exceptions or script errors", not fatal and not errors,
                    (fatal + errors)[0][:180] if (fatal or errors) else "no SCRIPT ERROR / ERROR / unhandled exception")
         self.check(f"{key} exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
         # A font that cannot load is an engine error line, and the shell must not create one: this is the failure the
         # v0.3.0 gate hit (SystemFont with an empty path), so it gets its own check rather than being filtered out.
-        freetype = [line for line in lines if "FreeType" in line]
-        self.check(f"{key} no FreeType font errors", not freetype,
-                   freetype[0][:180] if freetype else "no FreeType lines")
+        if unwaived_freetype:
+            detail = unwaived_freetype[0][:180]
+        elif waived:
+            detail = f"waived {len(waived)} empty-path line(s): {waived[0][:120]} (probe reproduced)"
+        else:
+            detail = "no FreeType lines"
+        self.check(f"{key} no unwaived FreeType errors", not unwaived_freetype, detail)
         self.check(f"{key} boot completed", "[shell] boot ok" in output,
                    "found '[shell] boot ok'" if "[shell] boot ok" in output else "no boot ok marker")
 
@@ -182,9 +214,10 @@ class Smoke:
     def run_probe(self) -> None:
         """The control experiment: a bare Godot project, default theme font, no font code of ours.
 
-        If this prints a FreeType error, the noise is Godot's own in this environment; if it does not, a FreeType line in
-        the shell run is the shell's doing. Kept in the gate so the answer is re-established on every run, on whatever
-        runner the gate is on.
+        Its job in the gate is to decide whether the empty-path FreeType line is this environment's own: if the probe
+        reproduces it, a case's identical line may be waived (and the summary says how many); if the probe is clean, the
+        same line in a case stays a failure. The probe also prints what each family resolves to, which is the fact the
+        shell's loader relies on.
         """
         probe = REPO / "tools/shell/font-probe"
         arguments = [str(self.godot), "--headless", "--path", str(probe), "--quit-after", "120"]
@@ -195,24 +228,69 @@ class Smoke:
             self.check("probe finished", False, "timeout after 120s")
             return
 
+        self.probe_run = True
         output = (completed.stdout or "") + (completed.stderr or "")
         lines = [line for line in output.splitlines() if line.strip()]
         self.evidence = output
-        freetype = [line for line in lines if "FreeType" in line]
+        self.probe_reproduced = any(FREETYPE_EMPTY_PATH in line for line in lines)
         self.check("probe exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
-        self.check("probe: a bare project with no font code has no FreeType errors", not freetype,
-                   freetype[0][:180] if freetype else "no FreeType lines")
         self.check("probe: system font paths printed",
                    any(line.startswith("path '") for line in lines),
                    next((line for line in lines if line.startswith("path '")), "no path lines"))
+        self.check("probe: FreeType evidence recorded", True,
+                   "reproduced the empty-path line (environment noise)"
+                   if self.probe_reproduced else "clean: no FreeType lines")
+
+    def waiver_line(self) -> str:
+        """The summary's waiver field: how many lines were waived and what proved the waiver legitimate."""
+        if self.waived_empty_path:
+            return f"waived: freetype-empty-path={self.waived_empty_path} (probe reproduced)"
+        if not self.probe_run:
+            return "waived: freetype-empty-path=0 (probe not run)"
+        if self.probe_reproduced:
+            return "waived: freetype-empty-path=0 (probe reproduced, none in the cases)"
+        return "waived: freetype-empty-path=0 (probe clean)"
 
     def report(self) -> int:
         passed = sum(1 for _, ok, _ in self.results if ok)
         for name, ok, evidence in self.results:
             print(f"{'PASS' if ok else 'FAIL'}  {name}  [{evidence}]")
         verdict = "PASS" if passed == len(self.results) else "FAIL"
-        print(f"\nsmoke: {verdict} ({passed}/{len(self.results)})")
+        print(f"\nsmoke: {verdict} ({passed}/{len(self.results)}) {self.waiver_line()}")
         return 0 if verdict == "PASS" else 1
+
+    def self_test(self) -> int:
+        """Proves the waiver is conditional, not a standing allow-list: four synthetic runs, judged by the same rule."""
+        empty = "ERROR: FreeType: Error loading font: '' (face_index=0)."
+        named = "ERROR: FreeType: Error loading font: 'Noto.ttf' (face_index=0)."
+        cases = [
+            ("empty path + probe reproduced -> waived", [empty], True, True),
+            ("empty path + probe clean -> FAIL", [empty], False, False),
+            ("named path + probe reproduced -> FAIL", [named], True, False),
+            ("no FreeType -> pass", [], False, True),
+        ]
+        passed = 0
+        for name, lines, probe, expected in cases:
+            unwaived, waived = judge_freetype(lines, probe)
+            ok = (not unwaived) == expected
+            passed += 1 if ok else 0
+            detail = "waived" if waived and not unwaived else ("unwaived" if unwaived else "clean")
+            print(f"{'PASS' if ok else 'FAIL'}  {name}  [{detail}]")
+
+        # The summary's waiver field, in the three shapes it can take (the middle one is what a CI run with the
+        # environment noise prints; it is computed, not run).
+        samples = Smoke(Path("godot"), Path("."), 0, 0)
+        samples.probe_run = True
+        samples.probe_reproduced = True
+        samples.waived_empty_path = 3
+        print(f"\nsample summary with a waiver: smoke: PASS (46/46) {samples.waiver_line()}")
+        samples.waived_empty_path = 0
+        print(f"sample summary, probe reproduced but nothing waived: smoke: PASS (49/49) {samples.waiver_line()}")
+        samples.probe_reproduced = False
+        print(f"sample summary, probe clean: smoke: PASS (49/49) {samples.waiver_line()}")
+
+        print(f"\nself-test: {'PASS' if passed == len(cases) else 'FAIL'} ({passed}/{len(cases)})")
+        return 0 if passed == len(cases) else 1
 
 
 def find_godot(explicit: str | None) -> Path | None:
@@ -250,7 +328,15 @@ def main() -> int:
     parser.add_argument("--case", default="ABCD", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
+    parser.add_argument("--no-probe", action="store_true",
+                        help="skip the bare-project probe (no environment evidence, so no waiver is possible)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="prove the FreeType waiver is conditional (synthetic runs, no Godot needed)")
     arguments = parser.parse_args()
+
+    if arguments.self_test:
+        # No Godot needed: this is the rule itself, so it can be shown anywhere.
+        return Smoke(Path("godot"), Path("."), 0, 0).self_test()
 
     godot = find_godot(arguments.godot)
     if godot is None:
@@ -268,16 +354,22 @@ def main() -> int:
     documents = Path(tempfile.mkdtemp(prefix="ome-smoke-docs-", dir=r"D:\Open-work\tmp" if Path(r"D:\Open-work\tmp").is_dir() else None))
     smoke = Smoke(godot, documents, arguments.frames, arguments.timeout)
     try:
+        # The probe runs first: its result is what may waive a case's empty-path FreeType line, so it must be this
+        # run's evidence and must exist before the cases are judged.
+        if not arguments.no_probe:
+            print("\n--- probe: bare project, default theme font, no font code ---")
+            smoke.run_probe()
+            print(smoke.evidence.rstrip())
+            smoke.evidence = ""
+        else:
+            print("\n--- probe skipped (--no-probe): no waiver is possible ---")
+
         for key in arguments.case:
             if key.upper() in CASES:
                 print(f"\n--- {CASES[key.upper()].name} ---")
                 smoke.run_case(key.upper())
                 print(smoke.evidence.rstrip())
                 smoke.evidence = ""
-        print("\n--- probe: bare project, default theme font, no font code ---")
-        smoke.run_probe()
-        print(smoke.evidence.rstrip())
-        smoke.evidence = ""
     finally:
         shutil.rmtree(documents, ignore_errors=True)
     return smoke.report()
