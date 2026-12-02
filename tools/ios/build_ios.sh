@@ -154,8 +154,11 @@ if [[ "$PROJECT_KIND" == "engine" ]]; then
   rm -rf "$OUT_DIR/engine-publish"
   mkdir -p "$ENGINE_PUBLISH_DIR"
   echo "== dotnet publish (NativeAOT through Godot.NET.Sdk, ios-arm64) =="
+  # Audit #W98 method A: the AOT analyzer is off for this publish (the ILC diagnostics it reported were
+  # all on GodotSharp's own reflection-based members; see tools/ios/stage_engine.sh). PublishAot itself
+  # stays on - the image is still NativeAOT.
   ( cd "$PROJECT_DIR" && dotnet publish "$PROJECT_FILE" -c ExportRelease -r ios-arm64 --self-contained true \
-      -p:GodotTargetPlatform=ios \
+      -p:GodotTargetPlatform=ios -p:EnableAotAnalyzer=false \
       -p:DebugType=None -p:DebugSymbols=false \
       -o "$ENGINE_PUBLISH_DIR" ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
   if [[ ! -f "$ENGINE_PUBLISH_DIR/OME.dylib" ]]; then

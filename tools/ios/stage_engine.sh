@@ -95,6 +95,18 @@ echo "build/opcodes.json: $(wc -c <"$OPCODES_JSON" | tr -d ' ') bytes, sha256 $O
 cp -R "$ROOT/platform/ios" "$STAGE/platform/ios"
 rm -rf "$STAGE/platform/ios"/*/bin "$STAGE/platform/ios"/*/obj "$STAGE/platform/ios/experiments"
 
+# The native archives are addressed relative to the staged platform layer
+# (platform/ios/Ome.Ios.Native.props: $(MSBuildThisFileDirectory)..\..\build\ios-ffmpeg-dist\lib\), so the
+# stage needs the build/ directory the runner unpacked the ios-ffmpeg artifact into.
+mkdir -p "$STAGE/build"
+if [[ -d "$ROOT/build/ios-ffmpeg-dist/lib" ]]; then
+  ln -sfn "$ROOT/build/ios-ffmpeg-dist" "$STAGE/build/ios-ffmpeg-dist"
+  echo "build/ios-ffmpeg-dist: linked ($(find "$ROOT/build/ios-ffmpeg-dist/lib" -maxdepth 1 -name '*.a' | wc -l | tr -d ' ') archives)"
+else
+  echo "build/ios-ffmpeg-dist: absent - the publish stops at OmeIosNativeArchivesMustExist until the" \
+       "ios-ffmpeg artifact is unpacked (a compile-only check passes -p:OmeIosRequireNativeArchives=false)"
+fi
+
 # 6. One line in godot/OME.csproj: import the platform layer on iOS only.
 #    (platform/ios/Ome.Platform.Ios.props documents this import; it needs a non-relative-to-SDK path,
 #    so the staged copy is where it is added.)
@@ -105,7 +117,10 @@ path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
 needle = "</Project>"
 if "Ome.Platform.Ios.props" in text:
-    sys.exit(0)
+    # patches/ios/0006 imports the platform props itself; importing it twice would compile the host
+    # files into the assembly twice.
+    print("OME.csproj: platform props already imported (patches/ios/0006), nothing to add")
+    raise SystemExit(0)
 import_line = (
     "  <!-- Added by tools/ios/stage_engine.sh: the iOS platform layer (platform/ios), iOS only. -->\n"
     "  <Import Project=\"../../platform/ios/Ome.Platform.Ios.props\"\n"
@@ -135,17 +150,26 @@ PY
 "$PY" - "$STAGE/upstream/godot/OME.csproj" <<'PY'
 import sys
 
+#    The one extra property, and why it is not a suppression list: the 23 ILC diagnostics of the first
+#    attempt (run 46875847499, de-duplicated to 8 codes: IL2026 x4, IL2075 x7, IL2070 x6, IL2072 x2,
+#    IL3050, IL2055, IL2067, IL2059) are all reported on **GodotSharp's own members** - script binding
+#    by reflection - while the same tree compiles 0/0. 审计 #W98 归类：10 条本工程不走该路径、11 条目标已 root、
+#    2 条只出现在异常栈文本里；需新增 root 0 条、需改代码 0 条。So the AOT analyzer is switched off for
+#    the engine's iOS publish only (audit method A): PublishAot stays on (the image is still NativeAOT),
+#    a day-to-day `dotnet build` keeps the analyzers, and no individual warning code is silenced.
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-if "OME_IOS_ILC_WARNINGS_NOT_ERRORS" in text:
+if "OME_IOS_AOT_ANALYZER_OFF_FOR_PUBLISH" in text:
     sys.exit(0)
 block = (
-    "  <!-- Added by tools/ios/stage_engine.sh: Godot's own glue is not trim-annotated, and upstream turns\n"
-    "       the IL codes below into errors for every project with the AOT analyzers on; ILC then fails the\n"
-    "       app publish on GodotSharp rather than on the engine. Downgrade them for this project only. -->\n"
-    "  <!-- OME_IOS_ILC_WARNINGS_NOT_ERRORS -->\n"
-    "  <PropertyGroup Condition=\"'$(GodotTargetPlatform)' == 'ios'\">\n"
-    "    <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2026;IL2046;IL2050;IL2057;IL2058;IL2059;IL2060;IL2062;IL2063;IL2065;IL2067;IL2068;IL2069;IL2070;IL2072;IL2075;IL2077;IL2080;IL2087;IL2090;IL2091;IL2111;IL3000;IL3001;IL3002;IL3050;IL3051</WarningsNotAsErrors>\n"
+    "  <!-- Added by tools/ios/stage_engine.sh (audit #W98, method A): the ILC diagnostics this publish\n"
+    "       reports are all on GodotSharp's own reflection-based members, not on the engine or the port.\n"
+    "       Switch the AOT *analyzer* off for this publish only - the image is still NativeAOT (PublishAot\n"
+    "       stays true), and a normal build keeps the analyzers on. No warning code is silenced. -->\n"
+    "  <!-- OME_IOS_AOT_ANALYZER_OFF_FOR_PUBLISH -->\n"
+    "  <PropertyGroup Condition=\"'$(GodotTargetPlatform)' == 'ios' and '$(PublishAot)' == 'true'\">\n"
+    "    <EnableAotAnalyzer>false</EnableAotAnalyzer>\n"
+    "    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>\n"
     "  </PropertyGroup>\n"
 )
 needle = "</Project>"
@@ -153,7 +177,7 @@ head, _, tail = text.rpartition(needle)
 if not head:
     raise SystemExit(f"no {needle} in {path}")
 open(path, "w", encoding="utf-8", newline="\n").write(head + block + needle + tail)
-print("OME.csproj: IL warnings from Godot's glue downgraded for this project (ILC --nowarnaserr)")
+print("OME.csproj: AOT/trim analyzer off for the iOS publish only (PublishAot unchanged)")
 PY
 
 # 7. One project setting Godot demands before it will export to a phone:

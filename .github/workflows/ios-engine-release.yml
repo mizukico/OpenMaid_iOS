@@ -97,6 +97,41 @@ jobs:
           path: ~/.cache/openmaid-godot
           key: godot-${{ hashFiles('tools/ios/versions.lock.json') }}
 
+      # 引擎壳要带 FFmpeg：iOS 上不能加载第三方动态库，六库以静态归档链进 NativeAOT 镜像
+      # （platform/ios/Ome.Ios.Native.props 默认看 build/ios-ffmpeg-dist/lib/）。
+      # 归档只认**同一 commit** 上的 ios-ffmpeg 成功 run —— 换一个 run 的 .a 与本次镜像对不上；
+      # 找不到就硬失败，并说清要先在哪个 commit 上 dispatch。
+      - name: Unpack the iOS FFmpeg archives built on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TARGET_SHA="$(git rev-parse HEAD)"
+          echo "commit: $TARGET_SHA"
+          RUN_ID="$(gh run list --workflow ios-ffmpeg.yml --limit 100 \
+            --json databaseId,headSha,conclusion \
+            --jq "[.[] | select(.headSha == \"$TARGET_SHA\" and .conclusion == \"success\")][0].databaseId" || true)"
+          if [ -z "${RUN_ID}" ] || [ "${RUN_ID}" = "null" ]; then
+            echo "::error::no successful ios-ffmpeg run on $TARGET_SHA; dispatch ios-ffmpeg on that commit first"
+            exit 1
+          fi
+          echo "ffmpeg archives come from ios-ffmpeg run $RUN_ID"
+          rm -rf ffmpeg-download build/ios-ffmpeg-dist
+          GH_TOKEN="$GH_TOKEN" gh run download "$RUN_ID" --pattern 'ios-ffmpeg-arm64-*' --dir ffmpeg-download
+          TARBALL="$(find ffmpeg-download -name 'ome-ios-ffmpeg-*.tar.gz' -print -quit)"
+          if [ -z "$TARBALL" ]; then
+            echo "::error::ios-ffmpeg run $RUN_ID has no ome-ios-ffmpeg-*.tar.gz artifact"
+            find ffmpeg-download -maxdepth 3 -type f -print
+            exit 1
+          fi
+          mkdir -p build/ios-ffmpeg-dist
+          tar -xzf "$TARBALL" -C build/ios-ffmpeg-dist --strip-components=1
+          ls -l build/ios-ffmpeg-dist/lib
+          for archive in libome_movie_ffmpeg.a libavformat.a libavcodec.a libswscale.a libswresample.a libavutil.a; do
+            test -f "build/ios-ffmpeg-dist/lib/$archive" || { echo "::error::missing $archive in the artifact"; exit 1; }
+          done
+          echo "all six archives present" | tee ffmpeg-archives.txt
+
       - name: Fetch Godot 4.7 .NET editor and export templates (verified SHA512)
         run: bash tools/ios/fetch_godot.sh
 
