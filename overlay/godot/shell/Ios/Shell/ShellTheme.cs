@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Godot;
+using Ome.Platform.Ios;
 
 namespace IosShell;
 
@@ -22,11 +23,13 @@ namespace IosShell;
 /// <c>SystemFont("PingFang SC")</c> override and was still blank, which is exactly the symptom of the system-font path
 /// not delivering glyphs in that build. A font file in the bundle cannot fail that way, so the order is: a bundled
 /// Chinese font (Noto Sans SC first), then the engine assembly's embedded Noto Sans JP, and only then the system font.
-/// The system font remains the last resort rather than the first, and the self-check line reports which one answered.
+/// The decision itself lives in <see cref="FontSourcePolicy"/>, which a desktop test can exercise without Godot.
 /// </para>
 /// <para>
-/// The font files are not in the repository (the repo ships source only); the build injects them at
-/// <c>res://Assets/fonts/</c>, and a user can drop one into <c>user://fonts/</c> with the Files app.
+/// <b>Nothing here may throw.</b> A package with no font files, a broken font file, an unreadable <c>user://</c> and a
+/// system font that resolves to nothing are all ordinary states: each is caught, logged and answered with the next
+/// candidate, and the last answer is always a <see cref="SystemFont"/> object — the UI keeps drawing with Latin glyphs
+/// instead of the scene dying half-built.
 /// </para>
 /// </remarks>
 internal static class ShellTheme
@@ -52,47 +55,115 @@ internal static class ShellTheme
 
     private static Font? _font;
     private static string _source = "unresolved";
+    private static bool? _hasCjk;
 
-    /// <summary>The UI font: the resolved one, built once.</summary>
-    public static Font Font => _font ??= Resolve();
+    /// <summary>The UI font; never null, never throws — the system font is the last candidate.</summary>
+    public static Font Font
+    {
+        get
+        {
+            if (_font is not null)
+            {
+                return _font;
+            }
+
+            try
+            {
+                _font = Resolve();
+            }
+            catch (Exception error)
+            {
+                Warn($"resolve failed: {error.GetType().Name}: {error.Message}");
+                _source = "system (resolve failed)";
+                _hasCjk = false;
+                _font = NewSystemFont();
+            }
+
+            return _font;
+        }
+    }
 
     /// <summary>Where <see cref="Font"/> came from: a bundled path, the engine assembly, or the system.</summary>
     public static string Source => _source;
 
+    /// <summary>Whether the UI theme was actually applied (false when the font could not even draw Latin).</summary>
+    public static bool Installed { get; private set; }
+
     /// <summary>Whether the UI font can draw the two probe hanzi — the fact the self-check reports.</summary>
-    public static bool HasCjk => Font.HasChar('创') && Font.HasChar('的');
+    public static bool HasCjk
+    {
+        get
+        {
+            if (_hasCjk is { } known)
+            {
+                return known;
+            }
+
+            bool value = SafeHasCjk(Font);
+            _hasCjk = value;
+            return value;
+        }
+    }
 
     /// <summary>The font's family name, or <c>?</c> when the platform reports none.</summary>
     public static string FamilyName
     {
         get
         {
-            string name = Font.GetFontName();
-            return string.IsNullOrWhiteSpace(name) ? "?" : name;
+            try
+            {
+                string name = Font.GetFontName();
+                return string.IsNullOrWhiteSpace(name) ? "?" : name;
+            }
+            catch (Exception)
+            {
+                return "?";
+            }
         }
     }
 
     /// <summary>
     /// Installs the font as the page's theme and as the tree-wide fallback, so every control on this page — and any
-    /// control that later falls back — uses it. Idempotent.
+    /// control that later falls back — uses it. Idempotent and never throws: a theme that cannot be installed leaves the
+    /// engine's default theme, which still draws Latin text and the shell's own style boxes.
     /// </summary>
     /// <param name="page">The page being shown.</param>
     public static void Install(Control page)
     {
         ArgumentNullException.ThrowIfNull(page);
-        var theme = new Theme { DefaultFont = Font, DefaultFontSize = DefaultFontSize };
-        page.Theme = theme;
-        SceneTree? tree = page.GetTree();
-        if (tree is not null)
+        try
         {
-            tree.Root.Theme = theme;
-        }
+            Font font = Font;
+            // A font that cannot even draw Latin must not replace a working default: an unresolved SystemFont as the
+            // global fallback would blank the engine's own theme too (buttons, tooltips), which is exactly the
+            // "black screen, no borders" a device reports. Keep the engine default and let the self-check say so.
+            bool usable = SafeCanDraw(font, 'A') && SafeCanDraw(font, '0');
+            if (!usable)
+            {
+                Warn("font draws no Latin; keeping the engine default theme");
+                Installed = false;
+                return;
+            }
 
-        ThemeDB.FallbackFont = Font;
-        ThemeDB.FallbackFontSize = DefaultFontSize;
+            var theme = new Theme { DefaultFont = font, DefaultFontSize = DefaultFontSize };
+            page.Theme = theme;
+            SceneTree? tree = page.GetTree();
+            if (tree is not null)
+            {
+                tree.Root.Theme = theme;
+            }
+
+            ThemeDB.FallbackFont = font;
+            ThemeDB.FallbackFontSize = DefaultFontSize;
+            Installed = true;
+        }
+        catch (Exception error)
+        {
+            Warn($"theme install failed: {error.GetType().Name}: {error.Message}");
+        }
     }
 
-    /// <summary>How many of <see cref="GlyphProbe"/>'s characters a font can draw.</summary>
+    /// <summary>How many of <see cref="GlyphProbe"/>'s characters a font can draw; a font that throws counts as none.</summary>
     /// <param name="font">The font to ask.</param>
     /// <returns>The covered count and the probe's length.</returns>
     public static (int Covered, int Total) GlyphCount(Font font)
@@ -101,9 +172,16 @@ internal static class ShellTheme
         int covered = 0;
         foreach (char ch in GlyphProbe)
         {
-            if (font.HasChar(ch))
+            try
             {
-                covered++;
+                if (font.HasChar(ch))
+                {
+                    covered++;
+                }
+            }
+            catch (Exception)
+            {
+                // One unanswerable character is "no glyph", not a reason to fail the page.
             }
         }
 
@@ -112,26 +190,75 @@ internal static class ShellTheme
 
     private static Font Resolve()
     {
+        Font? bundled = FindBundled();
+        Font? embedded = bundled is null ? TryEmbeddedEngineFont() : null;
+        Font system = NewSystemFont();
+        bool systemHasCjk = SafeHasCjk(system);
+
+        FontChoice choice = FontSourcePolicy.Decide(bundled is not null, embedded is not null, systemHasCjk);
+        _source = choice.Detail;
+        _hasCjk = choice.HasCjk;
+        return choice.Source switch
+        {
+            FontSource.Bundled => bundled!,
+            FontSource.Embedded => embedded!,
+            _ => system,
+        };
+    }
+
+    private static Font? FindBundled()
+    {
         foreach (string path in BundledCandidates)
         {
             Font? bundled = TryLoad(path);
-            if (bundled is not null && bundled.HasChar('创'))
+            if (bundled is not null && SafeHasCjk(bundled))
             {
-                _source = path;
                 return bundled;
             }
         }
 
-        Font? embedded = TryEmbeddedEngineFont();
-        if (embedded is not null && embedded.HasChar('创'))
-        {
-            _source = "OME.Assets.NotoSansJP-Regular.otf";
-            return embedded;
-        }
+        return null;
+    }
 
-        var system = new SystemFont { FontNames = SystemNames, AllowSystemFallback = true };
-        _source = system.HasChar('创') ? "system" : "system (no CJK)";
-        return system;
+    private static bool SafeHasCjk(Font font)
+    {
+        try
+        {
+            return font.HasChar('创') && font.HasChar('的');
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether a font can draw one character; a font that throws counts as "no".</summary>
+    /// <param name="font">The font to ask.</param>
+    /// <param name="value">The character.</param>
+    /// <returns>Whether the glyph exists.</returns>
+    private static bool SafeCanDraw(Font font, char value)
+    {
+        try
+        {
+            return font.HasChar(value);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static Font NewSystemFont()
+    {
+        try
+        {
+            return new SystemFont { FontNames = SystemNames, AllowSystemFallback = true };
+        }
+        catch (Exception error)
+        {
+            Warn($"system font creation failed: {error.GetType().Name}: {error.Message}");
+            return new SystemFont();
+        }
     }
 
     private static Font? TryLoad(string path)
@@ -163,9 +290,9 @@ internal static class ShellTheme
                 return new FontFile { Data = File.ReadAllBytes(global) };
             }
         }
-        catch (Exception error) when (error is IOException or InvalidOperationException)
+        catch (Exception error)
         {
-            GD.PushWarning($"[font] {path}: {error.GetType().Name}: {error.Message}");
+            Warn($"{path}: {error.GetType().Name}: {error.Message}");
         }
 
         return null;
@@ -179,13 +306,13 @@ internal static class ShellTheme
     {
         foreach (System.Reflection.Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
-            if (!string.Equals(assembly.GetName().Name, "OME", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
             try
             {
+                if (!string.Equals(assembly.GetName().Name, "OME", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
                 using Stream? stream = assembly.GetManifestResourceStream("OME.Assets.NotoSansJP-Regular.otf");
                 if (stream is null)
                 {
@@ -196,13 +323,25 @@ internal static class ShellTheme
                 stream.CopyTo(buffer);
                 return new FontFile { Data = buffer.ToArray() };
             }
-            catch (Exception error) when (error is IOException or NotSupportedException)
+            catch (Exception error)
             {
-                GD.PushWarning($"[font] embedded Noto: {error.GetType().Name}: {error.Message}");
+                Warn($"embedded Noto: {error.GetType().Name}: {error.Message}");
             }
         }
 
         return null;
+    }
+
+    private static void Warn(string message)
+    {
+        try
+        {
+            GD.PushWarning($"[shell] font {message}");
+        }
+        catch (Exception)
+        {
+            // A warning is not worth failing over.
+        }
     }
 
     /// <summary>Every candidate the resolution tries, for a log line or a report.</summary>

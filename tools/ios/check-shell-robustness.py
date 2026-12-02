@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Static robustness checks for the iOS shell's boot path (writable source only, no GUI, no game data).
+
+The shell has to draw something on a device with no font files, no game data and a broken scene. These checks assert
+the properties that make that true, by reading the shell sources: the boot page is guarded, it builds its own UI (so a
+scene edit cannot remove a node it expects), the font resolution catches everything and always returns an object, and
+the ASCII self-check and style boxes exist. They are deliberately source-level: a Godot scene cannot be instantiated
+outside the engine, so the throw-safety of Godot calls can only be reviewed, not unit-tested.
+
+Usage:
+    py -3 tools/ios/check-shell-robustness.py [--repo <path>] [--json]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+SHELL = Path("overlay/godot/shell")
+
+
+class Checker:
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self.results: list[dict[str, object]] = []
+
+    def read(self, relative: str) -> str:
+        path = self.repo / relative
+        if not path.is_file():
+            raise FileNotFoundError(relative)
+        return path.read_text(encoding="utf-8")
+
+    def check(self, name: str, condition: bool, evidence: str) -> None:
+        self.results.append({"name": name, "ok": bool(condition), "evidence": evidence})
+
+    def run(self) -> int:
+        shell = SHELL / "Ios/Shell"
+        try:
+            boot = self.read(str(shell / "IosBoot.cs"))
+            theme = self.read(str(shell / "ShellTheme.cs"))
+            selfcheck = self.read(str(shell / "ShellSelfCheck.cs"))
+            ui = self.read(str(shell / "ShellUi.cs"))
+            scene = self.read(str(SHELL / "IosBoot.tscn"))
+            pages = {
+                name: self.read(str(shell / f"{name}.cs"))
+                for name in ("GameLibraryScreen", "SettingsScreen", "PreviewScreen", "FontCoverageScreen")
+            }
+        except FileNotFoundError as error:
+            self.check("shell sources present", False, f"missing {error}")
+            return self.report()
+
+        # 1. The boot page is guarded and prints a marker before doing anything.
+        self.check(
+            "IosBoot._Ready is guarded and shows an ASCII error page",
+            "try" in boot and "catch (Exception" in boot and "ShellUi.ShowFatal" in boot,
+            "IosBoot._Ready has try/catch and calls ShellUi.ShowFatal",
+        )
+        self.check(
+            "IosBoot prints a boot marker so a device log says whether _Ready ran",
+            'GD.Print("[shell] boot begin")' in boot and 'GD.Print("[shell] boot ok")' in boot,
+            "boot begin / boot ok markers",
+        )
+
+        # 2. The boot page builds its own UI instead of reading nodes out of the scene.
+        self.check(
+            "IosBoot builds its layout in code (no GetNode on scene labels)",
+            "ShellUi.AddLayout(this)" in boot and 'GetNode<Label>("Layout/Status")' not in boot,
+            "layout/status/detail created in code",
+        )
+        self.check(
+            "IosBoot.tscn is a bare Control with the script only",
+            scene.count("[node ") == 1 and "SubResource(" not in scene and "IosBoot.cs" in scene,
+            f"{scene.count('[node ')} node, no sub-resource",
+        )
+
+        # 3. Every page is guarded, so one failing page cannot leave a black screen.
+        for name, source in pages.items():
+            self.check(
+                f"{name}._Ready is guarded",
+                "ShellUi.Guard(this" in source,
+                "ShellUi.Guard(this, ...) wraps the page setup",
+            )
+
+        # 4. Font resolution never throws and never returns nothing.
+        catches = len(re.findall(r"catch \(Exception", theme))
+        self.check(
+            "ShellTheme catches every exception in the font chain",
+            catches >= 6,
+            f"{catches} catch (Exception) blocks",
+        )
+        self.check(
+            "ShellTheme.Font falls back to a system font object",
+            re.search(r"get\s*\{\s*[\s\S]*?catch \(Exception[\s\S]*?_font = NewSystemFont\(\)", theme) is not None,
+            "Font getter catches and assigns NewSystemFont()",
+        )
+        self.check(
+            "ShellTheme resolves through FontSourcePolicy and always has a default",
+            "FontSourcePolicy.Decide" in theme and re.search(r"_ => system", theme) is not None,
+            "Decide(...) plus a '_ => system' default arm",
+        )
+        for member in ("HasCjk", "FamilyName", "GlyphCount", "Install"):
+            self.check(
+                f"ShellTheme.{member} is guarded",
+                re.search(rf"{member}[\s\S]{{0,1200}}?catch \(Exception", theme) is not None,
+                "catch (Exception) present",
+            )
+        self.check(
+            "A font that cannot draw Latin never replaces the working default",
+            "SafeCanDraw(font, 'A')" in theme and "if (!usable)" in theme and "Installed = false" in theme,
+            "Install() keeps the engine default when the font draws no Latin",
+        )
+        self.check(
+            "The self-check line reports whether the theme was applied",
+            '" | theme="' in selfcheck and "ShellTheme.Installed" in selfcheck,
+            "theme=applied|engine-default",
+        )
+
+        # 5. The self-check line is ASCII and cannot fail the page.
+        self.check(
+            "ShellSelfCheck.Line has an ASCII fallback of its own",
+            "catch (Exception" in selfcheck and "selfcheck-failed" in selfcheck,
+            "Line() catches and returns a shorter ASCII line",
+        )
+        self.check(
+            "The self-check prefix and nav tokens are ASCII",
+            all(ord(ch) < 128 for ch in "SHELL OK [Games] [Fonts] [Preview] [Settings]")
+            and 'Prefix = "SHELL OK"' in selfcheck
+            and "[Games]" in boot and "[Fonts]" in boot and "[Preview]" in boot and "[Settings]" in boot,
+            "SHELL OK + four bracketed nav tokens",
+        )
+
+        # 6. Controls are visible without any glyph.
+        self.check(
+            "Buttons get an explicit fill and border",
+            "StyleBoxFlat" in ui and "SetBorderWidthAll(1)" in ui and "ButtonFill" in ui,
+            "StyleBoxFlat with a 1 px border and a fill colour",
+        )
+        self.check(
+            "Every page draws a background colour block",
+            ui.count("public static void AddBackground") == 1 and boot.count("ShellUi.AddBackground(this)") == 1
+            and all("ShellUi.AddBackground(this)" in source for source in pages.values()),
+            "AddBackground called by all five pages",
+        )
+
+        # 7. The error page is itself guarded and names the failure.
+        self.check(
+            "ShowFatal draws the exception type and guards its own drawing",
+            "SHELL BOOT FAILED" in ui and ui.count("catch (Exception") >= 2 and "GetType().Name" in ui,
+            "ASCII page with the type, message and 3 frames",
+        )
+
+        return self.report()
+
+    def report(self) -> int:
+        failed = [entry for entry in self.results if not entry["ok"]]
+        if "--json" in sys.argv:
+            print(json.dumps({"checks": self.results, "failed": len(failed)}, indent=2))
+        else:
+            for entry in self.results:
+                print(f"{'PASS' if entry['ok'] else 'FAIL'}  {entry['name']}  [{entry['evidence']}]")
+            print(f"\n{len(self.results) - len(failed)}/{len(self.results)} checks passed")
+        return 1 if failed else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
+    parser.add_argument("--json", action="store_true")
+    arguments = parser.parse_args()
+    return Checker(Path(arguments.repo)).run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -18,9 +18,14 @@ public partial class SettingsScreen : Control
 
     public override void _Ready()
     {
-        BuildLayout();
-        ShellSelfCheck.Add(this, "settings");
-        Refresh();
+        ShellUi.Guard(this, "Settings._Ready", () =>
+        {
+            BuildLayout();
+            ShellUi.AddBackground(this);
+            ShellSelfCheck.Add(this, "settings");
+            ShellUi.StyleAll(this);
+            Refresh();
+        });
     }
 
     private void BuildLayout()

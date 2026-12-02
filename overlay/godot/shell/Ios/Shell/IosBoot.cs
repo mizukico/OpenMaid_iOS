@@ -12,10 +12,19 @@ namespace IosShell;
 /// the game stage drops the same scene into the staged engine project, where <c>res://Main.tscn</c> exists.
 /// </summary>
 /// <remarks>
-/// The two facts it checks are the two ways a device build looks broken in exactly the same way — a black screen:
-/// the engine scene is not in the package (staging/export mistake), or the game data is not in the sandbox
-/// (provisioning mistake). It checks the catalog the engine itself looks for (<c>SYS4INI.BIN</c>, case-insensitive,
-/// as <c>InstallFileNames</c> does) rather than guessing from the folder name.
+/// <para>
+/// <b>Built in code, not in the scene file.</b> The page used to read its labels out of <c>IosBoot.tscn</c>; a scene whose
+/// node names drift (or that fails to load a sub-resource) then throws inside <c>_Ready</c> and leaves a black screen with
+/// no UI and no clue. The scene is now just a <see cref="Control"/> with this script, and every label, container and
+/// button is created here — a broken scene file can at worst cost the script attachment, and the page cannot lose its
+/// own layout to a missing node.
+/// </para>
+/// <para>
+/// <b>Nothing may leave the screen black.</b> <see cref="_Ready"/> prints a boot marker, runs the whole setup inside
+/// <see cref="ShellUi.Guard"/>-style protection and, if anything throws, covers the page with an ASCII error page naming
+/// the exception. The self-check line (ASCII) and the four ASCII-labelled buttons are created before any game data or
+/// font is inspected, so "the shell is up" is always visible.
+/// </para>
 /// </remarks>
 public partial class IosBoot : Control
 {
@@ -31,16 +40,44 @@ public partial class IosBoot : Control
 
     public override void _Ready()
     {
+        GD.Print("[shell] boot begin");
+        try
+        {
+            Build();
+            GD.Print("[shell] boot ok");
+        }
+        catch (Exception error)
+        {
+            ShellUi.ShowFatal(this, "IosBoot._Ready", error);
+        }
+    }
+
+    /// <summary>Builds the page, then decides which screen the app shows. Runs inside <see cref="_Ready"/>'s guard.</summary>
+    private void Build()
+    {
         // A 4:3 landscape game: fix this before the engine measures anything.
         DisplayServer.ScreenSetOrientation(DisplayServer.ScreenOrientation.Landscape);
-        // The UI font first: every label and button below (and every control created later) must resolve to a font with
-        // Chinese glyphs, not to Godot's Latin-only built-in one.
         ShellTheme.Install(this);
-        _status = GetNode<Label>("Layout/Status");
-        _detail = GetNode<RichTextLabel>("Layout/Detail");
-        AddNavigation();
+        ShellUi.AddBackground(this);
+
+        VBoxContainer layout = ShellUi.AddLayout(this);
+        layout.AddChild(ShellUi.Label("Open Maid iOS", ShellUi.Ink, 22, wrap: false));
         // The ASCII line that tells "font has no CJK glyphs" apart from "nothing was drawn at all".
         _selfCheck = ShellSelfCheck.Add(this, "boot");
+        _status = ShellUi.Label("starting...", ShellUi.Ink, 16);
+        layout.AddChild(_status);
+
+        _detail = new RichTextLabel
+        {
+            Name = "Detail",
+            BbcodeEnabled = true,
+            ScrollFollowing = true,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _detail.AddThemeFontSizeOverride("normal_font_size", 14);
+        layout.AddChild(_detail);
+        layout.AddChild(Navigation());
 
         string[] args = OS.GetCmdlineUserArgs();
         string? gameRoot = ArgumentValue(args, "--game-root");
@@ -93,70 +130,85 @@ public partial class IosBoot : Control
         ShellSelfCheck.Refresh(_selfCheck, "boot", $"engine={(engineShipped ? "yes" : "no")} data=guidance games=0");
     }
 
-    /// <summary>The Chinese sentence when the UI font has glyphs, an ASCII one otherwise: a blank screen must not be the
-    /// only thing a missing font produces.</summary>
-    private static string Say(string chinese, string ascii) => ShellTheme.HasCjk ? chinese : ascii;
-
     /// <summary>
-    /// Two pages the first device build must carry: the game library (what the sandbox holds and whether it can be
-    /// played) and the font full-set page (whether the device font covers the game's characters). The engine, when
-    /// it starts, hides the whole shell UI, so these never overlap the game.
+    /// Four pages the first device build must carry, each with an ASCII token so the row is navigable even when no font
+    /// can draw Chinese. The engine, when it starts, hides the whole shell UI, so these never overlap the game.
     /// </summary>
-    private void AddNavigation()
+    private HBoxContainer Navigation()
     {
         var row = new HBoxContainer { Name = "Navigation" };
-        row.AddThemeConstantOverride("separation", 12);
-        var library = new Button { Text = "游戏库" };
-        library.Pressed += () => GetTree().ChangeSceneToFile("res://GameLibrary.tscn");
-        row.AddChild(library);
-        // Fonts are a diagnostic, not part of playing: they sit behind 设置/调试, never on the first screen.
-        var settings = new Button { Text = "设置/调试" };
-        settings.Pressed += () => GetTree().ChangeSceneToFile("res://Settings.tscn");
-        row.AddChild(settings);
-        GetNode<Control>("Layout").AddChild(row);
+        row.AddThemeConstantOverride("separation", 8);
+        row.AddChild(ShellUi.Button("[Games]", "游戏库", () => SwitchTo("res://GameLibrary.tscn")));
+        row.AddChild(ShellUi.Button("[Fonts]", "字体", () => SwitchTo("res://FontCoverage.tscn")));
+        row.AddChild(ShellUi.Button("[Preview]", "预览", () => SwitchTo("res://Preview.tscn")));
+        row.AddChild(ShellUi.Button("[Settings]", "设置", () => SwitchTo("res://Settings.tscn")));
+        return row;
     }
 
-    /// <summary>Opens the game library from the deferred call in <see cref="_Ready"/>.</summary>
-    private void OpenLibrary() => GetTree().ChangeSceneToFile("res://GameLibrary.tscn");
+    /// <summary>Changes scene and, if the scene cannot be loaded, says so on the page instead of doing nothing.</summary>
+    /// <param name="scene">The scene path.</param>
+    private void SwitchTo(string scene)
+    {
+        try
+        {
+            Error error = GetTree().ChangeSceneToFile(scene);
+            if (error != Error.Ok)
+            {
+                ShellUi.ShowFatal(this, $"ChangeSceneToFile({scene})",
+                    new InvalidOperationException($"Godot returned {error}"));
+            }
+        }
+        catch (Exception error)
+        {
+            ShellUi.ShowFatal(this, $"ChangeSceneToFile({scene})", error);
+        }
+    }
+
+    /// <summary>Opens the game library from the deferred call in <see cref="Build"/>.</summary>
+    private void OpenLibrary() => SwitchTo("res://GameLibrary.tscn");
 
     /// <summary>Instantiates the engine scene as a child and hides the shell's own UI.</summary>
     /// <param name="gameRoot">The accepted game directory (the engine's <c>--game-root</c>).</param>
     private void StartEngine(string gameRoot)
     {
-        PackedScene? scene = GD.Load<PackedScene>(EngineScenePath);
-        if (scene == null)
+        try
         {
-            _status.Text = "引擎主场景无法载入";
-            _detail.Text = $"{EngineScenePath} 存在但载入失败：查看 logcat/Console 里的 Godot 错误。";
-            return;
-        }
-        Node engine = scene.Instantiate();
-        AddChild(engine);
+            PackedScene? scene = GD.Load<PackedScene>(EngineScenePath);
+            if (scene == null)
+            {
+                _status.Text = Say("引擎主场景无法载入", "SHELL FAILED: engine scene could not be loaded");
+                _detail.Text = $"{EngineScenePath} 存在但载入失败：查看 logcat/Console 里的 Godot 错误。";
+                return;
+            }
+
+            Node engine = scene.Instantiate();
+            AddChild(engine);
 #if OME_IOS_PLATFORM
-        // The runtime registers the diagnostics host; the front end must ask for the capture. In the game stage this
-        // file is compiled into the engine assembly (GAME-SHELL.md §5 step 2), so this is the one place that can wire
-        // the triggers without patching upstream Main.cs. TryEnable is idempotent, so a build that also applies
-        // patches/ios/0002 stays correct.
-        if (engine is Main main)
-        {
-            Ome.Ios.Diagnostics.IosDiagnosticsBootstrap.TryEnable(main);
+            if (engine is Main main)
+            {
+                Ome.Ios.Diagnostics.IosDiagnosticsBootstrap.TryEnable(main);
 
-            // The picture budget follows the work's identity: 《创刻的脉动》 may decode up to 2048×1152 unchanged, while
-            // 《魔导巧壳》 ships 2000×2000 pictures, so one constant cannot serve both.
-            Ome.Platform.Ios.Media.ImageProfile profile = GameTitleProfile.ApplyRoot(gameRoot);
-            GD.Print($"[prologue] picture-profile={profile.Name} max-pixels={profile.MaxPixels} max-edge={profile.MaxLongEdge}");
+                // The picture budget follows the work's identity: 《创刻的脉动》 may decode up to 2048×1152 unchanged,
+                // while 《魔导巧壳》 ships 2000×2000 pictures, so one constant cannot serve both.
+                Ome.Platform.Ios.Media.ImageProfile profile = GameTitleProfile.ApplyRoot(gameRoot);
+                GD.Print($"[prologue] picture-profile={profile.Name} max-pixels={profile.MaxPixels} max-edge={profile.MaxLongEdge}");
 
-            // The prologue's six checkpoints: the shell measures the data-side beats and watches the VM's public trace
-            // state for the script entry, the picture loads and the first draw.
-            main.AddChild(new PrologueWatch(main, gameRoot));
-        }
+                // The prologue's six checkpoints: the shell measures the data-side beats and watches the VM's public
+                // trace state for the script entry, the picture loads and the first draw.
+                main.AddChild(new PrologueWatch(main, gameRoot));
+            }
 #endif
-        GetNode<Control>("Layout").Visible = false;
-        GetNode<ColorRect>("Background").Visible = false;
-        // The engine draws and handles input from here on; the shell must not eat either.
-        MouseFilter = MouseFilterEnum.Ignore;
-        SetProcess(false);
-        _status.Text = "引擎已启动";
+            GetNode<Control>("Layout").Visible = false;
+            GetNode<ColorRect>("Background").Visible = false;
+            // The engine draws and handles input from here on; the shell must not eat either.
+            MouseFilter = MouseFilterEnum.Ignore;
+            SetProcess(false);
+            _status.Text = "引擎已启动";
+        }
+        catch (Exception error)
+        {
+            ShellUi.ShowFatal(this, "IosBoot.StartEngine", error);
+        }
     }
 
     /// <summary>The value of <c>--flag value</c>, as the engine's own argument reader takes it.</summary>
@@ -188,4 +240,8 @@ public partial class IosBoot : Control
         }
         return false;
     }
+
+    /// <summary>The Chinese sentence when the UI font has glyphs, an ASCII one otherwise: a blank screen must not be the
+    /// only thing a missing font produces.</summary>
+    private static string Say(string chinese, string ascii) => ShellTheme.HasCjk ? chinese : ascii;
 }

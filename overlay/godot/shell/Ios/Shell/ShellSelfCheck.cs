@@ -17,9 +17,9 @@ namespace IosShell;
 /// (e.g. the library's data state), and <c>hint</c> — <c>ok</c> or <c>font-missing-cjk</c>.
 /// </para>
 /// <para>
-/// The line itself is a <see cref="Label"/> added as the first row of the page's <c>Layout</c>, so it participates in the
-/// same layout as everything else: if it shows and the Chinese does not, the layout works and only the glyphs are
-/// missing.
+/// <b>Nothing here may throw, either.</b> The line exists to report a broken font; if building it failed the page would
+/// lose its one tool for saying so, so every step is guarded and the fallback is a shorter ASCII line that still names
+/// the page and the missing-CJK hint.
 /// </para>
 /// </remarks>
 internal static class ShellSelfCheck
@@ -30,35 +30,42 @@ internal static class ShellSelfCheck
     /// <summary>The probe characters the line reports on (Latin, digits, two game hanzi).</summary>
     public const string Probe = ShellTheme.GlyphProbe;
 
-    /// <summary>Builds the ASCII line for one page.</summary>
+    /// <summary>Builds the ASCII line for one page; never throws.</summary>
     /// <param name="page">Short page name, e.g. <c>boot</c> or <c>library</c>.</param>
     /// <param name="extra">The page's own <c>key=value</c> fields, e.g. <c>data=guidance games=0</c>.</param>
     /// <returns>One ASCII line.</returns>
     public static string Line(string page, string extra = "")
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(page);
-
-        Font font = ShellTheme.Font;
-        (int covered, int total) = ShellTheme.GlyphCount(font);
-        var system = new SystemFont { FontNames = ShellTheme.SystemNames, AllowSystemFallback = true };
-        (int systemCovered, int systemTotal) = ShellTheme.GlyphCount(system);
-        string systemName = system.GetFontName();
-
-        var line = new StringBuilder(160);
-        line.Append(Prefix)
-            .Append(" | page=").Append(page)
-            .Append(" | font=").Append(ShellTheme.FamilyName)
-            .Append(" | src=").Append(ShellTheme.Source)
-            .Append(" | glyphs=").Append(covered).Append('/').Append(total)
-            .Append(" | sys=").Append(string.IsNullOrWhiteSpace(systemName) ? "?" : systemName)
-            .Append(" glyphs=").Append(systemCovered).Append('/').Append(systemTotal);
-        if (extra.Length > 0)
+        string name = string.IsNullOrWhiteSpace(page) ? "?" : page;
+        try
         {
-            line.Append(" | ").Append(extra);
-        }
+            Font font = ShellTheme.Font;
+            (int covered, int total) = ShellTheme.GlyphCount(font);
+            (int systemCovered, int systemTotal) = ShellTheme.GlyphCount(SystemProbe());
+            string systemName = SystemProbeName();
 
-        line.Append(ShellTheme.HasCjk ? " | hint=ok" : " | hint=font-missing-cjk");
-        return line.ToString();
+            var line = new StringBuilder(160);
+            line.Append(Prefix)
+                .Append(" | page=").Append(name)
+                .Append(" | font=").Append(ShellTheme.FamilyName)
+                .Append(" | src=").Append(ShellTheme.Source)
+                .Append(" | glyphs=").Append(covered).Append('/').Append(total)
+                .Append(" | theme=").Append(ShellTheme.Installed ? "applied" : "engine-default")
+                .Append(" | sys=").Append(systemName)
+                .Append(" glyphs=").Append(systemCovered).Append('/').Append(systemTotal);
+            if (extra.Length > 0)
+            {
+                line.Append(" | ").Append(extra);
+            }
+
+            line.Append(ShellTheme.HasCjk ? " | hint=ok" : " | hint=font-missing-cjk");
+            return line.ToString();
+        }
+        catch (Exception error)
+        {
+            // Still an ASCII line, still names the page and the hint: the self-check must report even when it fails.
+            return $"{Prefix} | page={name} | selfcheck-failed={error.GetType().Name} | hint=font-missing-cjk";
+        }
     }
 
     /// <summary>
@@ -73,8 +80,6 @@ internal static class ShellSelfCheck
     {
         ArgumentNullException.ThrowIfNull(page);
 
-        ShellTheme.Install(page);
-
         var label = new Label
         {
             Name = "SelfCheck",
@@ -82,17 +87,40 @@ internal static class ShellSelfCheck
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
-        label.AddThemeColorOverride("font_color", new Color(0.55f, 0.95f, 0.55f));
 
-        Control? layout = page.GetNodeOrNull<Control>("Layout");
-        if (layout is not null)
+        try
         {
-            layout.AddChild(label);
-            layout.MoveChild(label, 0);
+            label.AddThemeColorOverride("font_color", ShellUi.Ok);
+            label.AddThemeFontSizeOverride("font_size", 14);
+            ShellTheme.Install(page);
+
+            Control? layout = page.GetNodeOrNull<Control>("Layout");
+            if (layout is not null)
+            {
+                layout.AddChild(label);
+                layout.MoveChild(label, 0);
+            }
+            else
+            {
+                page.AddChild(label);
+            }
         }
-        else
+        catch (Exception error)
         {
-            page.AddChild(label);
+            // The label is still returned and can still show the fallback text: put it on the page by any means.
+            try
+            {
+                if (label.GetParent() is null)
+                {
+                    page.AddChild(label);
+                }
+            }
+            catch (Exception secondary)
+            {
+                GD.PrintErr($"[selfcheck] attach failed: {secondary.GetType().Name}: {secondary.Message}");
+            }
+
+            GD.PrintErr($"[selfcheck] style/theme failed: {error.GetType().Name}: {error.Message}");
         }
 
         GD.Print($"[selfcheck] {label.Text}");
@@ -106,8 +134,15 @@ internal static class ShellSelfCheck
     public static void Refresh(Label label, string page, string extra = "")
     {
         ArgumentNullException.ThrowIfNull(label);
-        label.Text = Line(page, extra);
-        GD.Print($"[selfcheck] {label.Text}");
+        try
+        {
+            label.Text = Line(page, extra);
+            GD.Print($"[selfcheck] {label.Text}");
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr($"[selfcheck] refresh failed: {error.GetType().Name}: {error.Message}");
+        }
     }
 
     /// <summary>
@@ -121,4 +156,29 @@ internal static class ShellSelfCheck
         + $"No game data yet. Put the files FLAT into: {documentsDirectory}/Games/arterial/\n"
         + "Required: SYSTEM4.BIN, SYS4INI.BIN, DATA1.ALF..DATA6.ALF, and APPEND0N.AAI with its APPEND0N.ALF.\n"
         + "The shell itself needs no game data to open; the library lists whatever is there and explains what is missing.";
+
+    private static Font SystemProbe()
+    {
+        try
+        {
+            return new SystemFont { FontNames = ShellTheme.SystemNames, AllowSystemFallback = true };
+        }
+        catch (Exception)
+        {
+            return ShellTheme.Font;
+        }
+    }
+
+    private static string SystemProbeName()
+    {
+        try
+        {
+            string name = SystemProbe().GetFontName();
+            return string.IsNullOrWhiteSpace(name) ? "?" : name;
+        }
+        catch (Exception)
+        {
+            return "?";
+        }
+    }
 }

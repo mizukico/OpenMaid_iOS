@@ -1,9 +1,8 @@
 [gd_scene load_steps=2 format=3]
 
-; Stage 1 and stage 2's entry scene. The console is the shell's whole UI: a title, one status line and the
-; detail that says which piece is missing. No font override here on purpose: the page installs the UI font as a
-; Theme default (ShellTheme/ShellSelfCheck), so every label and button — including the ones built in code —
-; resolves to a font with Chinese glyphs. An override here would win over the theme and could hide a font problem.
+; The shell's entry scene: a bare Control with the boot script. The page builds every control in code
+; (IosBoot.Build), so editing this file cannot take a node the code expects out from under it — and a page
+; that throws shows an ASCII error page instead of a black screen.
 [ext_resource type="Script" path="res://Ios/Shell/IosBoot.cs" id="1_boot"]
 
 [node name="IosBoot" type="Control"]
@@ -15,46 +14,3 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 script = ExtResource("1_boot")
-
-[node name="Background" type="ColorRect" parent="."]
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-mouse_filter = 2
-color = Color(0.06, 0.06, 0.09, 1)
-
-[node name="Layout" type="VBoxContainer" parent="."]
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = 24.0
-offset_top = 24.0
-offset_right = -24.0
-offset_bottom = -24.0
-grow_horizontal = 2
-grow_vertical = 2
-mouse_filter = 2
-theme_override_constants/separation = 10
-
-[node name="Title" type="Label" parent="Layout"]
-layout_mode = 2
-theme_override_font_sizes/font_size = 22
-text = "Open Maid iOS"
-
-[node name="Status" type="Label" parent="Layout"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_override_font_sizes/font_size = 16
-text = "starting..."
-
-[node name="Detail" type="RichTextLabel" parent="Layout"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_vertical = 3
-bbcode_enabled = true
-scroll_following = true
-theme_override_font_sizes/normal_font_size = 13
