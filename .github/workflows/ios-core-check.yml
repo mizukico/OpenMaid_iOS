@@ -76,6 +76,11 @@ jobs:
       - name: Test the engine-shell verifier
         run: python3 tools/ios/tests/test_verify_engine_shell.py
 
+      # The log reader every device report is judged by: its four situations are fixtures, so a rule change that would
+      # rubber-stamp a broken run fails here instead of on a phone.
+      - name: Test the device-log triage tool
+        run: python3 tools/ios/tests/test_triage_logs.py
+
       - name: Build the Godot assembly with the trim and AOT analyzers
         run: |
           dotnet build spike/godot/Spike.csproj -c Release -v minimal
