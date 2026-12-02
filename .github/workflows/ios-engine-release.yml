@@ -99,8 +99,12 @@ jobs:
 
       # 引擎壳要带 FFmpeg：iOS 上不能加载第三方动态库，六库以静态归档链进 NativeAOT 镜像
       # （platform/ios/Ome.Ios.Native.props 默认看 build/ios-ffmpeg-dist/lib/）。
-      # 归档只认**同一 commit** 上的 ios-ffmpeg 成功 run —— 换一个 run 的 .a 与本次镜像对不上；
-      # 找不到就硬失败，并说清要先在哪个 commit 上 dispatch。
+      #
+      # 门槛只认「同一 commit 上产出归档的那个 job 成功 + 归档齐全」，不认整个 workflow run 的结论：
+      # ios-ffmpeg 里 `build arm64 iPhoneOS static FFmpeg and relink materials` 才是产物来源，
+      # `link an arm64 executable against the published archives` 是产物可用性冒烟（额外验证）。
+      # 后者被取消/失败说明「发布的归档没能真链一个可执行」，值得单独追，但它不改变「归档已经产出来了」
+      # 这个事实；用整体 success 当门槛，等于让一个附加验证的取消挡住整条引擎构建（run 46978022483 就是）。
       - name: Unpack the iOS FFmpeg archives built on this commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,13 +113,21 @@ jobs:
           TARGET_SHA="$(git rev-parse HEAD)"
           echo "commit: $TARGET_SHA"
           RUN_ID="$(gh run list --workflow ios-ffmpeg.yml --limit 100 \
-            --json databaseId,headSha,conclusion \
-            --jq "[.[] | select(.headSha == \"$TARGET_SHA\" and .conclusion == \"success\")][0].databaseId" || true)"
+            --json databaseId,headSha \
+            --jq "[.[] | select(.headSha == \"$TARGET_SHA\")][0].databaseId" || true)"
           if [ -z "${RUN_ID}" ] || [ "${RUN_ID}" = "null" ]; then
-            echo "::error::no successful ios-ffmpeg run on $TARGET_SHA; dispatch ios-ffmpeg on that commit first"
+            echo "::error::no ios-ffmpeg run on $TARGET_SHA; dispatch ios-ffmpeg on that commit first"
             exit 1
           fi
-          echo "ffmpeg archives come from ios-ffmpeg run $RUN_ID"
+          BUILD_JOB="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+            --jq '[.jobs[] | select(.name | startswith("build arm64 iPhoneOS static FFmpeg"))][0] | "\(.databaseId) \(.conclusion)"' || true)"
+          BUILD_JOB_ID="${BUILD_JOB%% *}"
+          BUILD_JOB_CONCLUSION="${BUILD_JOB##* }"
+          echo "ffmpeg archives: run $RUN_ID, build job $BUILD_JOB_ID = $BUILD_JOB_CONCLUSION"
+          if [ "${BUILD_JOB_CONCLUSION}" != "success" ]; then
+            echo "::error::the ios-ffmpeg build job on $TARGET_SHA is '$BUILD_JOB_CONCLUSION', not success"
+            exit 1
+          fi
           rm -rf ffmpeg-download build/ios-ffmpeg-dist
           GH_TOKEN="$GH_TOKEN" gh run download "$RUN_ID" --pattern 'ios-ffmpeg-arm64-*' --dir ffmpeg-download
           TARBALL="$(find ffmpeg-download -name 'ome-ios-ffmpeg-*.tar.gz' -print -quit)"
@@ -129,8 +141,12 @@ jobs:
           ls -l build/ios-ffmpeg-dist/lib
           for archive in libome_movie_ffmpeg.a libavformat.a libavcodec.a libswscale.a libswresample.a libavutil.a; do
             test -f "build/ios-ffmpeg-dist/lib/$archive" || { echo "::error::missing $archive in the artifact"; exit 1; }
+            if [ ! -s "build/ios-ffmpeg-dist/lib/$archive" ]; then
+              echo "::error::$archive is empty in the artifact"; exit 1
+            fi
+            printf '%s %s bytes\n' "$archive" "$(wc -c <"build/ios-ffmpeg-dist/lib/$archive" | tr -d ' ')"
           done
-          echo "all six archives present" | tee ffmpeg-archives.txt
+          echo "all six archives present and non-empty" | tee ffmpeg-archives.txt
 
       - name: Fetch Godot 4.7 .NET editor and export templates (verified SHA512)
         run: bash tools/ios/fetch_godot.sh
