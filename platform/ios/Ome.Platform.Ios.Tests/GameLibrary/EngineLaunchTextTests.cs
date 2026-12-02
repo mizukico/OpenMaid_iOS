@@ -1,6 +1,6 @@
 using Ome.Platform.Ios;
 
-namespace Ome.Platform.Ios.Tests.GameLibrary;
+namespace Ome.Platform.Ios.Tests.Launch;
 
 /// <summary>
 /// M5: one source for the sentences and the log line, and a log line that can be read strictly — every attempt carries the

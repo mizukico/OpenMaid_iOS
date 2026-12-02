@@ -72,8 +72,9 @@ public static class GameLibraryFlow
         }
         if (launcher is null)
         {
-            return EngineLaunchResult.NotAvailable(
-                "引擎未接入：这个包只有壳，没有可启动的引擎入口（等待构建把引擎打进包里）。");
+            // One constant, shared with the shell's yellow state and the launcher's log line (#W111): the same sentence
+            // must not exist in three places that can drift apart.
+            return EngineLaunchResult.NotAvailable(EngineLaunchText.NotAvailable);
         }
 
         try

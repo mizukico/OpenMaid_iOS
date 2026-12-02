@@ -27,23 +27,32 @@ public partial class IosBoot : Control
 
     private Label _status = null!;
     private RichTextLabel _detail = null!;
+    private Label _selfCheck = null!;
 
     public override void _Ready()
     {
         // A 4:3 landscape game: fix this before the engine measures anything.
         DisplayServer.ScreenSetOrientation(DisplayServer.ScreenOrientation.Landscape);
+        // The UI font first: every label and button below (and every control created later) must resolve to a font with
+        // Chinese glyphs, not to Godot's Latin-only built-in one.
+        ShellTheme.Install(this);
         _status = GetNode<Label>("Layout/Status");
         _detail = GetNode<RichTextLabel>("Layout/Detail");
         AddNavigation();
+        // The ASCII line that tells "font has no CJK glyphs" apart from "nothing was drawn at all".
+        _selfCheck = ShellSelfCheck.Add(this, "boot");
 
         string[] args = OS.GetCmdlineUserArgs();
         string? gameRoot = ArgumentValue(args, "--game-root");
         bool engineShipped = ResourceLoader.Exists(EngineScenePath);
         bool dataReady = gameRoot is { Length: > 0 } && HasCatalog(gameRoot);
+        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
+        ShellSelfCheck.Refresh(_selfCheck, "boot",
+            $"engine={(engineShipped ? "yes" : "no")} data={(dataReady ? "root" : "none")} games={screen.Entries.Count}");
 
         if (engineShipped && dataReady)
         {
-            StartEngine();
+            StartEngine(gameRoot!);
             return;
         }
 
@@ -59,30 +68,34 @@ public partial class IosBoot : Control
         };
         if (!engineShipped)
         {
-            _status.Text = "壳已启动：这个包还没有引擎";
+            _status.Text = Say("壳已启动：这个包还没有引擎", "SHELL OK: this build has no engine");
             lines.Add("这是壳单独导出（阶段 1）的预期结果：包里没有 Main.tscn，也没有引擎程序集。");
             lines.Add("要看引擎：按 GAME-SHELL.md §5 第 2 步导出游戏阶段，壳会自动把 Main.tscn 拉起来。");
         }
         else
         {
-            _status.Text = "壳已启动：缺少游戏数据";
+            _status.Text = Say("壳已启动：缺少游戏数据", "SHELL OK: engine present, game data missing");
             lines.Add("包里已有引擎，但 --game-root 指向的目录不存在，或其中没有 " + CatalogName + "。");
             lines.Add("iOS 上这份数据由 platform/ios 的运行时放进沙盒并把 --game-root 传进来；壳本身不搬数据。");
             lines.Add("命令行可覆盖：--game-root <含 " + CatalogName + " 的目录>。");
         }
         _detail.Text = string.Join('\n', lines);
 
-        // Boot flow: scan <Documents>/Games once. Any directory moves the app on to the library (which says per entry
-        // what is wrong); an empty root shows the import guidance here instead of a blank screen.
-        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
+        // Boot flow: any directory moves the app on to the library (which says per entry what is wrong); an empty root
+        // shows the import guidance here instead of a blank screen. The scan already ran for the self-check line.
         if (screen.State == LibraryScreenState.Library)
         {
             CallDeferred(nameof(OpenLibrary));
             return;
         }
-        _status.Text = "还没有游戏数据";
-        _detail.Text = screen.Guidance;
+        _status.Text = Say("还没有游戏数据", "SHELL OK: no game data yet (this is normal)");
+        _detail.Text = ShellTheme.HasCjk ? screen.Guidance : ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory());
+        ShellSelfCheck.Refresh(_selfCheck, "boot", $"engine={(engineShipped ? "yes" : "no")} data=guidance games=0");
     }
+
+    /// <summary>The Chinese sentence when the UI font has glyphs, an ASCII one otherwise: a blank screen must not be the
+    /// only thing a missing font produces.</summary>
+    private static string Say(string chinese, string ascii) => ShellTheme.HasCjk ? chinese : ascii;
 
     /// <summary>
     /// Two pages the first device build must carry: the game library (what the sandbox holds and whether it can be
@@ -107,7 +120,8 @@ public partial class IosBoot : Control
     private void OpenLibrary() => GetTree().ChangeSceneToFile("res://GameLibrary.tscn");
 
     /// <summary>Instantiates the engine scene as a child and hides the shell's own UI.</summary>
-    private void StartEngine()
+    /// <param name="gameRoot">The accepted game directory (the engine's <c>--game-root</c>).</param>
+    private void StartEngine(string gameRoot)
     {
         PackedScene? scene = GD.Load<PackedScene>(EngineScenePath);
         if (scene == null)
@@ -126,6 +140,15 @@ public partial class IosBoot : Control
         if (engine is Main main)
         {
             Ome.Ios.Diagnostics.IosDiagnosticsBootstrap.TryEnable(main);
+
+            // The picture budget follows the work's identity: 《创刻的脉动》 may decode up to 2048×1152 unchanged, while
+            // 《魔导巧壳》 ships 2000×2000 pictures, so one constant cannot serve both.
+            Ome.Platform.Ios.Media.ImageProfile profile = GameTitleProfile.ApplyRoot(gameRoot);
+            GD.Print($"[prologue] picture-profile={profile.Name} max-pixels={profile.MaxPixels} max-edge={profile.MaxLongEdge}");
+
+            // The prologue's six checkpoints: the shell measures the data-side beats and watches the VM's public trace
+            // state for the script entry, the picture loads and the first draw.
+            main.AddChild(new PrologueWatch(main, gameRoot));
         }
 #endif
         GetNode<Control>("Layout").Visible = false;

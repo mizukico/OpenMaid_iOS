@@ -29,6 +29,7 @@ public partial class FontCoverageScreen : Control
     public override void _Ready()
     {
         BuildLayout();
+        ShellSelfCheck.Add(this, "fonts");
         Render();
     }
 

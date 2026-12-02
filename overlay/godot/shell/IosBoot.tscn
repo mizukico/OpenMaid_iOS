@@ -1,12 +1,10 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=2 format=3]
 
 ; Stage 1 and stage 2's entry scene. The console is the shell's whole UI: a title, one status line and the
-; detail that says which piece is missing. The CJK font is a SystemFont, so the Chinese text renders on the
-; phone without shipping a font in the shell build (the game build embeds Noto Sans JP through OME.csproj).
+; detail that says which piece is missing. No font override here on purpose: the page installs the UI font as a
+; Theme default (ShellTheme/ShellSelfCheck), so every label and button — including the ones built in code —
+; resolves to a font with Chinese glyphs. An override here would win over the theme and could hide a font problem.
 [ext_resource type="Script" path="res://Ios/Shell/IosBoot.cs" id="1_boot"]
-
-[sub_resource type="SystemFont" id="SystemFont_cjk"]
-font_names = PackedStringArray("PingFang SC", "Heiti SC", "Noto Sans CJK SC", "Noto Sans SC", "Sans-Serif")
 
 [node name="IosBoot" type="Control"]
 layout_mode = 3
@@ -44,14 +42,12 @@ theme_override_constants/separation = 10
 
 [node name="Title" type="Label" parent="Layout"]
 layout_mode = 2
-theme_override_fonts/font = SubResource("SystemFont_cjk")
 theme_override_font_sizes/font_size = 22
 text = "Open Maid iOS"
 
 [node name="Status" type="Label" parent="Layout"]
 unique_name_in_owner = true
 layout_mode = 2
-theme_override_fonts/font = SubResource("SystemFont_cjk")
 theme_override_font_sizes/font_size = 16
 text = "starting..."
 
@@ -61,5 +57,4 @@ layout_mode = 2
 size_flags_vertical = 3
 bbcode_enabled = true
 scroll_following = true
-theme_override_fonts/normal_font = SubResource("SystemFont_cjk")
 theme_override_font_sizes/normal_font_size = 13

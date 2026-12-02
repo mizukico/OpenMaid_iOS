@@ -33,6 +33,7 @@ public partial class PreviewScreen : Control
     public override void _Ready()
     {
         BuildLayout();
+        ShellSelfCheck.Add(this, "preview");
         string firstAvailable = ScriptPreviewBuilder.KnownFiles.FirstOrDefault(Exists) ?? _currentFile;
         _currentFile = firstAvailable;
         SelectInDropdown(firstAvailable);
@@ -123,7 +124,7 @@ public partial class PreviewScreen : Control
 
     private void Render(ScriptPreview preview)
     {
-        SystemFont font = ShellFonts.Create();
+        Font font = ShellFonts.Create();
         _header.Text = $"文件：{preview.File} · 解码层：{LayerName(preview.Layer)} · 抽到 {preview.TotalLines} 条"
                        + $" · 第 {preview.Skip + 1}–{preview.Skip + preview.Lines.Count} 条";
         _status.Text = preview.TotalLines == 0

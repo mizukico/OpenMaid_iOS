@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using Godot;
 using Ome.Platform.Ios;
+using Ome.Platform.Ios.Media;
 
 namespace IosShell;
 
@@ -19,10 +20,14 @@ public partial class GameLibraryScreen : Control
     private VBoxContainer _entries = null!;
     private Label _status = null!;
     private Label _launch = null!;
+    private Label _selfCheck = null!;
 
     public override void _Ready()
     {
         BuildLayout();
+        // The ASCII self-check goes above the list: it renders even when the Chinese font is missing, and its
+        // data= field answers "do I need to put the game data in" without reading anything else.
+        _selfCheck = ShellSelfCheck.Add(this, "library");
         Refresh();
     }
 
@@ -68,14 +73,17 @@ public partial class GameLibraryScreen : Control
         LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
         if (screen.State == LibraryScreenState.Guidance)
         {
-            _status.Text = "还没有游戏数据";
-            _launch.Text = screen.Guidance;
+            _status.Text = ShellTheme.HasCjk ? "还没有游戏数据" : "SHELL OK: no game data yet (this is normal)";
+            _launch.Text = ShellTheme.HasCjk ? screen.Guidance : ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory());
+            ShellSelfCheck.Refresh(_selfCheck, "library", "data=guidance games=0");
             return;
         }
 
         int usable = screen.Entries.Count(e => e.Ok);
         string engine = EngineLaunchBridge.Current is null ? "引擎：未接入" : "引擎：已注册";
         _status.Text = $"扫描到 {screen.Entries.Count} 个目录，其中 {usable} 个可用 · {engine}";
+        ShellSelfCheck.Refresh(_selfCheck, "library",
+            $"data=library games={screen.Entries.Count} usable={usable} engine={(EngineLaunchBridge.Current is null ? "none" : "registered")}");
         foreach (GameLibraryEntry entry in screen.Entries)
         {
             _entries.AddChild(EntryRow(entry));
@@ -91,7 +99,7 @@ public partial class GameLibraryScreen : Control
         string state = entry.Ok ? "可用" : "不可用";
         header.AddChild(new Label
         {
-            Text = $"{entry.Id}  ·  {state}",
+            Text = $"{GameTitleProfile.DisplayName(entry)}  ·  {entry.Id}  ·  {state}",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         });
 
@@ -126,8 +134,13 @@ public partial class GameLibraryScreen : Control
     /// <summary>Selected: call the engine entry point and show exactly what came back.</summary>
     private void OnEntryActivated(GameLibraryEntry entry)
     {
+        // The picture budget is chosen by the work's identity before anything decodes a picture (the runtime's
+        // ImageBudget.DefaultProfile): 《魔导巧壳》 ships 2000×2000 pictures that arterial's threshold would downscale.
+        ImageProfile profile = GameTitleProfile.Apply(entry);
+        GD.Print($"[library] picture-profile={profile.Name} title={GameTitleProfile.DisplayName(entry)}");
+
         EngineLaunchResult result = GameLibraryFlow.Launch(entry, EngineLaunchBridge.Current);
-        _launch.Text = result.Detail is null ? result.Message : $"{result.Message}（{result.Detail}）";
+        _launch.Text = EngineLaunchText.Display(result);
         _launch.Modulate = result.Status switch
         {
             EngineLaunchStatus.Started => new Color(0.6f, 0.95f, 0.6f),

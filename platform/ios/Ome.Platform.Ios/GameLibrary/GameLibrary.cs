@@ -28,7 +28,7 @@ public static class GameLibrary
     /// <summary>The folder under Documents that holds the game directories.</summary>
     public const string GamesFolderName = "Games";
 
-    /// <summary>The game id this port targets (銆婂壍鍒汇伄銈儐銉偄銉€?.</summary>
+    /// <summary>The game id this port targets (《創刻のアテリアル》, SYS4438).</summary>
     public const string ArterialId = "arterial";
 
     /// <summary><c>&lt;documents&gt;/Games</c>, the root the import screen scans.</summary>
