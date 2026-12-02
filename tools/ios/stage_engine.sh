@@ -98,16 +98,43 @@ open(path, "w", encoding="utf-8").write(head + import_line + needle + tail)
 print("OME.csproj: imported ../../platform/ios/Ome.Platform.Ios.props")
 PY
 
-# 6. Deliberately no NativeAOT. ENGINE-INTEGRATION §4.1 asks for -p:PublishAot=true -r ios-arm64 and an
-#    OME.dylib with godotsharp_game_main_init; .NET 10 cannot produce it: the NativeAOT runtime pack for
-#    ios-arm64 exists (10.0.15) but the AOT compiler pack runtime.ios-arm64.Microsoft.DotNet.ILCompiler
-#    stops at 8.0.0-preview.*, so the SDK fails the publish with
-#      NETSDK1203: Ahead-of-time compilation is not supported for the target runtime identifier 'ios-arm64'
-#    (run 46873741278, on the pinned SDK 10.0.404; *every* project of the publish reports it). What iOS
-#    gets instead is Godot's own form, which still has no JIT: the published assemblies go into the pck
-#    and Godot's export AOT-compiles them (Mono AOT). That is the fallback ENGINE-INTEGRATION §5.3 names,
-#    and it keeps D-006's actual requirement ("no JIT"); only the "NativeAOT" wording is unreachable.
-#    Nothing is injected here for it: no PublishAot, no NativeLib, no Directory.Build.props.
+# 6. NativeAOT, and one thing it needs on top.
+#
+#    Godot.NET.Sdk 4.7 does the NativeAOT part by itself for an iOS target (Sdk/iOS.props sets
+#    <PublishAot>true</PublishAot>), which is why ENGINE-INTEGRATION §1 holds: the publish emits
+#    OME.dylib and the exporter wraps it as OME_aot.xcframework for godotsharp_game_main_init.
+#    -p:PublishAot=true on the *command line* must NOT be used: as a global property the SDK refuses the
+#    publish with NETSDK1203 (run 46873741278), while the project property works (run 46875847499).
+#
+#    The one extra property: ILC re-reports Godot's own glue (GodotSharp, a binary package, which binds
+#    scripts by reflection and carries no trim annotations) as IL2026/IL2059/IL2067/IL2070/IL2075 etc.
+#    Upstream escalates exactly those codes to errors (Directory.Build.targets), so the *app* publish
+#    fails on Godot's code rather than ours. WarningsNotAsErrors reaches ILC as --nowarnaserr
+#    (Microsoft.NETCore.Native.targets:285) and downgrades them for this one project; the engine's own
+#    projects keep treating them as errors, so the engine's AOT cleanliness is still enforced.
+"$PY" - "$STAGE/upstream/godot/OME.csproj" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+if "OME_IOS_ILC_WARNINGS_NOT_ERRORS" in text:
+    sys.exit(0)
+block = (
+    "  <!-- Added by tools/ios/stage_engine.sh: Godot's own glue is not trim-annotated, and upstream turns\n"
+    "       the IL codes below into errors for every project with the AOT analyzers on; ILC then fails the\n"
+    "       app publish on GodotSharp rather than on the engine. Downgrade them for this project only. -->\n"
+    "  <!-- OME_IOS_ILC_WARNINGS_NOT_ERRORS -->\n"
+    "  <PropertyGroup Condition=\"'$(GodotTargetPlatform)' == 'ios'\">\n"
+    "    <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2026;IL2046;IL2050;IL2057;IL2058;IL2059;IL2060;IL2062;IL2063;IL2065;IL2067;IL2068;IL2069;IL2070;IL2072;IL2075;IL2077;IL2080;IL2087;IL2090;IL2091;IL2111;IL3000;IL3001;IL3002;IL3050;IL3051</WarningsNotAsErrors>\n"
+    "  </PropertyGroup>\n"
+)
+needle = "</Project>"
+head, _, tail = text.rpartition(needle)
+if not head:
+    raise SystemExit(f"no {needle} in {path}")
+open(path, "w", encoding="utf-8", newline="\n").write(head + block + needle + tail)
+print("OME.csproj: IL warnings from Godot's glue downgraded for this project (ILC --nowarnaserr)")
+PY
 
 # 7. One project setting Godot demands before it will export to a phone:
 #    EditorExportPlatformAppleEmbedded::has_valid_project_configuration() returns false (with no message

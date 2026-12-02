@@ -126,36 +126,34 @@ echo "== dotnet build ($XCODE_CONFIGURATION) =="
 ( cd "$PROJECT_DIR" && dotnet build "$PROJECT_FILE" -c "$XCODE_CONFIGURATION" -v minimal ) \
   2>&1 | tee "$LOG_DIR/dotnet-build.log"
 
-# --- 2b. The engine's managed publish, run here as its own step so its errors and its output are in
+# --- 2b. The engine's NativeAOT publish, run here as its own step so a publish failure is visible in
 #         this log instead of only in Godot's MSBuild panel ("Failed to build project. Check MSBuild
-#         panel for details." is all the exporter prints, run 46872561426).
+#         panel for details." is all the exporter prints, run 46872561426). Steps 1-2 of
+#         ENGINE-INTEGRATION §4.1.
 #
-#         Deliberately NOT NativeAOT: .NET 10 has no Ahead-of-time compiler for ios-arm64. The runtime
-#         pack Microsoft.NETCore.App.Runtime.NativeAOT.ios-arm64 exists (10.0.15), but the compiler pack
-#         runtime.ios-arm64.Microsoft.DotNet.ILCompiler stops at 8.0.0-preview.*, so
-#         -p:PublishAot=true -r ios-arm64 dies in the SDK with
-#         "NETSDK1203: Ahead-of-time compilation is not supported for the target runtime identifier
-#         'ios-arm64'" (run 46873741278; also limited by upstream's pinned SDK 10.0.404).
-#         What ships is therefore Godot's own iOS form: the published assemblies go into the pck and the
-#         export AOT-compiles them (Mono AOT, no interpreter, no JIT) - the requirement D-006 states and
-#         the fallback ENGINE-INTEGRATION §5.3 already names. ------------------------------------
+#         No -p:PublishAot on purpose: Godot.NET.Sdk 4.7 sets it for an iOS target by itself
+#         (Sdk/iOS.props: <PublishAot>true</PublishAot>). Passing it as a *global* property makes the SDK
+#         refuse the publish with
+#           NETSDK1203: Ahead-of-time compilation is not supported for the target runtime identifier 'ios-arm64'
+#         (run 46873741278) even though the ILC host tool and the ios-arm64 NativeAOT runtime pack both
+#         exist. Left to the SDK's own project property, ILC runs and emits OME.dylib. --------------
 ENGINE_PUBLISH_DIR=""
-ENGINE_ASSEMBLY=""
 if [[ "$PROJECT_KIND" == "engine" ]]; then
   ENGINE_PUBLISH_DIR="$OUT_DIR/engine-publish/ios-arm64"
   rm -rf "$OUT_DIR/engine-publish"
   mkdir -p "$ENGINE_PUBLISH_DIR"
-  echo "== dotnet publish (managed, ios-arm64; Godot AOT-compiles it) =="
+  echo "== dotnet publish (NativeAOT through Godot.NET.Sdk, ios-arm64) =="
   ( cd "$PROJECT_DIR" && dotnet publish "$PROJECT_FILE" -c ExportRelease -r ios-arm64 --self-contained true \
-      -p:GodotTargetPlatform=ios -p:DebugType=None -p:DebugSymbols=false \
+      -p:GodotTargetPlatform=ios \
+      -p:DebugType=None -p:DebugSymbols=false \
       -o "$ENGINE_PUBLISH_DIR" ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
-  ENGINE_ASSEMBLY="$ENGINE_PUBLISH_DIR/OME.dll"
-  if [[ ! -f "$ENGINE_ASSEMBLY" ]]; then
-    echo "error: the publish wrote no OME.dll into $ENGINE_PUBLISH_DIR" >&2
+  if [[ ! -f "$ENGINE_PUBLISH_DIR/OME.dylib" ]]; then
+    echo "error: the NativeAOT publish wrote no OME.dylib into $ENGINE_PUBLISH_DIR" >&2
     ls -l "$ENGINE_PUBLISH_DIR" >&2 || true
     exit 1
   fi
-  echo "published: $ENGINE_ASSEMBLY ($(wc -c <"$ENGINE_ASSEMBLY" | tr -d ' ') bytes)"
+  echo "published: $ENGINE_PUBLISH_DIR/OME.dylib ($(wc -c <"$ENGINE_PUBLISH_DIR/OME.dylib" | tr -d ' ') bytes)"
+  file "$ENGINE_PUBLISH_DIR/OME.dylib"
 fi
 
 # --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
@@ -206,7 +204,7 @@ echo "deployment targets: ${DEPLOY_TARGETS:-none}"
 echo "aot frameworks: ${AOT_FRAMEWORKS:-none}"
 echo "interpreter settings in project: ${INTERPRETER_HITS:-0}"
 if [[ -z "$AOT_FRAMEWORKS" ]]; then
-  echo "error: no *_aot.xcframework in the export; this build requires AOT, never the Mono interpreter." >&2
+  echo "error: no *_aot.xcframework in the export; this build requires NativeAOT static linking." >&2
   exit 1
 fi
 if [[ "${INTERPRETER_HITS:-0}" != "0" ]]; then
@@ -219,49 +217,60 @@ if [[ -n "$DEPLOY_TARGETS" ]] && ! printf '%s' "$DEPLOY_TARGETS" | tr ',' '\n' |
   exit 1
 fi
 
-# --- 3b. The engine shell's managed code: the engine assembly exists, its own types are in it (not an
-#         empty shell), and Godot's export produced the AOT form of it. The cheapest place to fail -
-#         before xcodebuild - and the listing is kept as evidence. -------------------------------
+# --- 3b. The engine shell's managed code: OME.dylib, NativeAOT, arm64, exporting Godot's entry
+#         point. This is the cheapest place to fail - before xcodebuild - and the nm output is kept
+#         as evidence (ENGINE-INTEGRATION §1 facts 5-6, §4.1). ------------------------------------
 SYMBOLS_DIR="$OUT_DIR/symbols"
-ENGINE_AOT=""
-ENGINE_ASSEMBLY_NAMES="Ome.Engine.Frontend Ome.Engine.Vm Ome.Scripting.Lua Ome.Engine.Devices"
+ENGINE_DYLIB=""
+ENGINE_SYMBOL=""
+EMBEDDED_OME=""
+EMBEDDED_SYMBOL=""
 if [[ "$PROJECT_KIND" == "engine" ]]; then
   mkdir -p "$SYMBOLS_DIR"
-  ASSEMBLY_BYTES="$(wc -c <"$ENGINE_ASSEMBLY" | tr -d ' ')"
-  echo "engine assembly bytes: $ASSEMBLY_BYTES"
-  if [[ "${ASSEMBLY_BYTES:-0}" -lt 100000 ]]; then
-    echo "error: OME.dll is only $ASSEMBLY_BYTES bytes; that is not the compiled engine." >&2
-    exit 1
-  fi
-  : >"$SYMBOLS_DIR/engine-assembly.txt"
-  {
-    echo "# OME.dll: the engine's managed assembly, as published for ios-arm64"
-    echo "sha256 $(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$ENGINE_ASSEMBLY")"
-    echo "bytes $ASSEMBLY_BYTES"
-    echo
-    echo "# engine type names found in the assembly metadata (proof it is the engine, not a stub)"
-  } >>"$SYMBOLS_DIR/engine-assembly.txt"
-  for needle in $ENGINE_ASSEMBLY_NAMES; do
-    count="$(grep -a -c "$needle" "$ENGINE_ASSEMBLY" || true)"
-    echo "$needle occurrences=$count" | tee -a "$SYMBOLS_DIR/engine-assembly.txt"
-    if [[ "${count:-0}" == "0" ]]; then
-      echo "error: OME.dll carries no '$needle'; it is not the engine assembly." >&2
-      exit 1
+  # The exporter publishes the project itself and turns the AOT library into <Assembly>_aot.xcframework
+  # (ExportPlugin.cs:295-456). Which of the two shapes it uses - a framework's `OME` or a bare
+  # `OME.dylib` - is the exporter's business, so both are accepted and the one that is found is recorded.
+  # Prefer the copy inside the xcframework: that is the object the app embeds.
+  for candidate in \
+    "$(find "$XCODE_DIR" -path '*_aot.xcframework*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
+    "$(find "$PROJECT_DIR" -path '*.godot*' -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)" \
+    "$ENGINE_PUBLISH_DIR/OME.dylib" \
+    "$(find "$PROJECT_DIR" -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)"; do
+    if [[ -n "$candidate" ]]; then
+      ENGINE_DYLIB="$candidate"
+      break
     fi
   done
-  echo "# exported type names (first 200, sorted)" >>"$SYMBOLS_DIR/engine-assembly.txt"
-  LC_ALL=C grep -a -o -E 'Ome\.[A-Za-z0-9_.]+' "$ENGINE_ASSEMBLY" | LC_ALL=C sort -u | head -n 200 \
-    >>"$SYMBOLS_DIR/engine-assembly.txt" || true
-  ENGINE_AOT="$( { ( cd "$XCODE_DIR" && find . -maxdepth 4 -type d -name 'OME_aot.xcframework' ) || true
-                  ( cd "$PROJECT_DIR" && find . -maxdepth 6 -type d -name 'OME_aot.xcframework' ) || true
-                } | head -n 1 )"
-  if [[ -z "$ENGINE_AOT" ]]; then
-    echo "error: the export produced no OME_aot.xcframework; the engine's assemblies would run interpreted." >&2
-    find "$XCODE_DIR" -maxdepth 4 -name '*_aot.xcframework' -print >&2 || true
+  if [[ -z "$ENGINE_DYLIB" ]]; then
+    echo "error: the export carries neither an *_aot.xcframework OME nor OME.dylib: the publish was not NativeAOT." >&2
+    find "$XCODE_DIR" -maxdepth 6 \( -name '*.dylib' -o -name '*.a' -o -name 'OME*.framework' \) -print >&2 || true
     exit 1
   fi
-  echo "engine AOT: $ENGINE_AOT"
-  find "$ENGINE_AOT" -maxdepth 3 -type f -print | head -n 10
+  echo "engine library: $ENGINE_DYLIB"
+  file "$ENGINE_DYLIB"
+  ENGINE_ARCHS="$(lipo -archs "$ENGINE_DYLIB" 2>/dev/null || true)"
+  echo "engine archs: ${ENGINE_ARCHS:-unknown}"
+  if [[ "$ENGINE_ARCHS" != "arm64" ]]; then
+    echo "error: $ENGINE_DYLIB is '${ENGINE_ARCHS:-unknown}', expected arm64 (a device build)." >&2
+    exit 1
+  fi
+  if ! nm -gU "$ENGINE_DYLIB" > "$SYMBOLS_DIR/nm-engine-library.txt" 2>&1; then
+    nm -g "$ENGINE_DYLIB" > "$SYMBOLS_DIR/nm-engine-library.txt" 2>&1
+  fi
+  ENGINE_SYMBOL="$(grep -E '[[:space:]]_?godotsharp_game_main_init$' "$SYMBOLS_DIR/nm-engine-library.txt" | head -n 3 || true)"
+  if [[ -z "$ENGINE_SYMBOL" ]]; then
+    echo "error: the engine library does not export godotsharp_game_main_init, so Godot cannot start the engine." >&2
+    head -n 40 "$SYMBOLS_DIR/nm-engine-library.txt" >&2
+    exit 1
+  fi
+  echo "engine symbol: $ENGINE_SYMBOL"
+  # The engine itself, not an empty shim: the library has to be the size of a compiled engine.
+  ENGINE_BYTES="$(wc -c <"$ENGINE_DYLIB" | tr -d ' ')"
+  echo "engine library bytes: $ENGINE_BYTES"
+  if [[ "${ENGINE_BYTES:-0}" -lt 8000000 ]]; then
+    echo "error: $ENGINE_DYLIB is only $ENGINE_BYTES bytes; that is not the compiled engine." >&2
+    exit 1
+  fi
 fi
 if [[ -f "$PBXPROJ" ]]; then
   cp "$PBXPROJ" "$LOG_DIR/project.pbxproj.orig"
@@ -346,49 +355,46 @@ for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
   fi
 done
 
-# --- 5c. The engine has to be inside the app, not only beside it: the pck (or, when Godot embeds it,
-#         the executable) carries the engine's assemblies, and the AOT form of them is linked in. A
-#         missing engine is the "starts and quits with no .NET line" failure of ENGINE-INTEGRATION §4.2. ---
-ENGINE_IN_PACKAGE=""
+# --- 5c. The engine has to be inside the app, not only beside it: Frameworks/OME.framework/OME,
+#         arm64, exporting the same entry point. A missing embed is exactly the "starts and quits
+#         with no .NET line" failure of ENGINE-INTEGRATION §4.2. ---------------------------------
 if [[ "$PROJECT_KIND" == "engine" ]]; then
-  PCK="$(find "$APP_PATH" -maxdepth 1 -type f -name '*.pck' -print -quit 2>/dev/null || true)"
-  # Godot either keeps the pck beside the executable or embeds it (binary_format/embed_pck); both are
-  # the app, so both are accepted as the carrier, and the one that matches everything is recorded.
-  for candidate in "$PCK" "$APP_BIN"; do
-    [[ -n "$candidate" ]] || continue
-    missing=""
-    for needle in $ENGINE_ASSEMBLY_NAMES; do
-      count="$(grep -a -c "$needle" "$candidate" || true)"
-      if [[ "${count:-0}" == "0" ]]; then
-        missing="$needle"
-        break
-      fi
-    done
-    if [[ -z "$missing" ]]; then
-      ENGINE_IN_PACKAGE="$candidate"
+  # The exporter has two shapes for the same thing (Frameworks/OME.framework/OME or Frameworks/OME.dylib),
+  # so both are accepted; what matters is that one is inside the app and exports the entry point.
+  for candidate in \
+    "$APP_PATH/Frameworks/OME.framework/OME" \
+    "$(find "$APP_PATH/Frameworks" -maxdepth 4 -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
+    "$(find "$APP_PATH" -maxdepth 6 -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)"; do
+    if [[ -f "$candidate" ]]; then
+      EMBEDDED_OME="$candidate"
       break
     fi
   done
-  if [[ -z "$ENGINE_IN_PACKAGE" ]]; then
-    echo "error: neither the pck nor the executable carries the engine's assemblies ($ENGINE_ASSEMBLY_NAMES missing '$missing')." >&2
-    find "$APP_PATH" -maxdepth 2 -type f -size +1M -print >&2 || true
+  if [[ -z "$EMBEDDED_OME" ]]; then
+    echo "error: no OME framework or dylib inside $APP_PATH: the NativeAOT library was not embedded in the app." >&2
+    ls -l "$APP_PATH/Frameworks" >&2 2>/dev/null || echo "error: no Frameworks directory in $APP_PATH" >&2
     exit 1
   fi
-  echo "engine carrier in the app: $ENGINE_IN_PACKAGE ($(wc -c <"$ENGINE_IN_PACKAGE" | tr -d ' ') bytes)"
-  : >"$SYMBOLS_DIR/engine-in-package.txt"
-  {
-    echo "# the engine's assemblies inside $(basename "$ENGINE_IN_PACKAGE")"
-    echo "bytes $(wc -c <"$ENGINE_IN_PACKAGE" | tr -d ' ')"
-  } >>"$SYMBOLS_DIR/engine-in-package.txt"
-  for needle in $ENGINE_ASSEMBLY_NAMES; do
-    count="$(grep -a -c "$needle" "$ENGINE_IN_PACKAGE" || true)"
-    echo "$needle occurrences=$count" | tee -a "$SYMBOLS_DIR/engine-in-package.txt"
-  done
-  LC_ALL=C grep -a -o -E 'Ome\.[A-Za-z0-9_.]+' "$ENGINE_IN_PACKAGE" | LC_ALL=C sort -u | head -n 200 \
-    >>"$SYMBOLS_DIR/engine-in-package.txt" || true
-  # The AOT artefacts are linked into the executable (Mono AOT is static), so the app binary itself has
-  # to stay arm64; a fat or simulator slice would prove nothing.
-  echo "app binary for the AOT engine: $APP_BIN ($(file -b "$APP_BIN" 2>/dev/null || true))"
+  echo "embedded engine: $EMBEDDED_OME"
+  file "$EMBEDDED_OME"
+  EMBEDDED_ARCHS="$(lipo -archs "$EMBEDDED_OME" 2>/dev/null || true)"
+  echo "embedded engine archs: ${EMBEDDED_ARCHS:-unknown}"
+  if [[ "$EMBEDDED_ARCHS" != "arm64" ]]; then
+    echo "error: the embedded OME is '${EMBEDDED_ARCHS:-unknown}', expected arm64." >&2
+    exit 1
+  fi
+  if ! nm -gU "$EMBEDDED_OME" > "$SYMBOLS_DIR/nm-engine-embedded.txt" 2>&1; then
+    nm -g "$EMBEDDED_OME" > "$SYMBOLS_DIR/nm-engine-embedded.txt" 2>&1
+  fi
+  EMBEDDED_SYMBOL="$(grep -E '[[:space:]]_?godotsharp_game_main_init$' "$SYMBOLS_DIR/nm-engine-embedded.txt" | head -n 3 || true)"
+  if [[ -z "$EMBEDDED_SYMBOL" ]]; then
+    echo "error: the embedded OME.framework does not export godotsharp_game_main_init." >&2
+    head -n 40 "$SYMBOLS_DIR/nm-engine-embedded.txt" >&2
+    exit 1
+  fi
+  echo "embedded engine symbol: $EMBEDDED_SYMBOL"
+  EMBEDDED_BYTES="$(wc -c <"$EMBEDDED_OME" | tr -d ' ')"
+  echo "embedded engine bytes: $EMBEDDED_BYTES"
 fi
 
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
@@ -405,19 +411,16 @@ if ! unzip -l "$IPA_PATH" | grep -q "Payload/$(basename "$APP_PATH")/Info.plist"
   echo "error: $IPA_PATH is not shaped like an .ipa (no Payload/$(basename "$APP_PATH")/Info.plist)" >&2
   exit 1
 fi
-# The engine has to be in the archive that ships, not only in the build directory: the pck (or the
-# executable, when the pck is embedded) must be listed inside Payload/<App>.app.
+# An engine shell whose IPA lacks the embedded framework installs and starts, then exits with no
+# .NET line (ENGINE-INTEGRATION §4.2): check the shipped archive, not the build directory.
 if [[ "$PROJECT_KIND" == "engine" ]]; then
   APP_BUNDLE_NAME="$(basename "$APP_PATH")"
-  if [[ -n "$PCK" ]]; then
-    if ! unzip -l "$IPA_PATH" | grep -qF "Payload/${APP_BUNDLE_NAME}/$(basename "$PCK")"; then
-      echo "error: $IPA_PATH carries no Payload/${APP_BUNDLE_NAME}/$(basename "$PCK")." >&2
-      exit 1
-    fi
-    echo "ipa carries the engine's pck: Payload/${APP_BUNDLE_NAME}/$(basename "$PCK")"
-  else
-    echo "ipa carries the engine inside the executable (embed_pck): Payload/${APP_BUNDLE_NAME}/${APP_BUNDLE_NAME}"
+  if ! unzip -l "$IPA_PATH" | grep -qE "Payload/${APP_BUNDLE_NAME}/Frameworks/([^/]+/)*OME(\.dylib)?$"; then
+    echo "error: $IPA_PATH carries no Payload/${APP_BUNDLE_NAME}/Frameworks/.../OME: the engine is not in the package." >&2
+    unzip -l "$IPA_PATH" | grep -i -E 'framework|dylib' >&2 || true
+    exit 1
   fi
+  echo "ipa carries the embedded engine: $(unzip -l "$IPA_PATH" | grep -E "Frameworks/([^/]+/)*OME(\.dylib)?$" | awk '{print $4}' | head -n 1)"
 fi
 
 # --- 7. Record what this build actually was. ----------------------------------------------------
@@ -425,12 +428,12 @@ BUILD_INFO="$OUT_DIR/build-info.json"
 python3 - "$BUILD_INFO" "$MODE" "$TEAM_ID" "$BUNDLE_ID" "$SCHEME" "$XCODE_CONFIGURATION" \
           "$ARCHIVE_PATH" "$APP_PATH" "$APP_BIN" "$XCODE_ZIP" "$IPA_PATH" \
           "$PINNED_DOTNET" "$RESOLVED_DOTNET" "$DEPLOY_TARGETS" "$AOT_FRAMEWORKS" \
-          "$PROJECT_KIND" "$ENGINE_ASSEMBLY" "$ENGINE_AOT" "$ENGINE_IN_PACKAGE" <<'PY'
+          "$PROJECT_KIND" "$ENGINE_DYLIB" "$ENGINE_SYMBOL" "$EMBEDDED_OME" "$EMBEDDED_SYMBOL" <<'PY'
 import hashlib, json, os, subprocess, sys
 
 (info_path, mode, team, bundle, scheme, configuration, archive, app, app_bin,
  xcode_zip, ipa, dotnet_pinned, dotnet_resolved, deploy_targets, aot_frameworks,
- project_kind, engine_assembly, engine_aot, engine_in_package) = sys.argv[1:20]
+ project_kind, engine_library, engine_symbol, embedded_engine, embedded_symbol) = sys.argv[1:21]
 
 def run(*cmd):
     try:
@@ -494,17 +497,13 @@ info = {
     "ipaBytes": size(ipa),
     "projectKind": project_kind,
     "upstreamCommit": run("git", "rev-parse", "HEAD:upstream"),
-    "managedPublish": "godot-mono-aot" if project_kind == "engine" else "",
-    "nativeAot": False,
-    "nativeAotNote": ("NETSDK1203: .NET 10 has no Ahead-of-time compiler for ios-arm64 "
-                      "(runtime.ios-arm64.Microsoft.DotNet.ILCompiler stops at 8.0.0-preview.*); "
-                      "see run 46873741278. Godot's Mono AOT is the iOS form that compiles.") if project_kind == "engine" else "",
-    "engineAssembly": os.path.basename(engine_assembly) if engine_assembly else "",
-    "engineAssemblySha256": sha256(engine_assembly) if engine_assembly and os.path.exists(engine_assembly) else "",
-    "engineAssemblyBytes": size(engine_assembly) if engine_assembly else 0,
-    "engineAotFramework": os.path.basename(engine_aot.rstrip("/")) if engine_aot else "",
-    "engineInPackage": os.path.basename(engine_in_package) if engine_in_package else "",
-    "engineInPackageBytes": size(engine_in_package) if engine_in_package else 0,
+    "engineLibrary": os.path.basename(engine_library) if engine_library else "",
+    "engineLibrarySha256": sha256(engine_library) if engine_library and os.path.exists(engine_library) else "",
+    "engineLibraryBytes": size(engine_library) if engine_library else 0,
+    "engineSymbol": engine_symbol,
+    "engineEmbedded": os.path.basename(embedded_engine) if embedded_engine else "",
+    "engineEmbeddedSha256": sha256(embedded_engine) if embedded_engine and os.path.exists(embedded_engine) else "",
+    "engineEmbeddedSymbol": embedded_symbol,
     "signed": False,
     "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }
@@ -518,7 +517,7 @@ PY
 #         without trusting this log. The hashes are per run on purpose: an .a / .dylib inside carries
 #         a timestamp, so the run id - not the hash - identifies a build (HANDOFF §10.5). ----------
 ARTS=("$IPA_PATH" "$XCODE_ZIP" "$BUILD_INFO")
-for symbol_file in "$SYMBOLS_DIR/engine-assembly.txt" "$SYMBOLS_DIR/engine-in-package.txt"; do
+for symbol_file in "$SYMBOLS_DIR/nm-engine-library.txt" "$SYMBOLS_DIR/nm-engine-embedded.txt"; do
   if [[ -f "$symbol_file" ]]; then
     ARTS+=("$symbol_file")
   fi
