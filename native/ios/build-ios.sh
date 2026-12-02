@@ -328,13 +328,16 @@ To relink with your own FFmpeg build:
 native/ios/relink-check.sh in the repository performs exactly this link and fails if any FFmpeg
 symbol stays unresolved, so the materials are verified rather than merely shipped.
 LINK
-bash "$script_dir/relink-check.sh" "$relink_dir" "$output_directory/RELINK-CHECK.txt"
-echo "OK: $relink_dir"
-echo "OK: $output_directory/RELINK-CHECK.txt"
-
+# The tarball is built before the link check so the check links against exactly what ships: a green
+# run then covers the published artifact, not only the working copy that produced it.
 archive_name="ome-ios-ffmpeg-${version}-arm64-lgpl-static.tar.gz"
 tar -czf "$output_directory/$archive_name" -C "$stage" ome-ffmpeg
 ( cd -- "$output_directory" && shasum -a 256 "$archive_name" > "$archive_name.sha256" )
+
+bash "$script_dir/relink-check.sh" "$relink_dir" "$output_directory/RELINK-CHECK.txt" \
+    "$output_directory/$archive_name"
+echo "OK: $relink_dir"
+echo "OK: $output_directory/RELINK-CHECK.txt"
 
 # --- 8. Artifact manifest ---------------------------------------------------------------------
 # One machine-readable list of everything this run produced, with its hash, so a release job can

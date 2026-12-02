@@ -90,6 +90,15 @@ jobs:
             fi
           done
 
+      - name: Assert the iOS link smoke passed
+        run: |
+          check=build/ios-ffmpeg-dist/RELINK-CHECK.txt
+          grep -q '^relink: OK$' "$check"
+          grep -q '^shipped relink: OK$' "$check"
+          grep -q 'shipped binary: .*is architecture: arm64' "$check"
+          grep -q 'ome_movie_open' "$check"
+          echo "link smoke: an arm64 iOS executable linked against the published tarball's archives"
+
       - name: Show the build configuration
         if: always()
         run: |
