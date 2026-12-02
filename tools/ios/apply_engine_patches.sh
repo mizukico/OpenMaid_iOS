@@ -37,7 +37,7 @@ if [[ -n "$pinned" && "$actual" != "$pinned" ]]; then
 fi
 
 patches=()
-while IFS= read -r patch; do patches+=("$patch"); done < <(ls "$root"/patches/ios/*.diff | sort)
+while IFS= read -r patch; do patches+=("$patch"); done < <(ls "$root"/patches/ios/*.diff | sort | tr -d '\r')
 
 if [[ "$mode" == "revert" ]]; then
   # Reverse order, so a later patch never leaves an earlier one half-applied.
