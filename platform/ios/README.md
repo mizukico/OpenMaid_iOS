@@ -76,3 +76,21 @@ dotnet build upstream/godot/OME.csproj -c Release -p:GodotTargetPlatform=ios -p:
 ```
 
 `OmeIosRequireNativeArchives=false` 只用于编译检查；真实导出**不要**设置它，否则缺库会留到链接期。
+
+## 诊断包（运行时这一半）
+
+契约是 `internal/docs/ios/DIAGNOSTICS-SCHEMA.md` v1，交接清单在
+`internal/docs/ios/DIAGNOSTICS-HANDOFF-2026-12-02.md`（内部文档，不进本仓库）。这里只记运行时要守的东西。
+
+- **位置**：`<Documents>/OpenMaidLogs/Diagnostics/`（Files App 可见，靠导出时的
+  `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`）；导出包在 `<Documents>/OpenMaidLogs/exports/diag-<utc>.zip`。
+- **运行时写**：`build.txt`、`scene.txt`、`log-NNNN.txt`、`crash.txt`、`index.json`、`frames/NNNN/` 的**目录与校验**
+  （按契约保留 20 帧、日志合计 20 MB、zip ≤ 50 MB）。
+- **前端写**：`frames/NNNN/` 里的 `shot.png`、`pass-<layer>.png`、`drawtrace.jsonl`、`manifest.json`；运行时只做
+  `FrameIndex.ValidateFrame` 只读校验，**不生成 manifest**。
+- **不常开**：契约 §6 禁止常开自动记录。只有三种触发：用户手动、断言/异常、场景切换抽样（每 50 次）。
+- **入口**：`IosHost.RequestCapture(CaptureTrigger.Manual, "user")` 请求一帧，`IosHost.Diagnostics.Export(saveDirs)`
+  产出 zip；断言用 `IosHost.RecordAssertion(message)`，场景用 `IosHost.RecordScene(script, mode, chapter)`。
+
+**尚未接上的两块（属前端/原生桥，不在运行时）**：① 用户能按到的「抓一帧」按钮（现在没有任何调用点，`DiagnosticsTriggers.RequestManual()`
+存在但没人调）；② 导出后的 `UIActivityViewController` 分享面板。它们缺着，真机就一次也产不出 `frames/0001/`。
