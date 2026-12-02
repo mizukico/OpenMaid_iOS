@@ -285,6 +285,50 @@ open(presets_path, "w", encoding="utf-8").write(text + "\n" + body)
 print(f"export_presets.cfg: appended preset.{index} (iOS), after {shown}")
 PY
 
+# 9. A single-project solution. Godot's .NET export publishes the *solution*, not the csproj
+#    (GodotSharpDirs.ProjectSlnPath -> BuildManager.PublishProjectBlocking), and upstream's OME.sln
+#    carries two projects: OME and Ome.Engine.Frontend. Publishing that pair with one `-o` directory is
+#    what a publish of a solution cannot do cleanly (NETSDK1194) and what may fail on the library;
+#    every symptom is hidden behind "Failed to build project. Check MSBuild panel for details."
+#    (run 46927817734). The staged solution therefore keeps exactly the app project.
+"$PY" - "$STAGE/upstream/godot/OME.sln" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+match = re.search(r'^Project\("[^"]+"\) = "OME", "OME\.csproj", "\{([0-9A-Fa-f-]+)\}"$', text, re.MULTILINE)
+if not match:
+    raise SystemExit(f"no OME project in {path}")
+guid = match.group(1)
+body = f"""Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}}") = "OME", "OME.csproj", "{{{guid}}}"
+EndProject
+Global
+\tGlobalSection(SolutionConfigurationPlatforms) = preSolution
+\t\tDebug|Any CPU = Debug|Any CPU
+\t\tExportDebug|Any CPU = ExportDebug|Any CPU
+\t\tExportRelease|Any CPU = ExportRelease|Any CPU
+\tEndGlobalSection
+\tGlobalSection(ProjectConfigurationPlatforms) = postSolution
+\t\t{{{guid}}}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+\t\t{{{guid}}}.Debug|Any CPU.Build.0 = Debug|Any CPU
+\t\t{{{guid}}}.ExportDebug|Any CPU.ActiveCfg = ExportDebug|Any CPU
+\t\t{{{guid}}}.ExportDebug|Any CPU.Build.0 = ExportDebug|Any CPU
+\t\t{{{guid}}}.ExportRelease|Any CPU.ActiveCfg = ExportRelease|Any CPU
+\t\t{{{guid}}}.ExportRelease|Any CPU.Build.0 = ExportRelease|Any CPU
+\tEndGlobalSection
+\tGlobalSection(SolutionProperties) = preSolution
+\t\tHideSolutionNode = FALSE
+\tEndGlobalSection
+EndGlobal
+"""
+open(path, "w", encoding="utf-8", newline="\n").write(body)
+print("OME.sln: reduced to the single app project (Godot publishes the solution)")
+PY
+
 echo "== staged =="
 echo "project=$STAGE/upstream/godot"
 echo "upstream=$UPSTREAM_COMMIT"
