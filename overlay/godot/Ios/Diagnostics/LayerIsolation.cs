@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
 namespace Ome.Ios.Diagnostics;
@@ -12,6 +13,11 @@ namespace Ome.Ios.Diagnostics;
 /// the locator HUD). So the layer list is derived from the node tree — one group per <see cref="CanvasLayer"/> child
 /// and one for the plain canvas items — rather than from names this engine never had. That derivation is why nothing
 /// here hard-codes "bg" or "chara": if the tree changes, the list changes with it.
+///
+/// A <see cref="CanvasLayer"/> is a <see cref="Node"/>, not a <see cref="CanvasItem"/>: it draws by hosting canvas
+/// items on its own layer, and hiding it means hiding those items. So a layer's group is the canvas items inside it,
+/// collected once here, and every visibility operation walks the same groups instead of only the root's direct
+/// <see cref="CanvasItem"/> children (which would leave everything on a layer visible).
 ///
 /// Isolation only touches <c>Visible</c>. Transforms, modulate, blend and z-order are untouched, so a layer's pixels
 /// are exactly what the composition shows of it.
@@ -29,13 +35,17 @@ public static class LayerIsolation
     {
         ArgumentNullException.ThrowIfNull(root);
         var plain = new List<CanvasItem>();
-        var layers = new List<(int Layer, string Name, CanvasItem Item)>();
+        var layers = new List<(int Layer, string Name, List<CanvasItem> Items)>();
         foreach (Node child in root.GetChildren())
         {
             switch (child)
             {
                 case CanvasLayer canvasLayer:
-                    layers.Add((canvasLayer.Layer, canvasLayer.Name.ToString(), canvasLayer));
+                    // Its content — the canvas items it draws — is the layer; the CanvasLayer node itself is only
+                    // the layer's host and cannot be hidden as a canvas item.
+                    var items = new List<CanvasItem>();
+                    CollectCanvasItems(canvasLayer, items);
+                    layers.Add((canvasLayer.Layer, canvasLayer.Name.ToString(), items));
                     break;
                 case CanvasItem canvasItem:
                     plain.Add(canvasItem);
@@ -48,9 +58,25 @@ public static class LayerIsolation
 
         var groups = new List<LayerGroup>(1 + layers.Count);
         if (plain.Count > 0) groups.Add(new LayerGroup(PlainCanvasName, plain));
-        foreach ((int layer, string name, CanvasItem item) in layers)
-            groups.Add(new LayerGroup(string.IsNullOrWhiteSpace(name) ? $"layer{layer}" : name, [item]));
+        foreach ((int layer, string name, List<CanvasItem> items) in layers)
+            groups.Add(new LayerGroup(string.IsNullOrWhiteSpace(name) ? $"layer{layer}" : name, items));
         return groups;
+    }
+
+    /// <summary>The canvas items under <paramref name="node"/>, in tree order. A canvas item's own subtree moves
+    /// with it, so the walk stops there; a nested CanvasLayer still belongs to the outer layer's group.</summary>
+    private static void CollectCanvasItems(Node node, List<CanvasItem> into)
+    {
+        foreach (Node child in node.GetChildren())
+        {
+            if (child is CanvasItem canvasItem)
+            {
+                into.Add(canvasItem);
+                continue;
+            }
+            // A CanvasLayer (nested) or a plain Node wrapper: walk through it, its canvas items are this layer's.
+            CollectCanvasItems(child, into);
+        }
     }
 
     /// <summary>Make only <paramref name="visible"/> visible among the tree's composite layers.</summary>
@@ -59,17 +85,22 @@ public static class LayerIsolation
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(visible);
         var shown = new HashSet<CanvasItem>(visible.Items);
-        foreach (Node child in root.GetChildren())
-            if (child is CanvasItem item)
-                item.Visible = shown.Contains(item);
+        foreach (LayerGroup group in Enumerate(root))
+            SetVisible(group.Items, group.Items.Any(shown.Contains));
     }
 
     /// <summary>Hide every composite layer: the empty composition, which tells a capture apart from a failed one.</summary>
     public static void HideAll(Node root)
     {
-        foreach (Node child in root.GetChildren())
-            if (child is CanvasItem item)
-                item.Visible = false;
+        foreach (LayerGroup group in Enumerate(root))
+            SetVisible(group.Items, false);
+    }
+
+    private static void SetVisible(IReadOnlyList<CanvasItem> items, bool visible)
+    {
+        foreach (CanvasItem item in items)
+            if (GodotObject.IsInstanceValid(item))
+                item.Visible = visible;
     }
 
     /// <summary>
@@ -85,8 +116,8 @@ public static class LayerIsolation
         public Restore(Node root)
         {
             ArgumentNullException.ThrowIfNull(root);
-            foreach (Node child in root.GetChildren())
-                if (child is CanvasItem item)
+            foreach (LayerGroup group in Enumerate(root))
+                foreach (CanvasItem item in group.Items)
                     _saved.Add((item, item.Visible));
         }
 
