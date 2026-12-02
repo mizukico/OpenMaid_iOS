@@ -43,6 +43,9 @@ def main() -> int:
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--branches", required=True)
     ap.add_argument("--expect", action="append", default=[], metavar="PATH=BLOB")
+    ap.add_argument("--expect-file", action="append", default=[], metavar="PATH",
+                    help="assert that this path exists at the merged tip (exact path: a wrong "
+                         "directory turns 'exists' into 'missing' -- check the real location first)")
     args = ap.parse_args()
 
     repo, merged, base = args.repo, args.merged, args.base
@@ -96,6 +99,16 @@ def main() -> int:
             got = blob(repo, merged, path)
             ok = got is not None and got.startswith(want)
             print("   %-4s %-62s expected=%s merged=%s" % ("PASS" if ok else "FAIL", path, want, (got or "-")[:9]))
+            if not ok:
+                failures += 1
+
+    if args.expect_file:
+        print()
+        print("== file existence at the merged tip")
+        for path in args.expect_file:
+            got = blob(repo, merged, path)
+            ok = got is not None
+            print("   %-4s %-70s %s" % ("PASS" if ok else "FAIL", path, ("blob " + got[:9]) if got else "MISSING"))
             if not ok:
                 failures += 1
 
