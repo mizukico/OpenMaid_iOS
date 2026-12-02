@@ -335,6 +335,29 @@ echo "OK: $output_directory/RELINK-CHECK.txt"
 archive_name="ome-ios-ffmpeg-${version}-arm64-lgpl-static.tar.gz"
 tar -czf "$output_directory/$archive_name" -C "$stage" ome-ffmpeg
 ( cd -- "$output_directory" && shasum -a 256 "$archive_name" > "$archive_name.sha256" )
+
+# --- 8. Artifact manifest ---------------------------------------------------------------------
+# One machine-readable list of everything this run produced, with its hash, so a release job can
+# attach and verify the identical set without rebuilding, and so the LGPL relink materials can be
+# checked as a set rather than discovered by hand.
+manifest_file="$output_directory/ARTIFACTS.txt"
+{
+    echo "Open Maid iOS - FFmpeg ios-arm64 artifacts ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+    echo "ffmpeg: $version (LGPL-2.1-or-later, source sha256 $(value source_sha256))"
+    echo "toolchain: $xcode_version / SDK $sdk_version / deployment target $min_ios"
+    echo "ships: static libraries, provenance (BUILD-CONFIG, VERIFICATION), LGPL relink materials (relink/), RELINK-CHECK"
+    echo
+    printf '%-64s %12s  %s\n' sha256 bytes file
+    ( cd -- "$output_directory" && find . -type f ! -name ARTIFACTS.txt -print | LC_ALL=C sort | while IFS= read -r entry; do
+        printf '%-64s %12s  %s\n' \
+            "$(shasum -a 256 "$entry" | awk '{ print $1 }')" \
+            "$(wc -c < "$entry" | tr -d ' ')" \
+            "${entry#./}"
+    done )
+} > "$manifest_file"
+cat "$manifest_file"
+
 echo "OK: $output_directory/$archive_name"
 echo "OK: $build_config"
 echo "OK: $report"
+echo "OK: $manifest_file"
