@@ -79,8 +79,8 @@ public sealed class SuspensionFlush
     }
 
     /// <summary>
-    /// Asks for a pass. Returns true when this call ran one (or folded its request into a running pass); false when it
-    /// was folded into the pass already running, which will run once more.
+    /// Asks for a pass. Returns true when this call ran one; false when it was folded into the pass already running,
+    /// which will run once more.
     /// </summary>
     public bool Request(string reason)
     {
@@ -96,13 +96,16 @@ public sealed class SuspensionFlush
                 Coalesced++;
                 return false;
             }
+            // Claim the run inside the same lock that checked it. Setting the flag after releasing the lock left a
+            // window where two callers both saw "not running" and ran their steps at the same time.
+            _running = true;
         }
-        return Run(reason);
+        RunPasses(reason);
+        return true;
     }
 
-    private bool Run(string reason)
+    private void RunPasses(string reason)
     {
-        lock (_gate) _running = true;
         try
         {
             int pass = 0;
@@ -148,13 +151,19 @@ public sealed class SuspensionFlush
         }
         finally
         {
+            string? trailing;
             lock (_gate)
             {
                 _running = false;
+                trailing = _pendingReason;
                 _pendingReason = null;
             }
+            // A request that arrived after the loop ended cannot be folded any more; say so rather than drop it in
+            // silence (the window is microseconds, and the next suspension event flushes again).
+            if (trailing is not null)
+                _log?.Invoke(LogLevel.Warning,
+                             $"flush request '{trailing}' arrived after the last pass; left to the next suspension");
         }
-        return true;
     }
 
     private sealed record FlushStep(string Name, Action Flush, int Order);
