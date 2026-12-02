@@ -92,6 +92,17 @@ def run_gates(ipa_path: str, allow_failures: bool) -> tuple[list[dict], int]:
         # The audit's contract (ENGINE-v0.2.2-VERIFY §6): a record an auditor can reproduce - which
         # tool (by hash), the exact command, the counts it printed, and the real exit code.
         counts = {key: int(value) for value, key in re.findall(r"(\d+)\s+(PASS|FAIL|WARN|N/A)", text)}
+        if not counts:
+            # Some gates print one line per check ("PASS  macho.exports...") and put their summary on stderr
+            # in a format that is not a count table; count the verdict lines instead of leaving the record
+            # empty, without touching the gate itself.
+            for line in output.splitlines():
+                head = line.strip().split(" ", 1)[0]
+                if head in ("PASS", "FAIL", "WARN", "N/A"):
+                    counts[head] = counts.get(head, 0) + 1
+            verdict = [line for line in output.splitlines() if line.strip().startswith("VERDICT")]
+            if verdict and "OK" in verdict[-1]:
+                counts.setdefault("VERDICT_OK", 1)
         records.append({
             "tool": rel_path,
             "toolSha256": sha256_file(script),
@@ -215,6 +226,25 @@ def main(argv: list[str]) -> int:
                     fonts.append(os.path.relpath(os.path.join(root_dir, name), app_root).replace(os.sep, "/"))
         if args.font and len(fonts) != 1:
             print(f"error: the bundle must carry exactly one font file, found {fonts}", file=sys.stderr)
+            return 1
+
+        # A Mach-O binary inside the bundle must be executable, not only the app's main executable:
+        # dyld refuses to load a framework whose image is 0644 (that is the difference this A/B package
+        # tests, #W153). Checked here because the audit's permission gate has no such rule.
+        thin = []
+        for root_dir, _, files in os.walk(app_root):
+            for name in files:
+                path = os.path.join(root_dir, name)
+                rel = os.path.relpath(path, app_root).replace(os.sep, "/")
+                if not rel.startswith("Frameworks/"):
+                    continue
+                with open(path, "rb") as handle:
+                    magic = handle.read(4)
+                if magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+                    if not os.access(path, os.X_OK):
+                        thin.append(rel)
+        if thin:
+            print(f"error: Mach-O under Frameworks/ is not executable: {thin}", file=sys.stderr)
             return 1
 
         out_ipa = os.path.join(out_dir, os.path.basename(base_ipa))

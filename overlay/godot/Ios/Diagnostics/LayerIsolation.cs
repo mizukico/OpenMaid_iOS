@@ -27,7 +27,7 @@ public static class LayerIsolation
     /// <summary>One composite layer: the nodes that make it up, and whether it was visible before the capture.</summary>
     public sealed record LayerGroup(string Name, IReadOnlyList<CanvasItem> Items);
 
-    private const string PlainCanvasName = "canvas";
+    private const string PlainCanvasName = Ome.Platform.Ios.Diagnostics.DiagnosticsLayerNames.Canvas;
 
     /// <summary>The composite layers of <paramref name="root"/>, in the tree's order (bottom-ish first, as Godot
     /// draws: plain canvas items, then CanvasLayers by their layer number).</summary>
@@ -58,8 +58,23 @@ public static class LayerIsolation
 
         var groups = new List<LayerGroup>(1 + layers.Count);
         if (plain.Count > 0) groups.Add(new LayerGroup(PlainCanvasName, plain));
+        // Two CanvasLayers can share a number (the exit dim and the options panel are both on 100). Their names would
+        // then collide and one pass image would overwrite the other, so a repeated name gets a suffix.
+        var used = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach ((int layer, string name, List<CanvasItem> items) in layers)
-            groups.Add(new LayerGroup(string.IsNullOrWhiteSpace(name) ? $"layer{layer}" : name, items));
+        {
+            string groupName = string.IsNullOrWhiteSpace(name) ? $"layer{layer}" : name;
+            if (used.TryGetValue(groupName, out int seen))
+            {
+                used[groupName] = seen + 1;
+                groupName = $"{groupName}#{seen + 1}";
+            }
+            else
+            {
+                used[groupName] = 1;
+            }
+            groups.Add(new LayerGroup(groupName, items));
+        }
         return groups;
     }
 
