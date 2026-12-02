@@ -61,31 +61,41 @@ def utc_stamp() -> str:
 
 
 def run_gates(ipa_path: str, allow_failures: bool) -> tuple[list[dict], int]:
-    """Run the build side's two local gates and return their records plus the number of failures."""
+    """Run the local gates and return their records plus the number of *hard* failures.
+
+    Three gates, and they are not equal: the permission gate can never be waived (a package whose main
+    executable is 100666 does not launch - audit #W138), while verify-engine-shell legitimately fails on
+    an engine-free package ("no OME image"). `allow_failures` only covers the latter.
+    """
     python = sys.executable
+    gates = [
+        ("verify-engine-shell", "tools/ios/verify-engine-shell.py", ["{ipa}"], True),
+        ("check-ipa-audio", "tools/ios/check-ipa-audio.py", ["{ipa}"], True),
+        ("check-ipa-permissions", "tools/audit/check-ipa-permissions.py", ["--ipa", "{ipa}"], False),
+    ]
     records: list[dict] = []
-    failures = 0
-    for tool, label in (("verify-engine-shell.py", "verify-engine-shell"),
-                        ("check-ipa-audio.py", "check-ipa-audio")):
-        script = os.path.join(REPO_ROOT, "tools", "ios", tool)
+    hard_failures = 0
+    for label, rel_path, argv, waivable in gates:
+        script = os.path.join(REPO_ROOT, rel_path)
         if not os.path.exists(script):
-            print(f"warn: {tool} not found, gate skipped")
+            print(f"warn: {rel_path} not found, gate skipped")
             continue
-        proc = subprocess.run([python, script, ipa_path], capture_output=True, text=True)
+        cmd = [python, script] + [ipa_path if a == "{ipa}" else a for a in argv]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
         output = (proc.stdout or "") + "\n" + (proc.stderr or "")
         summary = [line.strip() for line in output.splitlines()
-                   if line.strip().startswith(label + ":") or line.strip().startswith("result:")]
+                   if line.strip().startswith(label + ":") or line.strip().startswith("result:")
+                   or line.strip().startswith("VERDICT:")]
         text = summary[-1] if summary else f"{label}: no summary line (exit {proc.returncode})"
         print(text)
-        records.append({"tool": tool, "exitCode": proc.returncode, "summary": text})
+        records.append({"tool": rel_path, "exitCode": proc.returncode, "summary": text})
         if proc.returncode != 0:
-            failures += 1
-            if allow_failures:
-                # A known, documented gap (e.g. the movie ABI symbols until the FFmpeg archives are
-                # linked in) may stay - but it is recorded in build-info and must be stated in the
-                # release notes. Nothing is silently waived.
+            if waivable and allow_failures:
                 print(f"note: {label} reported FAIL and was allowed: see build-info.localRepack.verification")
-    return records, failures
+            else:
+                hard_failures += 1
+                print(f"error: {label} reported FAIL and cannot be waived")
+    return records, hard_failures
 
 
 def main(argv: list[str]) -> int:
@@ -111,6 +121,14 @@ def main(argv: list[str]) -> int:
 
     with zipfile.ZipFile(base_ipa) as zf:
         names = [n for n in zf.namelist() if not n.endswith("/")]
+        # Zip entries carry the Unix mode in external_attr and the platform in create_system; a repack
+        # that writes them back as "0" loses the executable bit and the app stops launching
+        # (audit #W138 measured exactly that: 100666 x15, create_system=0, no directory entries).
+        # Keep what the base package says, and give new files a sane mode.
+        meta = {
+            info.filename: (info.external_attr, info.create_system, info.date_time)
+            for info in zf.infolist()
+        }
         apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and n.count("/") >= 2})
         if len(apps) != 1:
             print(f"error: expected exactly one app bundle, found {apps}", file=sys.stderr)
@@ -191,12 +209,39 @@ def main(argv: list[str]) -> int:
         out_ipa = os.path.join(out_dir, os.path.basename(base_ipa))
         if os.path.exists(out_ipa):
             os.remove(out_ipa)
+        # Directories first (a zip without them is still readable, but the package shape an audit
+        # records is the one the run produced), then files with their original modes.
+        directories: list[str] = []
+        for directory, subdirs, _files in os.walk(staging):
+            for name in subdirs:
+                full = os.path.join(directory, name)
+                directories.append(os.path.relpath(full, staging).replace(os.sep, "/") + "/")
+        executable_names = {arc for arc in names if meta.get(arc, (0, 0, (1980, 1, 1, 0, 0, 0)))[0] >> 16 & 0o111}
         with zipfile.ZipFile(out_ipa, "w", zipfile.ZIP_DEFLATED) as out_zip:
+            for arcname in sorted(directories):
+                info = zipfile.ZipInfo(arcname, date_time=meta.get(arcname, (0, 0, (1980, 1, 1, 0, 0, 0)))[2])
+                info.create_system = 3
+                info.external_attr = (0o40755 << 16) | 0x10
+                info.compress_type = zipfile.ZIP_STORED
+                out_zip.writestr(info, b"")
             for directory, _, files in os.walk(staging):
                 for name in sorted(files):
                     full = os.path.join(directory, name)
                     arcname = os.path.relpath(full, staging).replace(os.sep, "/")
-                    out_zip.write(full, arcname)
+                    mode = None
+                    if arcname in meta:
+                        attr, system, date_time = meta[arcname]
+                        mode = attr >> 16 if system == 3 else None
+                    else:
+                        date_time = (1980, 1, 1, 0, 0, 0)
+                    if mode is None:
+                        mode = 0o100755 if arcname in executable_names else 0o100644
+                    info = zipfile.ZipInfo(arcname, date_time=date_time)
+                    info.create_system = 3
+                    info.external_attr = mode << 16
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with open(full, "rb") as handle:
+                        out_zip.writestr(info, handle.read())
         new_sha = sha256_file(out_ipa)
         new_bytes = os.path.getsize(out_ipa)
         print(f"repacked: {out_ipa}")
