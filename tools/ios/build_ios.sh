@@ -47,6 +47,15 @@ case "$PROJECT_KIND" in
     APP_NAME="OpenMaid"
     ARTIFACT_STEM="openmaid-ios-engine"
     ;;
+  engine-ui)
+    # The delivered shape (#W148 / #W161): one app that carries the four shell pages AND the engine.
+    ENGINE_STAGE="${ENGINE_STAGE:-$ROOT/.tmp/engine-ui-stage}"
+    OME_STAGE_WITH_SHELL=1 bash "$ROOT/tools/ios/stage_engine.sh" "$ENGINE_STAGE"
+    PROJECT_DIR="$ENGINE_STAGE/upstream/godot"
+    PROJECT_FILE="OME.csproj"
+    APP_NAME="OpenMaid"
+    ARTIFACT_STEM="openmaid-ios-app"
+    ;;
   shell)
     # The engine-free shell (GAME-SHELL.md §5 stage 1): four pages - game library, font coverage, text
     # preview, settings - behind IosBoot.cs, with no engine in the package. It exists so a device build
@@ -194,6 +203,43 @@ if [[ -z "$PROJECT_PATH" ]]; then
   exit 1
 fi
 echo "project=$PROJECT_PATH"
+
+# --- 3a. The bundle's identity, asserted on the exported project before anything is built (audit
+#         #W154): an app directory named "App" or an empty CFBundleIdentifier is what SideStore
+#         reports as "Failed to get bundle ID ... Payload/App.app". Godot falls back silently when the
+#         preset's application/name or bundle_identifier is empty, so a missing preset line must fail
+#         here, not on the user's phone. ------------------------------------------------------
+APP_INFO_PLIST_EXPORTED="$(find "$XCODE_DIR" -maxdepth 2 -name '*-Info.plist' -print -quit)"
+if [[ -z "$APP_INFO_PLIST_EXPORTED" ]]; then
+  echo "error: the export carries no *-Info.plist; refusing to continue" >&2
+  exit 1
+fi
+BUNDLE_ID_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_INFO_PLIST_EXPORTED" 2>/dev/null || true)"
+BUNDLE_EXE_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_INFO_PLIST_EXPORTED" 2>/dev/null || true)"
+BUNDLE_NAME_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$APP_INFO_PLIST_EXPORTED" 2>/dev/null || true)"
+echo "exported bundle: identifier='$BUNDLE_ID_EXPORTED' executable='$BUNDLE_EXE_EXPORTED' name='$BUNDLE_NAME_EXPORTED'"
+if [[ -z "$BUNDLE_ID_EXPORTED" ]]; then
+  echo "error: CFBundleIdentifier is empty in the export (preset application/bundle_identifier missing?)" >&2
+  exit 1
+fi
+if [[ "$BUNDLE_ID_EXPORTED" != "$BUNDLE_ID" ]]; then
+  echo "error: CFBundleIdentifier is '$BUNDLE_ID_EXPORTED', expected '$BUNDLE_ID'" >&2
+  exit 1
+fi
+if [[ "$APP_NAME" == "App" ]]; then
+  echo "error: the app name resolved to 'App' (preset application/name empty); SideStore cannot install that" >&2
+  exit 1
+fi
+if [[ "$BUNDLE_EXE_EXPORTED" != "$APP_NAME" ]]; then
+  echo "error: CFBundleExecutable is '$BUNDLE_EXE_EXPORTED', expected '$APP_NAME'" >&2
+  exit 1
+fi
+if grep -rn '__APP_NAME__' "$XCODE_DIR" >/dev/null 2>&1; then
+  echo "error: the export still contains the __APP_NAME__ placeholder" >&2
+  grep -rn '__APP_NAME__' "$XCODE_DIR" | head -n 5 >&2
+  exit 1
+fi
+echo "bundle identity asserted: $APP_NAME / $BUNDLE_ID"
 
 XCODE_ZIP="$OUT_DIR/${ARTIFACT_STEM}-${MODE}-xcodeproj.zip"
 rm -f "$XCODE_ZIP"
@@ -416,6 +462,20 @@ if [[ "$PROJECT_KIND" == "engine" ]]; then
   EMBEDDED_BYTES="$(wc -c <"$EMBEDDED_OME" | tr -d ' ')"
   echo "embedded engine bytes: $EMBEDDED_BYTES"
 fi
+
+# --- 5d. Every embedded framework must be a framework by its own plist (audit #W154): SideStore
+#         reads CFBundleIdentifier from each Frameworks/*.framework/Info.plist and reports the package
+#         as having no bundle id when one is empty. -------------------------------------------------
+while IFS= read -r framework_plist; do
+  [[ -n "$framework_plist" ]] || continue
+  fw_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$framework_plist" 2>/dev/null || true)"
+  fw_type="$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$framework_plist" 2>/dev/null || true)"
+  if [[ -z "$fw_id" || "$fw_type" != "FMWK" ]]; then
+    echo "error: $framework_plist has identifier='$fw_id' packageType='$fw_type' (need non-empty / FMWK)" >&2
+    exit 1
+  fi
+  echo "framework ok: $(basename "$(dirname "$framework_plist")") id=$fw_id"
+done < <(find "$APP_PATH/Frameworks" -maxdepth 2 -name 'Info.plist' -print 2>/dev/null)
 
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
 IPA_PATH="$OUT_DIR/$(basename "$APP_PATH" .app)-${MODE}.ipa"

@@ -56,6 +56,36 @@ if [[ -d "$ROOT/overlay/godot/shell/Assets/fonts" ]]; then
   echo "Assets/fonts: $(ls -1 "$STAGE/upstream/godot/Assets/fonts" | paste -sd, -)"
 fi
 
+# Single package (#W148 / #W161): OME_STAGE_WITH_SHELL=1 compiles the shell's entry scene and its four
+# screens into the engine assembly and makes the app start on the shell, which hands over to
+# res://Main.tscn when the player enters the game. Deliberately not the shell's .csproj/.sln/Assets:
+# this stage keeps ONE project (the engine's), and the screens compile in through the same `**/*.cs`
+# glob the engine already uses - the platform layer they need is imported by patches/ios/0006.
+if [[ "${OME_STAGE_WITH_SHELL:-0}" == "1" ]]; then
+  echo "-- single package: shell into the engine stage --"
+  for scene in IosBoot.tscn GameLibrary.tscn FontCoverage.tscn Preview.tscn Settings.tscn; do
+    cp "$ROOT/overlay/godot/shell/$scene" "$STAGE/upstream/godot/$scene"
+    echo "  scene $scene"
+  done
+  mkdir -p "$STAGE/upstream/godot/Ios"
+  cp -R "$ROOT/overlay/godot/shell/Ios/Shell" "$STAGE/upstream/godot/Ios/Shell"
+  echo "  screens Ios/Shell: $(ls -1 "$STAGE/upstream/godot/Ios/Shell" | wc -l | tr -d ' ') file(s)"
+  "$PY" - "$STAGE/upstream/godot/project.godot" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+if 'run/main_scene="res://IosBoot.tscn"' in text:
+    sys.exit(0)
+lines = [line for line in text.splitlines(True)
+         if not line.startswith("run/main_scene=")]
+out = "".join(lines).replace('config/name="Open Maid Engine"', 'config/name="OpenMaid"')
+if 'run/main_scene=' not in out:
+    out = out.replace("[application]", '[application]\n\nrun/main_scene="res://IosBoot.tscn"', 1)
+open(path, "w", encoding="utf-8", newline="\n").write(out)
+print("project.godot: run/main_scene=res://IosBoot.tscn (single package)")
+PY
+fi
+
 # 3. The patches: upstream files with the iOS-only `#if OME_IOS_PLATFORM` halves added. Applied with
 #    `git apply` because that is how they were proven (`git apply --check` on the pinned commit).
 #
