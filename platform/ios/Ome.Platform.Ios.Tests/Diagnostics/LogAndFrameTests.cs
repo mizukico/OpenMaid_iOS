@@ -103,23 +103,6 @@ public sealed class CrashRecorderTests
 
 public sealed class FrameIndexTests
 {
-    private static FrameCaptureInfo Capture(int seq, IReadOnlyList<string> layers,
-                                            IReadOnlyList<string>? missing = null)
-        => new()
-        {
-            Seq = seq,
-            Trigger = CaptureTrigger.Manual,
-            Scene = new SceneSnapshot("SC3050", "adv", "3", "$3$SC3050.BIN"),
-            LayerOrder = ["bg", "chara", "fx", "ui", "text"],
-            LayersWritten = layers,
-            LayersMissing = missing ?? [],
-            ViewportWidth = 1280,
-            ViewportHeight = 720,
-            Scale = 2,
-            DrawCallCount = 12,
-            CapturedAtUtc = new DateTimeOffset(2026, 12, 5, 4, 12, 3, TimeSpan.Zero),
-        };
-
     private static void WriteFrame(string root, int seq, IReadOnlyList<string> layers, bool withShot = true)
     {
         string directory = Path.Combine(root, "frames", seq.ToString("0000"));
@@ -130,15 +113,25 @@ public sealed class FrameIndexTests
     }
 
     [Fact]
-    public void ManifestHoldsTheContractsFields()
+    public void ManifestIsValidatedAndItsFieldsAreRead()
     {
         using var fixture = new DiagnosticsFixture();
         string root = Path.Combine(fixture.Container.Home, "diag");
         Directory.CreateDirectory(root);
         WriteFrame(root, 1, ["bg", "chara"]);
 
-        FrameIndex.WriteManifest(root, Capture(1, ["bg", "chara"], ["fx"]), fixture.Stamp);
+        FrontendManifest.Write(root, 1, ["bg", "chara"], ["fx"], fixture.Stamp, layerOrder: ["bg", "chara"]);
         string manifest = File.ReadAllText(Path.Combine(root, "frames", "0001", "manifest.json"));
+
+        // The runtime reads and checks what the frontend wrote; it does not write a manifest of its own.
+        FrameValidation validation = FrameIndex.ValidateFrame(root, 1);
+        Assert.True(validation.Complete, string.Join("; ", validation.Errors));
+        Assert.Empty(validation.Missing);
+        Assert.Empty(validation.Errors);
+        Assert.Equal("2026-12-05T04:12:03Z", validation.CapturedAtUtc);
+        Assert.Equal("manual", validation.Trigger);
+        Assert.Equal("SC3050", validation.SceneId);
+        Assert.Contains("manifest.json", validation.Files);
 
         Assert.Contains("\"seq\": 1", manifest, StringComparison.Ordinal);
         Assert.Contains("\"trigger\": \"manual\"", manifest, StringComparison.Ordinal);
@@ -159,7 +152,7 @@ public sealed class FrameIndexTests
         Directory.CreateDirectory(root);
         // The frontend wrote the manifest's layers but not the composited shot: the frame must not read as whole.
         WriteFrame(root, 1, ["bg"], withShot: false);
-        FrameIndex.WriteManifest(root, Capture(1, ["bg"]), fixture.Stamp);
+        FrontendManifest.Write(root, 1, ["bg"], stamp: fixture.Stamp);
 
         IReadOnlyList<FrameValidation> frames = FrameIndex.Scan(root);
 
@@ -177,7 +170,7 @@ public sealed class FrameIndexTests
         for (int seq = 1; seq <= 5; seq++)
         {
             WriteFrame(root, seq, ["bg"]);
-            FrameIndex.WriteManifest(root, Capture(seq, ["bg"]), fixture.Stamp);
+            FrontendManifest.Write(root, seq, ["bg"], stamp: fixture.Stamp);
         }
 
         IReadOnlyList<int> pruned = FrameIndex.Prune(root, maxFrames: 2);
@@ -193,9 +186,9 @@ public sealed class FrameIndexTests
         string root = Path.Combine(fixture.Container.Home, "diag");
         Directory.CreateDirectory(root);
         WriteFrame(root, 1, ["bg"]);
-        FrameIndex.WriteManifest(root, Capture(1, ["bg"]), fixture.Stamp);
+        FrontendManifest.Write(root, 1, ["bg"], stamp: fixture.Stamp);
         WriteFrame(root, 2, ["bg"], withShot: false);
-        FrameIndex.WriteManifest(root, Capture(2, ["bg"]), fixture.Stamp);
+        FrontendManifest.Write(root, 2, ["bg"], stamp: fixture.Stamp);
 
         string path = FrameIndex.WriteIndex(root, fixture.Stamp,
                                             [new SaveFingerprint("SAVE0001.BIN", 12, "abc123")]);

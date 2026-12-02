@@ -3,11 +3,13 @@ using System.Text.Json;
 
 namespace Ome.Platform.Ios.Diagnostics;
 
-/// <summary>One frame as the package can prove it: what it claims, and which of its files are actually there.</summary>
+/// <summary>One frame as the package can prove it: what its manifest claims, and which of its files are actually there.</summary>
 /// <param name="Seq">The frame's number.</param>
 /// <param name="RelativeDirectory">Its folder under <c>Diagnostics</c>.</param>
-/// <param name="Complete">Every file its manifest names is present.</param>
+/// <param name="Complete">Every file the manifest names is present and every contract field it must carry is there.</param>
 /// <param name="Missing">The files the manifest names but the folder lacks.</param>
+/// <param name="Errors">What is wrong with the manifest itself (a missing field, a value outside the contract, a
+/// contradiction between <c>layer_order</c> and <c>layers_missing</c>).</param>
 /// <param name="Files">The files that are present.</param>
 /// <param name="CapturedAtUtc">From the manifest, when it could be read.</param>
 /// <param name="Trigger">From the manifest, when it could be read.</param>
@@ -17,20 +19,28 @@ public sealed record FrameValidation(
     string RelativeDirectory,
     bool Complete,
     IReadOnlyList<string> Missing,
+    IReadOnlyList<string> Errors,
     IReadOnlyList<string> Files,
     string? CapturedAtUtc,
     string? Trigger,
     string? SceneId);
 
 /// <summary>
-/// The frame side of the package: writing <c>manifest.json</c>, checking a frame's files, keeping the newest
+/// The frame side of the package: <b>reading and checking</b> a frame the frontend wrote, keeping the newest
 /// <see cref="DiagnosticsOptions.MaxFrames"/> of them, and summarising all of it in <c>index.json</c>.
 /// </summary>
 /// <remarks>
-/// The runtime never draws: the frontend writes <c>shot.png</c>, the <c>pass-*.png</c> images and
-/// <c>drawtrace.jsonl</c>. What the runtime owns is the promise that a frame in the package is either complete or
-/// says exactly what it is missing — a half-written frame must not read as a whole one, which is what a user's
-/// report would then be built on.
+/// <para>
+/// <b>Who writes what.</b> The frontend writes a frame's files — <c>shot.png</c>, the <c>pass-*.png</c> images,
+/// <c>drawtrace.jsonl</c> and <c>manifest.json</c> — through <c>IDiagnosticsHost.NextFrameDirectory</c>. The runtime
+/// never writes a manifest (the team's split of responsibilities): it validates the one it is given, so a contributor
+/// cannot silently publish a frame whose manifest disagrees with its files.
+/// </para>
+/// <para>
+/// A frame in the package is therefore either complete or says exactly what is wrong with it: a missing file, a
+/// missing contract field, or a layer listed both as drawn and as missing. A half-written frame must not read as a
+/// whole one, because a user's report would then be built on it.
+/// </para>
 /// </remarks>
 public static class FrameIndex
 {
@@ -40,76 +50,34 @@ public static class FrameIndex
     /// <summary>The summary file the contract names.</summary>
     public const string IndexFileName = "index.json";
 
-    /// <summary>The final composited frame (<c>§1</c>).</summary>
+    /// <summary>The final composited frame.</summary>
     public const string ShotFileName = "shot.png";
 
     /// <summary>The ordered drawing calls of one frame.</summary>
     public const string DrawTraceFileName = "drawtrace.jsonl";
 
-    /// <summary>Writes <c>frames/NNNN/manifest.json</c> for a frame the frontend has finished writing.</summary>
-    public static string WriteManifest(string diagnosticsDirectory, FrameCaptureInfo capture, BuildStamp stamp)
+    /// <summary>The frame's metadata, written by the frontend.</summary>
+    public const string ManifestFileName = "manifest.json";
+
+    /// <summary>The three trigger values of the contract.</summary>
+    private static readonly string[] Triggers = ["manual", "assert", "scene_change"];
+
+    /// <summary>
+    /// Reads and checks <c>frames/NNNN/</c>: the manifest's fields, the files it names, and whether it contradicts
+    /// itself. A missing folder is reported as one whose manifest is missing rather than throwing, so a caller can
+    /// summarise a whole package without special cases.
+    /// </summary>
+    public static FrameValidation ValidateFrame(string diagnosticsDirectory, int seq)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(diagnosticsDirectory);
-        ArgumentNullException.ThrowIfNull(capture);
-        ArgumentNullException.ThrowIfNull(stamp);
-        capture.Validate();
-
-        string relative = Path.Combine(FramesFolder, capture.Seq.ToString("0000", CultureInfo.InvariantCulture));
-        string directory = Path.Combine(diagnosticsDirectory, relative);
-        System.IO.Directory.CreateDirectory(directory);
-        string path = Path.Combine(directory, "manifest.json");
-
-        using var stream = new MemoryStream();
-        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-        {
-            json.WriteStartObject();
-            json.WriteNumber("seq", capture.Seq);
-            json.WriteString("captured_at_utc",
-                             capture.CapturedAtUtc.ToUniversalTime()
-                                 .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture));
-            json.WriteString("trigger", TriggerName(capture.Trigger));
-            json.WriteString("build", stamp.StampValue);
-            if (capture.Reason is { Length: > 0 } reason) json.WriteString("reason", reason);
-            json.WriteStartObject("scene");
-            json.WriteString("id", capture.Scene.Id);
-            json.WriteString("mode", capture.Scene.Mode);
-            if (capture.Scene.Chapter is { Length: > 0 } chapter) json.WriteString("chapter", chapter);
-            json.WriteString("script", capture.Scene.Script);
-            json.WriteEndObject();
-            json.WriteStartArray("layer_order");
-            foreach (string layer in capture.LayerOrder) json.WriteStringValue(layer);
-            json.WriteEndArray();
-            json.WriteStartArray("layers");
-            foreach (string layer in capture.LayersWritten)
-            {
-                json.WriteStartObject();
-                json.WriteString("name", layer);
-                json.WriteString("file", $"pass-{layer}.png");
-                json.WriteBoolean("visible", true);
-                json.WriteEndObject();
-            }
-            json.WriteEndArray();
-            json.WriteStartArray("layers_missing");
-            foreach (string layer in capture.LayersMissing) json.WriteStringValue(layer);
-            json.WriteEndArray();
-            json.WriteString("shot", ShotFileName);
-            json.WriteStartObject("viewport");
-            json.WriteNumber("w", capture.ViewportWidth);
-            json.WriteNumber("h", capture.ViewportHeight);
-            json.WriteNumber("scale", capture.Scale);
-            json.WriteEndObject();
-            json.WriteStartObject("draw_calls");
-            json.WriteString("file", DrawTraceFileName);
-            json.WriteNumber("count", capture.DrawCallCount);
-            if (capture.DrawTraceTruncated) json.WriteBoolean("truncated", true);
-            json.WriteEndObject();
-            json.WriteEndObject();
-        }
-        AtomicFileWriter.WriteAllBytes(path, stream.ToArray());
-        return path;
+        ArgumentOutOfRangeException.ThrowIfLessThan(seq, 1);
+        string name = seq.ToString("0000", CultureInfo.InvariantCulture);
+        string folder = Path.Combine(diagnosticsDirectory, FramesFolder, name);
+        string relative = Path.Combine(FramesFolder, name);
+        return Validate(diagnosticsDirectory, folder, relative, seq);
     }
 
-    /// <summary>Every frame folder, oldest first, with the files it names and the ones it lacks.</summary>
+    /// <summary>Every frame folder, oldest first, with the files it names and the problems it has.</summary>
     public static IReadOnlyList<FrameValidation> Scan(string diagnosticsDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(diagnosticsDirectory);
@@ -122,7 +90,7 @@ public static class FrameIndex
         {
             string name = Path.GetFileName(folder);
             if (!int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int seq)) continue;
-            frames.Add(Validate(framesRoot, folder, name, seq));
+            frames.Add(Validate(diagnosticsDirectory, folder, Path.Combine(FramesFolder, name), seq));
         }
         frames.Sort((left, right) => left.Seq.CompareTo(right.Seq));
         return frames;
@@ -157,8 +125,8 @@ public static class FrameIndex
     }
 
     /// <summary>
-    /// Writes <c>index.json</c>: every frame with its completeness, plus the build and data identity a reader needs to
-    /// know whether the report is even about this build.
+    /// Writes <c>index.json</c>: every frame with its completeness and problems, plus the build and data identity a
+    /// reader needs to know whether the report is even about this build.
     /// </summary>
     /// <param name="diagnosticsDirectory">The <c>Diagnostics</c> folder.</param>
     /// <param name="stamp">The build and data identity.</param>
@@ -183,7 +151,11 @@ public static class FrameIndex
                                         DateTimeOffset generatedAtUtc)
     {
         using var stream = new MemoryStream();
-        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions
+               {
+                   Indented = true,
+                   Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+               }))
         {
             json.WriteStartObject();
             json.WriteString("schema", "v1");
@@ -204,6 +176,11 @@ public static class FrameIndex
                 json.WriteStartArray("missing");
                 foreach (string missing in frame.Missing) json.WriteStringValue(missing);
                 json.WriteEndArray();
+                // Additive field: the contract's §4 lists the manifest's fields but not this report of what is wrong
+                // with one; docs/ios/DIAGNOSTICS.md proposes "errors" for index.json (awaiting the schema owner).
+                json.WriteStartArray("errors");
+                foreach (string error in frame.Errors) json.WriteStringValue(error);
+                json.WriteEndArray();
                 json.WriteStartArray("files");
                 foreach (string file in frame.Files) json.WriteStringValue(file);
                 json.WriteEndArray();
@@ -218,7 +195,7 @@ public static class FrameIndex
             if (saves is not null)
             {
                 // Additive field: the contract's §6 says saves are reported as hashes only, without naming a file for
-                // them. The internal DIAGNOSTICS doc proposes it as index.json's "saves" (awaiting the schema owner).
+                // them. docs/ios/DIAGNOSTICS.md proposes it as index.json's "saves" (awaiting the schema owner).
                 json.WriteStartArray("saves");
                 foreach (SaveFingerprint save in saves)
                 {
@@ -257,12 +234,12 @@ public static class FrameIndex
         _ => "scene_change",
     };
 
-    private static FrameValidation Validate(string framesRoot, string folder, string name, int seq)
+    private static FrameValidation Validate(string diagnosticsDirectory, string folder, string relative, int seq)
     {
-        string relative = Path.Combine(FramesFolder, name);
         var present = new List<string>();
         var missing = new List<string>();
-        string manifestPath = Path.Combine(folder, "manifest.json");
+        var errors = new List<string>();
+        string manifestPath = Path.Combine(folder, ManifestFileName);
 
         string? capturedAt = null;
         string? trigger = null;
@@ -271,7 +248,7 @@ public static class FrameIndex
 
         if (!File.Exists(manifestPath))
         {
-            missing.Add("manifest.json");
+            missing.Add(ManifestFileName);
         }
         else
         {
@@ -279,29 +256,134 @@ public static class FrameIndex
             {
                 using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
                 JsonElement root = document.RootElement;
-                if (root.TryGetProperty("captured_at_utc", out JsonElement at)) capturedAt = at.GetString();
-                if (root.TryGetProperty("trigger", out JsonElement kind)) trigger = kind.GetString();
-                if (root.TryGetProperty("scene", out JsonElement scene)
-                    && scene.TryGetProperty("id", out JsonElement id))
-                    sceneId = id.GetString();
-                if (root.TryGetProperty("shot", out JsonElement shot) && shot.GetString() is { Length: > 0 } shotName)
-                    named.Add(shotName);
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    errors.Add("manifest is not a JSON object");
+                }
                 else
-                    missing.Add(ShotFileName);
-                if (root.TryGetProperty("layers", out JsonElement layers) && layers.ValueKind == JsonValueKind.Array)
-                    foreach (JsonElement layer in layers.EnumerateArray())
-                        if (layer.TryGetProperty("file", out JsonElement file)
-                            && file.GetString() is { Length: > 0 } fileName)
-                            named.Add(fileName);
-                if (root.TryGetProperty("draw_calls", out JsonElement drawCalls)
-                    && drawCalls.TryGetProperty("file", out JsonElement trace)
-                    && trace.GetString() is { Length: > 0 } traceName)
-                    named.Add(traceName);
+                {
+                    RequireString(root, "captured_at_utc", out capturedAt, errors);
+                    RequireString(root, "build", out _, errors);
+                    if (RequireString(root, "trigger", out trigger, errors)
+                        && !Triggers.Contains(trigger, StringComparer.Ordinal))
+                        errors.Add($"trigger '{trigger}' is not one of {string.Join("/", Triggers)}");
+
+                    if (root.TryGetProperty("seq", out JsonElement seqElement)
+                        && seqElement.TryGetInt32(out int manifestSeq))
+                    {
+                        if (manifestSeq != seq)
+                            errors.Add($"manifest seq {manifestSeq} does not match folder {seq}");
+                    }
+                    else
+                    {
+                        errors.Add("manifest field 'seq' is missing or not a number");
+                    }
+
+                    if (root.TryGetProperty("scene", out JsonElement scene) && scene.ValueKind == JsonValueKind.Object)
+                    {
+                        RequireString(scene, "id", out sceneId, errors, "scene.");
+                        RequireString(scene, "mode", out _, errors, "scene.");
+                        RequireString(scene, "script", out _, errors, "scene.");
+                    }
+                    else
+                    {
+                        errors.Add("manifest field 'scene' is missing or not an object");
+                    }
+
+                    var order = new List<string>();
+                    if (root.TryGetProperty("layer_order", out JsonElement layerOrder)
+                        && layerOrder.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement layer in layerOrder.EnumerateArray())
+                            if (layer.GetString() is { Length: > 0 } name) order.Add(name);
+                        if (order.Count == 0) errors.Add("manifest field 'layer_order' is empty");
+                    }
+                    else
+                    {
+                        errors.Add("manifest field 'layer_order' is missing or not an array");
+                    }
+
+                    var missingLayers = new List<string>();
+                    if (root.TryGetProperty("layers_missing", out JsonElement layersMissing)
+                        && layersMissing.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement layer in layersMissing.EnumerateArray())
+                            if (layer.GetString() is { Length: > 0 } name) missingLayers.Add(name);
+                    }
+                    else
+                    {
+                        errors.Add("manifest field 'layers_missing' is missing or not an array");
+                    }
+
+                    // A layer cannot be both drawn and absent: that is the contradiction that would make the pass
+                    // images unreadable as evidence.
+                    foreach (string name in missingLayers)
+                        if (order.Contains(name, StringComparer.Ordinal))
+                            errors.Add($"layer '{name}' is in layer_order and in layers_missing");
+
+                    if (root.TryGetProperty("layers", out JsonElement layers) && layers.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement layer in layers.EnumerateArray())
+                        {
+                            if (layer.ValueKind != JsonValueKind.Object)
+                            {
+                                errors.Add("manifest field 'layers' holds an entry that is not an object");
+                                continue;
+                            }
+                            RequireString(layer, "name", out _, errors, "layers[].");
+                            if (RequireString(layer, "file", out string? file, errors, "layers[].")
+                                && file is { Length: > 0 })
+                                named.Add(file);
+                        }
+                    }
+                    else
+                    {
+                        errors.Add("manifest field 'layers' is missing or not an array");
+                    }
+
+                    // A capture that had no shot names it as null (headless, minimized): that is a missing file, not a
+                    // manifest error — the frontend is allowed to report it honestly.
+                    if (root.TryGetProperty("shot", out JsonElement shotElement))
+                    {
+                        if (shotElement.ValueKind == JsonValueKind.String
+                            && shotElement.GetString() is { Length: > 0 } shotName)
+                            named.Add(shotName);
+                        else
+                            missing.Add(ShotFileName);
+                    }
+                    else
+                    {
+                        errors.Add("manifest field 'shot' is missing");
+                    }
+
+                    if (root.TryGetProperty("viewport", out JsonElement viewport)
+                        && viewport.ValueKind == JsonValueKind.Object)
+                    {
+                        RequireNumber(viewport, "w", errors, "viewport.");
+                        RequireNumber(viewport, "h", errors, "viewport.");
+                    }
+                    else
+                    {
+                        errors.Add("manifest field 'viewport' is missing or not an object");
+                    }
+
+                    if (root.TryGetProperty("draw_calls", out JsonElement drawCalls)
+                        && drawCalls.ValueKind == JsonValueKind.Object)
+                    {
+                        if (RequireString(drawCalls, "file", out string? trace, errors, "draw_calls.")
+                            && trace is { Length: > 0 })
+                            named.Add(trace);
+                        RequireNumber(drawCalls, "count", errors, "draw_calls.");
+                    }
+                    else
+                    {
+                        errors.Add("manifest field 'draw_calls' is missing or not an object");
+                    }
+                }
             }
             catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
             {
-                // A manifest that cannot be read proves nothing about the frame; say the manifest is the problem.
-                missing.Add("manifest.json");
+                errors.Add($"manifest could not be read: {error.GetType().Name}");
             }
         }
 
@@ -310,21 +392,48 @@ public static class FrameIndex
             if (File.Exists(Path.Combine(folder, fileName))) present.Add(fileName);
             else missing.Add(fileName);
         }
-        if (!present.Contains(ShotFileName, StringComparer.Ordinal) && !missing.Contains(ShotFileName, StringComparer.Ordinal))
-            missing.Add(ShotFileName);
         foreach (string file in System.IO.Directory.EnumerateFiles(folder).Select(Path.GetFileName).OfType<string>()
                      .Order(StringComparer.Ordinal))
             if (!present.Contains(file, StringComparer.Ordinal)) present.Add(file);
         present.Sort(StringComparer.Ordinal);
         missing.Sort(StringComparer.Ordinal);
 
-        return new FrameValidation(seq, relative, missing.Count == 0, missing, present, capturedAt, trigger, sceneId);
+        return new FrameValidation(
+            seq, relative,
+            Complete: missing.Count == 0 && errors.Count == 0,
+            Missing: missing,
+            Errors: errors,
+            Files: present,
+            CapturedAtUtc: capturedAt,
+            Trigger: trigger,
+            SceneId: sceneId);
+    }
+
+    private static bool RequireString(JsonElement parent, string name, out string? value,
+                                      List<string> errors, string prefix = "")
+    {
+        value = null;
+        if (parent.TryGetProperty(name, out JsonElement element) && element.ValueKind == JsonValueKind.String)
+        {
+            value = element.GetString();
+            return true;
+        }
+        errors.Add($"manifest field '{prefix}{name}' is missing or not a string");
+        return false;
+    }
+
+    private static bool RequireNumber(JsonElement parent, string name, List<string> errors, string prefix = "")
+    {
+        if (parent.TryGetProperty(name, out JsonElement element) && element.ValueKind == JsonValueKind.Number)
+            return true;
+        errors.Add($"manifest field '{prefix}{name}' is missing or not a number");
+        return false;
     }
 }
 
 /// <summary>What an export did to fit the bundle budget, so nothing is dropped silently.</summary>
 /// <param name="CreatedAtUtc">When the bundle was made.</param>
-/// <param name="Bytes">The bundle's size.</param>
+/// <param name="Bytes">The size of the files inside the bundle.</param>
 /// <param name="DroppedFrames">Frame numbers left out, oldest first.</param>
 /// <param name="DroppedLogs">Log generations left out, oldest first.</param>
 public sealed record BundleSummary(DateTimeOffset CreatedAtUtc, long Bytes,

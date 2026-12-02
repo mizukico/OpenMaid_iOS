@@ -167,17 +167,22 @@ public sealed class DiagnosticsSessionTests
     }
 
     [Fact]
-    public void EndFrameWritesTheManifestAndTheIndex()
+    public void EndFrameValidatesTheFrontendManifestAndUpdatesTheIndex()
     {
         using var fixture = new DiagnosticsFixture();
         using DiagnosticsSession session = fixture.Session();
-        session.RequestCapture(CaptureTrigger.Manual, "user asked");
-        Assert.True(session.TryTakeCaptureRequest(out CaptureRequest request));
+        // The frontend decides to capture and asks the runtime for the directory (IDiagnosticsHost.NextFrameDirectory
+        // is the same path through BeginFrame).
+        Assert.True(session.BeginFrame(out CaptureRequest request, CaptureTrigger.Manual, "user asked"));
 
-        string folder = Path.Combine(session.Root, "frames", "0001");
+        string folder = Path.Combine(session.Root, "frames", request.FolderName);
         File.WriteAllText(Path.Combine(folder, "shot.png"), "png");
         File.WriteAllText(Path.Combine(folder, "pass-bg.png"), "png");
         File.WriteAllText(Path.Combine(folder, "drawtrace.jsonl"), "{\"i\":1}\n");
+        // The manifest is the frontend's to write; the runtime only reads it back.
+        FrontendManifest.Write(session.Root, request.Seq, ["bg"], layerOrder: ["bg"],
+                               layersMissing: ["chara", "fx", "ui", "text"], stamp: fixture.Stamp);
+
         session.EndFrame(new FrameCaptureInfo
         {
             Seq = request.Seq,
@@ -193,9 +198,43 @@ public sealed class DiagnosticsSessionTests
         });
 
         Assert.True(File.Exists(Path.Combine(folder, "manifest.json")));
+        FrameValidation validation = FrameIndex.ValidateFrame(session.Root, request.Seq);
+        Assert.True(validation.Complete, string.Join("; ", validation.Errors));
         string index = File.ReadAllText(Path.Combine(session.Root, "index.json"));
         Assert.Contains("\"seq\": 1", index, StringComparison.Ordinal);
         Assert.Contains("\"complete\": true", index, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnInvalidFrontendManifestIsRecordedAsIncompleteNotThrown()
+    {
+        using var fixture = new DiagnosticsFixture();
+        using DiagnosticsSession session = fixture.Session();
+        Assert.True(session.BeginFrame(out CaptureRequest request));
+
+        string folder = Path.Combine(session.Root, "frames", request.FolderName);
+        File.WriteAllText(Path.Combine(folder, "shot.png"), "png");
+        File.WriteAllText(Path.Combine(folder, "drawtrace.jsonl"), "{\"i\":1}\n");
+        // A manifest missing the contract's build field: the frame stays, marked, and the game carries on.
+        FrontendManifest.Write(session.Root, request.Seq, [], stamp: fixture.Stamp, omitField: "build");
+
+        session.EndFrame(new FrameCaptureInfo
+        {
+            Seq = request.Seq,
+            Trigger = CaptureTrigger.Manual,
+            Scene = SceneSnapshot.FromScript("$3$SC3050.BIN", "adv", "3"),
+            LayerOrder = ["bg"],
+            LayersWritten = [],
+            LayersMissing = ["bg"],
+            ViewportWidth = 1280,
+            ViewportHeight = 720,
+            DrawCallCount = 1,
+        });
+
+        string index = File.ReadAllText(Path.Combine(session.Root, "index.json"));
+        Assert.Contains("\"complete\": false", index, StringComparison.Ordinal);
+        Assert.Contains("\"errors\"", index, StringComparison.Ordinal);
+        Assert.Contains("'build'", index, StringComparison.Ordinal);
     }
 
     [Fact]
