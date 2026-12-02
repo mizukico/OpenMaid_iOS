@@ -106,6 +106,9 @@ def main() -> int:
     ap.add_argument("--a", required=True)
     ap.add_argument("--b", required=True)
     ap.add_argument("--macho", default=None, help="entry path to print Mach-O facts for, e.g. Payload/OpenMaid.app/OpenMaid")
+    ap.add_argument("--compare-entry", default=None,
+                    help="compare one entry side by side (mode/size/sha256), e.g. "
+                         "Payload/OpenMaid.app/Frameworks/OME.framework/OME")
     ap.add_argument("--json", default=None)
     args = ap.parse_args()
 
@@ -158,6 +161,22 @@ def main() -> int:
             print("     main executable mode=%s executable=%s" % (main_exe["mode"], main_exe["executable"]))
 
     facts = {}
+    if args.compare_entry:
+        print()
+        print("== one entry, side by side: %s" % args.compare_entry)
+        for label, rows in (("A", a), ("B", b)):
+            row = next((r for r in rows if r["name"] == args.compare_entry), None)
+            if row is None:
+                print("  %s: MISSING" % label)
+                continue
+            print("  %s: mode=%s size=%d sha256=%s method=%d create_system=%d"
+                  % (label, row["mode"], row["size"], row["sha256"], row["method"], row["create_system"]))
+        ra = next((r for r in a if r["name"] == args.compare_entry), None)
+        rb = next((r for r in b if r["name"] == args.compare_entry), None)
+        if ra and rb:
+            print("  identical bytes: %s | identical mode: %s"
+                  % (ra["sha256"] == rb["sha256"], ra["mode"] == rb["mode"]))
+
     if args.macho:
         with zipfile.ZipFile(args.a) as za, zipfile.ZipFile(args.b) as zb:
             facts["a"] = macho_facts(za, args.macho)
