@@ -83,6 +83,11 @@ public static class IosHost
         // The baseline performance line (W113): peak memory so far, plus zeroed percentiles until frames arrive.
         PerformanceReporter.Log(platform.Log, force: true);
 
+        // The prologue's two run-time-only facts (W116): armed by the shell just before the prologue starts, then written
+        // once. Not a per-frame channel: the prologue is a boot problem and the log must stay readable.
+        Prologue = new PrologueTrace((level, line) => platform.Log.Write(level, "prologue", line));
+        PrologueTraceHost.Attach(Prologue);
+
         // One flush, several sources: Godot's paused notification, focus loss, the native bridge, and the host's quit.
         // The steps are idempotent; the flush guarantees the schedule.
         var flush = new SuspensionFlush((level, line) => platform.Log.Write(level, "flush", line));
@@ -124,6 +129,41 @@ public static class IosHost
 
     /// <summary>The build stamp and data version a report quotes.</summary>
     public static BuildStamp? Stamp => Diagnostics?.Stamp;
+
+    /// <summary>The prologue trace (W116); null until the platform layer starts.</summary>
+    public static PrologueTrace? Prologue { get; private set; }
+
+    /// <summary>
+    /// The VM sink composed with the prologue trace: pass it where the VM's <c>ITraceSink</c> already goes.
+    /// </summary>
+    /// <param name="inner">The sink the shell already uses, or null.</param>
+    public static Ome.Engine.Diagnostics.ITraceSink? PrologueSink(Ome.Engine.Diagnostics.ITraceSink? inner = null)
+        => PrologueTraceHost.ComposeSink(Prologue, inner);
+
+    /// <summary>
+    /// The graphics <c>OpTrace</c> composed with the prologue trace: it records the picture behind global 12613 and checks
+    /// that <c>set-texture</c> id 43 resolves to SO020A.AGF.
+    /// </summary>
+    /// <param name="inner">The op trace the shell already assigns, or null.</param>
+    public static Action<string>? PrologueOps(Action<string>? inner = null)
+        => PrologueTraceHost.ComposeOps(Prologue, inner);
+
+    /// <summary>Arms the jump line: the next call-script the VM dispatches is TITLE's way into the prologue.</summary>
+    public static void BeginPrologue()
+    {
+        if (Prologue is { } trace)
+        {
+            trace.Checkpoint(PrologueCheckpoint.ScriptLoad, true, "prologue requested");
+            PrologueTraceHost.Begin(trace);
+        }
+    }
+
+    /// <summary>Reports one prologue beat (the shell calls this when its own step passes or fails).</summary>
+    /// <param name="checkpoint">Which beat.</param>
+    /// <param name="ok">Whether it passed.</param>
+    /// <param name="detail">What was seen.</param>
+    public static void ReportPrologueCheckpoint(PrologueCheckpoint checkpoint, bool ok, string? detail = null)
+        => Prologue?.Checkpoint(checkpoint, ok, detail);
 
     /// <summary>Attaches the imported game's identity to <c>build.txt</c> (e.g. <c>SYS4438/v2.00/APPEND01-03</c>).</summary>
     public static void AttachGame(string dataVersion) => Diagnostics?.AttachGame(dataVersion);
