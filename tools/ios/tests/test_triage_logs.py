@@ -169,6 +169,25 @@ class TriageTests(unittest.TestCase):
             self.assertIn("序章卡在 font-resolve", output)
             self.assertIn("引擎已起来", output)
 
+    def test_a_jump_line_without_the_from_field_is_not_a_failure(self) -> None:
+        # W135: the shell can only see the script entry, so the line is "jump target=SC0000.BIN" with no from=/id=.
+        with tempfile.TemporaryDirectory() as raw:
+            directory = write_logs(
+                Path(raw),
+                STARTUP
+                + f"2026-12-02T12:00:01.301Z [INFO] [engine] main=entered session={SESSION_OLD}\n"
+                + f"2026-12-02T12:05:00.000Z [INFO] [engine] {STARTED.format(session=SESSION_OLD)}\n"
+                + f"2026-12-02T12:05:00.050Z [INFO] [prologue] session={SESSION_OLD} jump target=SC0000.BIN\n"
+                + CHECKPOINTS.format(session=SESSION_OLD) + PERF,
+                BOOT_OK.format(old=SESSION_OLD, new=SESSION_NEW),
+            )
+
+            code, output = self.run_triage(directory)
+
+            self.assertEqual(0, code, output)
+            self.assertIn("PASS  prologue.jump", output)
+            self.assertIn("target=SC0000.BIN", output)
+
     def test_a_perf_budget_overrun_is_reported_not_hidden(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             over = PERF.replace("mem_peak_mb=2900.0", "mem_peak_mb=4700.0").replace(

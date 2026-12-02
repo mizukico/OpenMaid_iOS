@@ -81,6 +81,11 @@ jobs:
       - name: Test the device-log triage tool
         run: python3 tools/ios/tests/test_triage_logs.py
 
+      # Asks MSBuild for each project's Compile items: a source file that exists but was left out of the glob (#W135) fails
+      # here instead of silently not shipping.
+      - name: Assert the port's sources are in the Compile items
+        run: python3 tools/ios/tests/test_compile_items.py
+
       - name: Build the Godot assembly with the trim and AOT analyzers
         run: |
           dotnet build spike/godot/Spike.csproj -c Release -v minimal
