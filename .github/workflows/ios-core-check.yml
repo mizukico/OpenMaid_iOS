@@ -81,10 +81,6 @@ jobs:
       - name: Test the device-log triage tool
         run: python3 tools/ios/tests/test_triage_logs.py
 
-      # Asks MSBuild for each project's Compile items: a source file that exists but was left out of the glob (#W135) fails
-      # here instead of silently not shipping.
-      - name: Assert the port's sources are in the Compile items
-        run: python3 tools/ios/tests/test_compile_items.py
 
       - name: Build the Godot assembly with the trim and AOT analyzers
         run: |
@@ -242,6 +238,12 @@ jobs:
         run: |
           dotnet test platform/ios/Ome.Engine.Ios.Tests -c Debug --logger "console;verbosity=normal"
           dotnet test platform/ios/Ome.Platform.Ios.Tests -c Debug --logger "console;verbosity=minimal"
+
+      # Asks MSBuild for each project's Compile items: a source file that exists but was left out of the glob (#W135) fails
+      # here instead of silently not shipping. It lives in this job because the game project needs the submodule (this job
+      # checks it out recursively) and the SDK restore the steps above perform.
+      - name: Assert the port's sources are in the Compile items
+        run: python3 tools/ios/tests/test_compile_items.py
 
       - name: Prove the static-archive gate still fires when the archives are absent
         run: |
