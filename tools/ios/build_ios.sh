@@ -249,11 +249,19 @@ BUNDLE_ID_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$A
 BUNDLE_EXE_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_INFO_PLIST_EXPORTED" 2>/dev/null || true)"
 BUNDLE_NAME_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$APP_INFO_PLIST_EXPORTED" 2>/dev/null || true)"
 echo "exported bundle: identifier='$BUNDLE_ID_EXPORTED' executable='$BUNDLE_EXE_EXPORTED' name='$BUNDLE_NAME_EXPORTED'"
+# The exported project's Info.plist is a *template*: Godot writes $(PRODUCT_BUNDLE_IDENTIFIER) and
+# friends, and Xcode resolves them when it builds the .app. So the export-time assertion is that the
+# keys exist and are non-empty (and that any literal value already matches); the literal-value
+# assertions are made on the built .app below, where the variables have been resolved.
 if [[ -z "$BUNDLE_ID_EXPORTED" ]]; then
-  echo "error: CFBundleIdentifier is empty in the export (preset application/bundle_identifier missing?)" >&2
+  echo "error: the exported Info.plist has no CFBundleIdentifier" >&2
   exit 1
 fi
-if [[ "$BUNDLE_ID_EXPORTED" != "$BUNDLE_ID" ]]; then
+if [[ -z "$BUNDLE_EXE_EXPORTED" ]]; then
+  echo "error: the exported Info.plist has no CFBundleExecutable" >&2
+  exit 1
+fi
+if [[ "$BUNDLE_ID_EXPORTED" != *'$('* && "$BUNDLE_ID_EXPORTED" != "$BUNDLE_ID" ]]; then
   echo "error: CFBundleIdentifier is '$BUNDLE_ID_EXPORTED', expected '$BUNDLE_ID'" >&2
   exit 1
 fi
@@ -261,7 +269,7 @@ if [[ "$APP_NAME" == "App" ]]; then
   echo "error: the app name resolved to 'App' (preset application/name empty); SideStore cannot install that" >&2
   exit 1
 fi
-if [[ "$BUNDLE_EXE_EXPORTED" != "$APP_NAME" ]]; then
+if [[ "$BUNDLE_EXE_EXPORTED" != *'$('* && "$BUNDLE_EXE_EXPORTED" != "$APP_NAME" ]]; then
   echo "error: CFBundleExecutable is '$BUNDLE_EXE_EXPORTED', expected '$APP_NAME'" >&2
   exit 1
 fi
@@ -270,7 +278,12 @@ if grep -rn '__APP_NAME__' "$XCODE_DIR" >/dev/null 2>&1; then
   grep -rn '__APP_NAME__' "$XCODE_DIR" | head -n 5 >&2
   exit 1
 fi
-echo "bundle identity asserted: $APP_NAME / $BUNDLE_ID"
+APP_BUNDLE_EXPORTED="$(basename "$(find "$XCODE_DIR" -maxdepth 3 -name '*.app' -print -quit 2>/dev/null || echo "$APP_NAME.app")")"
+if [[ "$APP_BUNDLE_EXPORTED" == "App.app" ]]; then
+  echo "error: the exported app bundle is named 'App.app' (preset application/name empty)" >&2
+  exit 1
+fi
+echo "bundle identity at export: $APP_BUNDLE_EXPORTED (identifier=$BUNDLE_ID_EXPORTED, resolved asserts on the built .app)"
 
 XCODE_ZIP="$OUT_DIR/${ARTIFACT_STEM}-${MODE}-xcodeproj.zip"
 rm -f "$XCODE_ZIP"
@@ -458,6 +471,19 @@ fi
 # Without both keys iOS hides the app's Documents entirely, and the support flow's "drag OpenMaidLogs out of the
 # Files app" instruction becomes false (a LiveContainer install has no working in-app export button to fall back on).
 APP_INFO_PLIST="$APP_PATH/Info.plist"
+# The literal values are asserted here, on the built product, where Xcode has resolved the variables
+# the exported template carried (#W154).
+APP_ID_BUILT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_INFO_PLIST" 2>/dev/null || true)"
+APP_EXE_BUILT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_INFO_PLIST" 2>/dev/null || true)"
+echo "built bundle: identifier='$APP_ID_BUILT' executable='$APP_EXE_BUILT'"
+if [[ "$APP_ID_BUILT" != "$BUNDLE_ID" ]]; then
+  echo "error: the built app's CFBundleIdentifier is '$APP_ID_BUILT', expected '$BUNDLE_ID' (SideStore reads this)" >&2
+  exit 1
+fi
+if [[ "$APP_EXE_BUILT" != "$(basename "$APP_PATH" .app)" ]]; then
+  echo "error: the built app's CFBundleExecutable is '$APP_EXE_BUILT', expected '$(basename "$APP_PATH" .app)'" >&2
+  exit 1
+fi
 for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
   value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_INFO_PLIST" 2>/dev/null || true)"
   echo "info.plist $key=$value"
