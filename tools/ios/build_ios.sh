@@ -173,14 +173,38 @@ if [[ "$PROJECT_KIND" == "engine" ]]; then
   # The AOT analyzer stays off through the project property that tools/ios/stage_engine.sh adds.
   ( cd "$PROJECT_DIR" && dotnet publish "$PROJECT_FILE" -c ExportRelease -r ios-arm64 --self-contained true \
       -p:GodotTargetPlatform=ios ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
-  ENGINE_PUBLISH_DIR="$PROJECT_DIR/bin/ExportRelease/net10.0/ios-arm64/publish"
-  if [[ ! -f "$ENGINE_PUBLISH_DIR/OME.dylib" ]]; then
-    echo "error: the NativeAOT publish wrote no OME.dylib under $ENGINE_PUBLISH_DIR" >&2
-    find "$PROJECT_DIR/bin" -name 'OME.*' -maxdepth 6 -print 2>/dev/null | head -n 20 >&2 || true
+  ENGINE_DYLIB_FOUND="$(cd "$PROJECT_DIR" && find bin -type f -name 'OME.dylib' -maxdepth 8 -print -quit 2>/dev/null || true)"
+  if [[ ! -f "$ENGINE_DYLIB_FOUND" ]]; then
+    echo "error: the NativeAOT publish wrote no OME.dylib under $PROJECT_DIR/bin" >&2
+    find "$PROJECT_DIR/bin" -name 'OME.*' -maxdepth 8 -print 2>/dev/null | head -n 20 >&2 || true
     exit 1
   fi
+  ENGINE_PUBLISH_DIR="$(dirname "$ENGINE_DYLIB_FOUND")"
   echo "published: $ENGINE_PUBLISH_DIR/OME.dylib ($(wc -c <"$ENGINE_PUBLISH_DIR/OME.dylib" | tr -d ' ') bytes)"
   file "$ENGINE_PUBLISH_DIR/OME.dylib"
+fi
+
+# --- 2c. The shell's headless smoke, before anything is exported: a device must not be the first place
+#         the shell runs. It drives Godot --headless on IosBoot.tscn (IosBoot._Ready for real), has each
+#         of the four pages instantiate and print its self-check line, and fails on any exception or
+#         ERROR line. Its result is recorded in build-info.verification[] like the other gates. -------
+SMOKE_SUMMARY=""
+SMOKE_EXIT=""
+SMOKE_COMMAND=""
+if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
+  echo "== headless shell smoke =="
+  SMOKE_COMMAND="python3 tools/shell/smoke-shell.py --godot ${GODOT_BIN}"
+  set +e
+  ( cd "$ROOT" && python3 tools/shell/smoke-shell.py --godot "$GODOT_BIN" ) 2>&1 | tee "$LOG_DIR/shell-smoke.log"
+  SMOKE_EXIT="${PIPESTATUS[0]}"
+  set -e
+  SMOKE_SUMMARY="$(grep -E '^smoke: (PASS|FAIL)' "$LOG_DIR/shell-smoke.log" | tail -n 1 || true)"
+  echo "smoke summary: ${SMOKE_SUMMARY:-none} (exit $SMOKE_EXIT)"
+  if [[ "$SMOKE_EXIT" != "0" || "$SMOKE_SUMMARY" != smoke:\ PASS* ]]; then
+    echo "error: the headless shell smoke did not pass; refusing to export" >&2
+    tail -n 40 "$LOG_DIR/shell-smoke.log" >&2 || true
+    exit 1
+  fi
 fi
 
 # --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
@@ -514,12 +538,18 @@ for release_symbol_file in "$SYMBOLS_DIR"/nm-*.txt; do
   fi
 done
 BUILD_INFO="$OUT_DIR/build-info.json"
+# The smoke result travels into build-info.verification[] with a tool hash, the exact command, the
+# counts it printed and its real exit code (the audit's field contract).
+if [[ -n "$SMOKE_SUMMARY" ]]; then
+  SMOKE_TOOL_SHA="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$ROOT/tools/shell/smoke-shell.py")"
+  export SMOKE_SUMMARY SMOKE_EXIT SMOKE_COMMAND SMOKE_TOOL_SHA
+fi
 python3 - "$BUILD_INFO" "$MODE" "$TEAM_ID" "$BUNDLE_ID" "$SCHEME" "$XCODE_CONFIGURATION" \
           "$ARCHIVE_PATH" "$APP_PATH" "$APP_BIN" "$XCODE_ZIP" "$IPA_PATH" \
           "$PINNED_DOTNET" "$RESOLVED_DOTNET" "$DEPLOY_TARGETS" "$AOT_FRAMEWORKS" \
           "$PROJECT_KIND" "$ENGINE_DYLIB" "$ENGINE_SYMBOL" "$EMBEDDED_OME" "$EMBEDDED_SYMBOL" \
           "${RELEASE_ASSETS[@]}" <<'PY'
-import hashlib, json, os, subprocess, sys
+import hashlib, json, os, re, subprocess, sys
 
 (info_path, mode, team, bundle, scheme, configuration, archive, app, app_bin,
  xcode_zip, ipa, dotnet_pinned, dotnet_resolved, deploy_targets, aot_frameworks,
@@ -609,6 +639,18 @@ info = {
         if name != "ARTIFACTS.txt" and os.path.exists(os.path.join(os.path.dirname(info_path), name))
     ],
     "releaseAssetDetailsNote": "ARTIFACTS.txt 自身只出现在 SHA256SUMS.txt（它在本文之后生成）",
+    "verification": (
+        [{
+            "tool": "tools/shell/smoke-shell.py",
+            "toolSha256": os.environ.get("SMOKE_TOOL_SHA", ""),
+            "command": os.environ.get("SMOKE_COMMAND", ""),
+            "counts": (lambda m: {"PASS": int(m.group(1)), "TOTAL": int(m.group(2))})(
+                re.search(r"\((\d+)/(\d+)\)", os.environ["SMOKE_SUMMARY"]))
+                           if re.search(r"\((\d+)/(\d+)\)", os.environ["SMOKE_SUMMARY"]) else {},
+            "exitCode": int(os.environ.get("SMOKE_EXIT", "1") or 1),
+            "summary": os.environ.get("SMOKE_SUMMARY", ""),
+        }] if os.environ.get("SMOKE_SUMMARY") else []
+    ),
     "signed": False,
     "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }
