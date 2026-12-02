@@ -373,6 +373,21 @@ if [[ -f "$PBXPROJ" ]]; then
   echo "stripped DEVELOPMENT_TEAM from the exported Xcode project"
 fi
 
+# --- 4b. The folder-picker bridge (#W167): compiled into the app target of the exported project, then
+#         asserted on the built binary. Without it the shell's [Import] button falls back to a path text
+#         field, and a device build never gets a folder picker. Injected rather than shipped as a Godot
+#         iOS plugin because a plugin needs a prebuilt .a for device and simulator against Godot's
+#         headers; one .mm in the target's Sources phase is the smaller, checkable change, and this
+#         script re-runs on every export (the same file is rewritten for DEVELOPMENT_TEAM anyway). ----
+BRIDGE_SRC="$ROOT/platform/ios/native/DocumentPicker"
+if [[ -d "$BRIDGE_SRC" ]]; then
+  python3 "$ROOT/tools/ios/inject_document_picker.py" "$BRIDGE_SRC" "$XCODE_DIR/$(basename "$PROJECT_PATH")" "${GODOT_TEMPLATES_DIR:-}" \
+    || { echo "error: the folder-picker bridge could not be added to the exported project" >&2; exit 1; }
+else
+  echo "error: $BRIDGE_SRC is missing; the import panel would fall back to a path field" >&2
+  exit 1
+fi
+
 INFO_PLIST="$(find "$XCODE_DIR" -maxdepth 2 -name '*-Info.plist' -print -quit)"
 if [[ -n "$INFO_PLIST" ]]; then
   /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$INFO_PLIST" 2>/dev/null \
@@ -500,6 +515,18 @@ while IFS= read -r framework_plist; do
   fi
   echo "framework ok: $(basename "$(dirname "$framework_plist")") id=$fw_id"
 done < <(find "$APP_PATH/Frameworks" -maxdepth 2 -name 'Info.plist' -print 2>/dev/null)
+
+# --- 5e. The folder-picker bridge must really be in the app: the singleton name and the entry point
+#         are strings the compiled .mm carries (#W167), so the binary is the evidence. --------------
+if [[ -d "$ROOT/platform/ios/native/DocumentPicker" ]]; then
+  BRIDGE_HITS="$(LC_ALL=C grep -a -c -E 'OpenMaidDocuments|pick_folder' "$APP_BIN" 2>/dev/null || true)"
+  echo "folder-picker bridge strings in the app binary: ${BRIDGE_HITS:-0}"
+  if [[ "${BRIDGE_HITS:-0}" == "0" ]]; then
+    echo "error: the app binary carries no OpenMaidDocuments/pick_folder string; the bridge was not compiled in." >&2
+    echo "note: its absence is the [Import] fallback to a path field, so the package is refused here." >&2
+    exit 1
+  fi
+fi
 
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
 IPA_PATH="$OUT_DIR/$(basename "$APP_PATH" .app)-${MODE}.ipa"
