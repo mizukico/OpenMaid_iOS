@@ -117,7 +117,30 @@ cat > "$STAGE/upstream/Directory.Build.props" <<'XML'
 XML
 echo "upstream/Directory.Build.props: PublishAot=NativeLib=Shared for GodotTargetPlatform=ios"
 
-# 7. An iOS export preset. Upstream carries Linux and Windows presets only, so the engine has no iOS
+# 7. One project setting Godot demands before it will export to a phone:
+#    EditorExportPlatformAppleEmbedded::has_valid_project_configuration() returns false (with no message
+#    of its own) unless ResourceImporterTextureSettings::should_import_etc2_astc() is true - the first
+#    engine run failed exactly there, on a preset that was otherwise valid. spike/godot/project.godot
+#    carries the same line for the same reason; upstream never needed it (desktop only).
+"$PY" - "$STAGE/upstream/godot/project.godot" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+setting = "textures/vram_compression/import_etc2_astc=true"
+if setting in text:
+    sys.exit(0)
+needle = "[rendering]"
+if needle not in text:
+    text += f"\n{needle}\n{setting}\n"
+else:
+    head, _, tail = text.partition(needle)
+    text = head + needle + f"\n\n{setting}" + tail
+open(path, "w", encoding="utf-8", newline="\n").write(text)
+print("project.godot: textures/vram_compression/import_etc2_astc=true (required for an Apple Embedded export)")
+PY
+
+# 8. An iOS export preset. Upstream carries Linux and Windows presets only, so the engine has no iOS
 #    export path without this (HANDOFF §10.2: build_ios.sh:20 only exported spike/godot).
 "$PY" - "$STAGE/upstream/godot/export_presets.cfg" "$ROOT/tools/ios/engine_export_preset.cfg" \
           "$ROOT/tools/ios/versions.lock.json" <<'PY'

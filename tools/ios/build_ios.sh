@@ -158,7 +158,12 @@ PBXPROJ="$PROJECT_PATH/project.pbxproj"
 DEPLOY_TARGETS="$(grep -o 'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*' "$PBXPROJ" 2>/dev/null | awk '{print $3}' | tr -d ';' | sort -u | paste -sd, - || true)"
 # Managed code must ship as AOT (a *_aot.xcframework linked statically), never as a
 # Mono interpreter. Both facts are recorded and asserted, so a Godot default change cannot slip by.
-AOT_FRAMEWORKS="$(cd "$XCODE_DIR" && find . -maxdepth 4 -type d -name '*_aot.xcframework' | sed 's|^\./||' | sort | paste -sd, - || true)"
+AOT_FRAMEWORKS="$(
+  {
+    ( cd "$XCODE_DIR" && find . -maxdepth 4 -type d -name '*_aot.xcframework' ) || true
+    ( cd "$PROJECT_DIR" && find . -maxdepth 6 -type d -name '*_aot.xcframework' ) || true
+  } | sed 's|^\./||' | sort -u | paste -sd, -
+)"
 INTERPRETER_HITS="$(grep -c -E 'UseInterpreter|UseMonoRuntimeInterpreter|MONO_INTERPRETER|mono_interpreter' "$PBXPROJ" 2>/dev/null || true)"
 LOCK_TARGET_MAJOR="$(python3 - "$ROOT/tools/ios/versions.lock.json" <<'PY'
 import json, sys
@@ -379,12 +384,12 @@ fi
 # .NET line (ENGINE-INTEGRATION §4.2): check the shipped archive, not the build directory.
 if [[ "$PROJECT_KIND" == "engine" ]]; then
   APP_BUNDLE_NAME="$(basename "$APP_PATH")"
-  if ! unzip -l "$IPA_PATH" | grep -qE "Payload/${APP_BUNDLE_NAME}/Frameworks/.*/OME(\.dylib)?$"; then
+  if ! unzip -l "$IPA_PATH" | grep -qE "Payload/${APP_BUNDLE_NAME}/Frameworks/([^/]+/)*OME(\.dylib)?$"; then
     echo "error: $IPA_PATH carries no Payload/${APP_BUNDLE_NAME}/Frameworks/.../OME: the engine is not in the package." >&2
-    unzip -l "$IPA_PATH" | grep -i framework >&2 || true
+    unzip -l "$IPA_PATH" | grep -i -E 'framework|dylib' >&2 || true
     exit 1
   fi
-  echo "ipa carries the embedded engine: $(unzip -l "$IPA_PATH" | grep -E "Frameworks/.*/OME(\.dylib)?$" | awk '{print $4}' | head -n 1)"
+  echo "ipa carries the embedded engine: $(unzip -l "$IPA_PATH" | grep -E "Frameworks/([^/]+/)*OME(\.dylib)?$" | awk '{print $4}' | head -n 1)"
 fi
 
 # --- 7. Record what this build actually was. ----------------------------------------------------
