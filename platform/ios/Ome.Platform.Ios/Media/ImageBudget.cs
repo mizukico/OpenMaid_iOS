@@ -14,8 +14,8 @@ public readonly record struct ImagePlan(int SourceWidth, int SourceHeight, int W
 }
 
 /// <summary>
-/// The picture budget of `PERF-BUDGET-2026-12-02.md` §3: decode nothing above the library's largest picture unchanged, keep a
-/// long edge at 2048, and cache by <b>bytes</b> with the conservative 1,500 MiB ceiling.
+/// The picture budget of `PERF-BUDGET-2026-12-02.md` §3: decode nothing above the work's largest picture unchanged, keep a
+/// long edge within that work's limit, and cache by <b>bytes</b> with the conservative 1,500 MiB ceiling.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,11 +31,17 @@ public readonly record struct ImagePlan(int SourceWidth, int SourceHeight, int W
 /// </remarks>
 public static class ImageBudget
 {
-    /// <summary>The largest picture in the target data: 2048×1152; at or below it nothing is scaled.</summary>
+    /// <summary>The largest picture in 《创刻的脉动》: 2048×1152; at or below it nothing is scaled (arterial's threshold).</summary>
     public const int MaxDecodePixels = 2_359_296;
 
-    /// <summary>The longest edge an upload may have.</summary>
+    /// <summary>The longest edge an upload may have under the arterial profile.</summary>
     public const int MaxLongEdge = 2048;
+
+    /// <summary>
+    /// The profile <see cref="Plan(int, int, ImageProfile?)"/> uses when a caller passes none. A host sets it from the
+    /// work's identity (<see cref="ImageProfile.Detect"/> on <c>SYSTEM4.BIN</c>); it defaults to the stricter arterial one.
+    /// </summary>
+    public static ImageProfile DefaultProfile { get; set; } = ImageProfile.Default;
 
     /// <summary>Conservative ceiling for decoded RGBA: 1,500 MiB (≈666 pictures at 1024×576).</summary>
     public const long ConservativeCacheBytes = 1_500L * 1024 * 1024;
@@ -48,26 +54,40 @@ public static class ImageBudget
     /// <param name="height">Height in pixels.</param>
     public static int RgbaBytes(int width, int height) => checked(width * height * 4);
 
-    /// <summary>Decides the decode size for one picture.</summary>
+    /// <summary>Decides the decode size for one picture under <see cref="DefaultProfile"/>.</summary>
     /// <param name="width">The source width in pixels.</param>
     /// <param name="height">The source height in pixels.</param>
     /// <exception cref="ArgumentOutOfRangeException">A non-positive edge.</exception>
-    public static ImagePlan Plan(int width, int height)
+    public static ImagePlan Plan(int width, int height) => Plan(width, height, profile: null);
+
+    /// <summary>
+    /// Decides the decode size for one picture: unchanged at or below the profile's pixel threshold and long edge, otherwise
+    /// scaled by <c>sqrt(threshold / (w*h))</c> and then to the profile's long edge.
+    /// </summary>
+    /// <param name="width">The source width in pixels.</param>
+    /// <param name="height">The source height in pixels.</param>
+    /// <param name="profile">The work's profile; null means <see cref="DefaultProfile"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException">A non-positive edge.</exception>
+    /// <exception cref="ArgumentNullException">A profile with non-positive limits.</exception>
+    public static ImagePlan Plan(int width, int height, ImageProfile? profile)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        ImageProfile limits = profile ?? DefaultProfile;
+        if (limits.MaxPixels <= 0) throw new ArgumentNullException(nameof(profile), "the profile's pixel limit is not positive");
+        if (limits.MaxLongEdge <= 0) throw new ArgumentNullException(nameof(profile), "the profile's long edge is not positive");
 
         long pixels = (long)width * height;
         double scale = 1.0;
-        if (pixels > MaxDecodePixels) scale = Math.Sqrt(MaxDecodePixels / (double)pixels);
+        if (pixels > limits.MaxPixels) scale = Math.Sqrt(limits.MaxPixels / (double)pixels);
 
         int targetWidth = Math.Max(1, (int)Math.Round(width * scale));
         int targetHeight = Math.Max(1, (int)Math.Round(height * scale));
 
         int longest = Math.Max(targetWidth, targetHeight);
-        if (longest > MaxLongEdge)
+        if (longest > limits.MaxLongEdge)
         {
-            double edge = MaxLongEdge / (double)longest;
+            double edge = limits.MaxLongEdge / (double)longest;
             scale *= edge;
             targetWidth = Math.Max(1, (int)Math.Round(targetWidth * edge));
             targetHeight = Math.Max(1, (int)Math.Round(targetHeight * edge));
