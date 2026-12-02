@@ -115,6 +115,23 @@ class Chain:
         self.by_name = {r["name"].upper(): r for r in self.records if r["name"] != "@"}
         self.loose = {p.name.upper() for p in data.iterdir() if p.is_file()}
 
+    def decode(self, name: str):
+        return self.decoded(name)
+
+    def record(self, rid: int):
+        return self.records[rid] if 0 <= rid < len(self.records) else None
+
+    def magic(self, record) -> str:
+        """First bytes of the resource, read through its archive (read-only)."""
+        if record is None or record["archive_id"] >= 6:
+            return ""
+        archive = self.data / record["archive"]
+        if not archive.is_file():
+            return ""
+        with archive.open("rb") as fh:
+            fh.seek(record["offset"])
+            return fh.read(12).hex(" ")
+
     def read_script(self, name: str) -> bytes | None:
         upper = name.upper()
         loose = self.data / upper
@@ -223,6 +240,107 @@ class Chain:
         return hits
 
 
+def magic_kind(magic_hex: str) -> str:
+    raw = bytes.fromhex(magic_hex.replace(" ", "")) if magic_hex else b""
+    if raw.startswith(b"ACGF"):
+        return "image"
+    if len(raw) >= 12 and int.from_bytes(raw[4:8], "little") in (1, 2) and int.from_bytes(raw[8:12], "little") == 0:
+        return "image"
+    if raw.startswith(b"OggS") or raw.startswith(b"RIFF"):
+        return "audio"
+    if raw.startswith(b"\x00\x00\x01\xba"):
+        return "movie"
+    if raw.startswith(b"BM"):
+        return "image"
+    return "unknown"
+
+
+def resolve_script(chain: "Chain", name: str) -> dict:
+    """Resolve the resource ids a script names, following the one global play-voice uses.
+
+    Evidence for the rule: operands that address the catalog are packed ids, i.e. ``(pack << 24) | index`` into the
+    SYS4INI record table (pack 0; S4AC mounts for high bytes 1..4). Verified on real ids: set-texture 43 -> SO020A.AGF,
+    44 -> SO020B.AGF, 45 -> SO020C.AGF; play-sound-effect 38 -> SE002.WAV, 325 -> A0923.WAV; play-voice reads global
+    261009, whose writes are 326/327/328 -> CHI0001/2/3.OGG. ``draw-texture``'s first operand is a runtime object
+    handle (90000, 43000 are outside the catalog "and change per run"), so it is not resolved here.
+    """
+    script = chain.decoded(name)
+    if script is None:
+        return {"file": name, "items": [], "unresolved": [], "error": "script not readable"}
+    # Writes per global, in instruction order: a play-voice reads its id from a global, and the same global is
+    # written on several branches (the value, then a zero on the muted path). So the static answer is "every value
+    # written before this instruction", not "the last one".
+    writes: dict[int, list[tuple[int, int]]] = {}
+    for ins in script.instructions:
+        if ins.label.startswith("mov") and len(ins.args) >= 2 and ins.args[0][0] == 3 and ins.args[1][0] == 0:
+            writes.setdefault(ins.args[0][1], []).append((ins.offset, ins.args[1][1]))
+
+    def values_before(global_id: int, offset: int) -> list[int]:
+        seen, out = set(), []
+        for at, value in writes.get(global_id, []):
+            if at < offset and value != 0 and value not in seen:
+                seen.add(value)
+                out.append(value)
+        return out
+
+    items, unresolved = [], []
+
+    def add(kind_expected: str, rid: int, op: str, offset: int) -> None:
+        record = chain.record(rid)
+        if record is None:
+            unresolved.append({"op": op, "instruction_offset": offset, "id": rid, "reason": "outside the catalog"})
+            return
+        magic = chain.magic(record)
+        actual = magic_kind(magic)
+        if any(e["id"] == rid and e["op"] == op for e in items):
+            return
+        items.append({
+            "op": op,
+            "instruction_offset": offset,
+            "id": rid,
+            "name": record["name"],
+            "archive": record["archive"],
+            "offset": record["offset"],
+            "size": record["size"],
+            "magic": magic,
+            "kind": actual,
+            "expected_kind": kind_expected,
+            "kind_matches": actual == kind_expected,
+        })
+
+    for ins in script.instructions:
+        args = ins.args
+        if ins.label == "set-texture" and args:
+            if args[0][0] == 0:
+                add("image", args[0][1], "set-texture", ins.offset)
+            elif args[0][0] == 3:
+                for value in values_before(args[0][1], ins.offset):
+                    add("image", value, "set-texture", ins.offset)
+                if not values_before(args[0][1], ins.offset):
+                    unresolved.append({"op": "set-texture", "instruction_offset": ins.offset, "id": None,
+                                       "reason": f"global {args[0][1]} has no preceding mov"})
+        elif ins.label == "play-sound-effect" and args and args[0][0] == 0:
+            add("audio", args[0][1], "play-sound-effect", ins.offset)
+        elif ins.label == "play-voice" and args and args[0][0] == 3:
+            values = values_before(args[0][1], ins.offset)
+            if not values:
+                unresolved.append({"op": "play-voice", "instruction_offset": ins.offset, "id": None,
+                                   "reason": f"global {args[0][1]} has no preceding mov"})
+            for value in values:
+                add("audio", value, "play-voice", ins.offset)
+
+    by_kind: dict[str, int] = {}
+    for entry in items:
+        by_kind[entry["kind"]] = by_kind.get(entry["kind"], 0) + 1
+    return {
+        "file": name,
+        "items": items,
+        "unresolved": unresolved,
+        "counts": by_kind,
+        "all_kinds_match": all(e["kind_matches"] for e in items) if items else False,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, type=Path)
@@ -231,9 +349,53 @@ def main() -> int:
     ap.add_argument("--depth", type=int, default=2)
     ap.add_argument("--target", default="SC0000.BIN")
     ap.add_argument("--callers", default=None, help="scan every .BIN for call-script operands naming this resource")
+    ap.add_argument("--resolve-script", default=None, help="resolve the image/audio ids a script names")
+    ap.add_argument("--resolve-id", type=int, default=None, help="resolve one packed id and its magic")
+    ap.add_argument("--global-writes", type=int, default=None,
+                    help="scan every script for `mov (global) <- immediate` writes to this global")
     args = ap.parse_args()
 
     chain = Chain(args.data, args.tools)
+
+    if args.resolve_script:
+        print(json.dumps(resolve_script(chain, args.resolve_script), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.resolve_id is not None:
+        rid = args.resolve_id
+        record = chain.record(rid)
+        print(json.dumps({
+            "id": rid,
+            "pack": (rid >> 24) & 0xFF,
+            "index": rid & 0xFFFFFF,
+            "record": record,
+            "magic": chain.magic(record) if record else "",
+            "magic_kind": magic_kind(chain.magic(record)) if record else "",
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.global_writes is not None:
+        gid = args.global_writes
+        hits = []
+        for record in chain.records:
+            name = record["name"]
+            if record["name"] == "@" or not name.upper().endswith(".BIN"):
+                continue
+            script = chain.decoded(name)
+            if script is None:
+                continue
+            for ins in script.instructions:
+                if not ins.label.startswith("mov") or len(ins.args) < 2:
+                    continue
+                if ins.args[0][0] == 3 and ins.args[0][1] == gid and ins.args[1][0] == 0:
+                    value = ins.args[1][1]
+                    target = chain.record(value)
+                    hits.append({"script": name, "offset": ins.offset, "value": value,
+                                 "name": target["name"] if target else None,
+                                 "kind": resource_kind(target["name"]) if target else None})
+        print(json.dumps({"global": gid, "writes": hits}, ensure_ascii=False, indent=2))
+        print(f"writes to global {gid}: {len(hits)}")
+        return 0
 
     if args.callers:
         hits = chain.callers(args.callers)
@@ -316,6 +478,44 @@ def main() -> int:
         report["nodes"].append(chain.node(args.target, "script", "依据不足",
                                           ["no static call-script operand names it; the call is dynamic"],
                                           "high"))
+
+    # The prologue script's own resources: ids that address the catalog resolve to a name, an archive position and a
+    # magic; those that do not (draw-texture's runtime object handles) stay in "unresolved" with the reason.
+    resources = resolve_script(chain, args.target)
+    report["target_resources"] = resources
+    for entry in resources["items"]:
+        report["nodes"].append({
+            "name": entry["name"],
+            "type": entry["kind"] if entry["kind"] != "unknown" else entry["expected_kind"],
+            "group": "必需",
+            "confidence": "high" if entry["kind_matches"] else "medium",
+            "evidence": [f"{entry['op']} @0x{entry['instruction_offset']:X} id={entry['id']} "
+                         f"-> {entry['archive']}:{entry['offset']}+{entry['size']} magic={entry['magic']}"],
+            "archive": entry["archive"],
+            "offset": entry["offset"],
+            "size": entry["size"],
+            "id": entry["id"],
+            "magic": entry["magic"],
+        })
+    for entry in resources["unresolved"]:
+        report["nodes"].append({
+            "name": f"unresolved-id:{entry.get('id')}",
+            "type": "unknown",
+            "group": "未解析",
+            "confidence": "low",
+            "evidence": [f"{entry['op']} @0x{entry['instruction_offset']:X}: {entry['reason']}"],
+        })
+
+    # The summary counts the final node list, after the target's resources were appended.
+    report["summary"] = {
+        "scripts": sum(1 for n in report["nodes"] if n["type"] == "script"),
+        "images": sum(1 for n in report["nodes"] if n["type"] == "image"),
+        "audio": sum(1 for n in report["nodes"] if n["type"] == "audio"),
+        "movies": sum(1 for n in report["nodes"] if n["type"] == "movie"),
+        "required": sum(1 for n in report["nodes"] if n.get("group") == "必需"),
+        "unresolved": sum(1 for n in report["nodes"] if n.get("group") == "未解析"),
+        "dynamic_calls": len(dynamic),
+    }
 
     args.json.parent.mkdir(parents=True, exist_ok=True)
     args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
