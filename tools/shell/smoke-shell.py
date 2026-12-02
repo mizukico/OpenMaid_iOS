@@ -42,23 +42,52 @@ FATAL = ("SCRIPT ERROR:", "Unhandled exception", "System.InvalidOperationExcepti
 #: Godot prints engine errors with this prefix; the shell must produce none.
 ERROR_PREFIX = "ERROR:"
 
-#: The one environment line the gate may waive — and only when the probe reproduces it in the same run. A FreeType
-#: error naming a real file is never waived (the shell must not hand FreeType a broken file).
-FREETYPE_EMPTY_PATH = "FreeType: Error loading font: ''"
+#: The lines the gate may waive — each only when the same run's probe reproduced **that** pattern. Both are symptoms of
+#: the same thing on a runner whose rotation has no font: Godot's default theme starts with an empty font path, the font
+#: fails to load, and the glyph cache then complains. A FreeType error naming a real file, or any other ERROR line, is
+#: never waivable.
+WAIVABLE = {
+    "freetype-empty-path": "FreeType: Error loading font: ''",
+    "ensure-cache-for-size": 'Condition "!_ensure_cache_for_size(fd, size, ffsd)" is true',
+}
 
 
-def judge_freetype(lines: list[str], probe_reproduced: bool) -> tuple[list[str], list[str]]:
-    """Splits FreeType lines into (unwaived, waived).
+def judge_waivable(lines: list[str], reproduced: set[str], require_freetype_sibling: bool = True) -> tuple[list[str], dict[str, list[str]]]:
+    """Splits waivable-pattern lines into (unwaived, waived-by-pattern).
 
-    Only the exact empty-path form is waivable, and only when the same run's bare-project probe reproduced it: the
-    waiver is evidence from this run, never a standing allow-list. Everything else — a non-empty path, a face index
-    line, a different FreeType message — stays unwaived and fails the case.
+    A line is waived only when the probe reproduced that same pattern in this run. The font-cache companion line is
+    additionally required to sit in a run that also printed an empty-path FreeType line (its cause) — "same source" is
+    evidence, not an assumption.
+
+    Args:
+        lines: the run's output lines.
+        reproduced: the pattern names the probe printed in this run.
+        require_freetype_sibling: whether the companion needs an empty-path line in the same output.
     """
-    empty_path = [line for line in lines if FREETYPE_EMPTY_PATH in line]
-    other = [line for line in lines if "FreeType" in line and FREETYPE_EMPTY_PATH not in line]
-    if empty_path and probe_reproduced:
-        return other, empty_path
-    return other + empty_path, []
+    waived: dict[str, list[str]] = {name: [] for name in WAIVABLE}
+    unwaived: list[str] = []
+    has_empty_path_sibling = any(WAIVABLE["freetype-empty-path"] in line for line in lines)
+
+    for line in lines:
+        kind = next((name for name, pattern in WAIVABLE.items() if pattern in line), None)
+        if kind is None:
+            # Any other font error (a real path, a different message) is never waivable, and must not slip through just
+            # because it does not match a waivable pattern.
+            if "FreeType" in line:
+                unwaived.append(line)
+            continue
+
+        if kind not in reproduced:
+            unwaived.append(line)
+            continue
+
+        if kind == "ensure-cache-for-size" and require_freetype_sibling and not has_empty_path_sibling:
+            unwaived.append(line)          # the companion without its cause: not the same load, so not waived
+            continue
+
+        waived[kind].append(line)
+
+    return unwaived, waived
 
 #: Fonts that cover the game's characters, used by case C; the first one that exists wins.
 DEFAULT_FONTS = (
@@ -97,12 +126,12 @@ class Smoke:
         self.timeout = timeout
         self.results: list[tuple[str, bool, str]] = []
         self.evidence = ""
-        #: Whether the bare-project probe reproduced the empty-path FreeType line in this run (the waiver's evidence).
-        self.probe_reproduced = False
+        #: Which waivable patterns the bare-project probe reproduced in this run (the waiver's evidence, per pattern).
+        self.probe_patterns: set[str] = set()
         #: Whether the probe was run at all (`--no-probe` disables it, and with it any waiver).
         self.probe_run = False
-        #: How many FreeType lines the waiver actually covered.
-        self.waived_empty_path = 0
+        #: How many lines the waiver covered, per pattern.
+        self.waived_counts: dict[str, int] = {name: 0 for name in WAIVABLE}
 
     def check(self, name: str, ok: bool, evidence: str) -> None:
         self.results.append((name, bool(ok), evidence))
@@ -140,24 +169,38 @@ class Smoke:
         lines = [line for line in output.splitlines() if line.strip()]
         self.evidence = output
 
-        # 1. No exception / engine error / script error, and a clean exit code. A FreeType line with an empty path is
-        # waived only when this run's probe reproduced it; every other FreeType line fails.
-        unwaived_freetype, waived = judge_freetype(lines, self.probe_reproduced)
-        self.waived_empty_path += len(waived)
+        # 1. No exception / engine error / script error, and a clean exit code. A waivable line is waived only when this
+        # run's probe reproduced that same pattern; every other FreeType or font-cache line fails.
+        unwaived, waived = judge_waivable(lines, self.probe_patterns)
+        for name, group in waived.items():
+            self.waived_counts[name] += len(group)
+        waived_lines = [line for group in waived.values() for line in group]
         fatal = [line for line in lines if any(token in line for token in FATAL)]
-        errors = [line for line in lines if line.lstrip().startswith(ERROR_PREFIX) and line not in waived]
+        errors = [line for line in lines if line.lstrip().startswith(ERROR_PREFIX) and line not in waived_lines]
         self.check(f"{key} no exceptions or script errors", not fatal and not errors,
                    (fatal + errors)[0][:180] if (fatal or errors) else "no SCRIPT ERROR / ERROR / unhandled exception")
         self.check(f"{key} exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
         # A font that cannot load is an engine error line, and the shell must not create one: this is the failure the
         # v0.3.0 gate hit (SystemFont with an empty path), so it gets its own check rather than being filtered out.
+        unwaived_freetype = [line for line in lines if "FreeType" in line and line not in waived_lines]
         if unwaived_freetype:
             detail = unwaived_freetype[0][:180]
-        elif waived:
-            detail = f"waived {len(waived)} empty-path line(s): {waived[0][:120]} (probe reproduced)"
+        elif waived["freetype-empty-path"]:
+            detail = f"waived {len(waived['freetype-empty-path'])} empty-path line(s) (probe reproduced)"
         else:
             detail = "no FreeType lines"
         self.check(f"{key} no unwaived FreeType errors", not unwaived_freetype, detail)
+
+        # The font-cache companion line is waived only with its cause in the same output and the probe's evidence.
+        companion = [line for line in lines if WAIVABLE["ensure-cache-for-size"] in line]
+        unwaived_companion = [line for line in companion if line not in waived_lines]
+        if unwaived_companion:
+            detail = unwaived_companion[0][:180]
+        elif companion:
+            detail = f"waived {len(companion)} companion line(s) (same load as the empty-path line, probe reproduced)"
+        else:
+            detail = "no font-cache lines"
+        self.check(f"{key} no unwaived font-cache errors", not unwaived_companion, detail)
         self.check(f"{key} boot completed", "[shell] boot ok" in output,
                    "found '[shell] boot ok'" if "[shell] boot ok" in output else "no boot ok marker")
 
@@ -232,24 +275,27 @@ class Smoke:
         output = (completed.stdout or "") + (completed.stderr or "")
         lines = [line for line in output.splitlines() if line.strip()]
         self.evidence = output
-        self.probe_reproduced = any(FREETYPE_EMPTY_PATH in line for line in lines)
+        # Per pattern, not one flag: a waiver of the font-cache companion needs the probe to have shown *that* line.
+        self.probe_patterns = {name for name, pattern in WAIVABLE.items() if pattern in output}
         self.check("probe exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
         self.check("probe: system font paths printed",
                    any(line.startswith("path '") for line in lines),
                    next((line for line in lines if line.startswith("path '")), "no path lines"))
-        self.check("probe: FreeType evidence recorded", True,
-                   "reproduced the empty-path line (environment noise)"
-                   if self.probe_reproduced else "clean: no FreeType lines")
+        self.check("probe: waivable patterns recorded", True,
+                   ", ".join(sorted(self.probe_patterns)) if self.probe_patterns
+                   else "clean: neither waivable pattern appeared")
 
     def waiver_line(self) -> str:
-        """The summary's waiver field: how many lines were waived and what proved the waiver legitimate."""
-        if self.waived_empty_path:
-            return f"waived: freetype-empty-path={self.waived_empty_path} (probe reproduced)"
+        """The summary's waiver field: how many lines were waived per pattern and what proved each waiver legitimate."""
+        counts = ", ".join(f"{name}={self.waived_counts[name]}" for name in WAIVABLE)
         if not self.probe_run:
-            return "waived: freetype-empty-path=0 (probe not run)"
-        if self.probe_reproduced:
-            return "waived: freetype-empty-path=0 (probe reproduced, none in the cases)"
-        return "waived: freetype-empty-path=0 (probe clean)"
+            return f"waived: {counts} (probe not run)"
+        if any(self.waived_counts.values()):
+            proved = ", ".join(sorted(name for name in WAIVABLE if self.waived_counts[name]))
+            return f"waived: {counts} (probe reproduced: {proved})"
+        if self.probe_patterns:
+            return f"waived: {counts} (probe reproduced: {', '.join(sorted(self.probe_patterns))}; none in the cases)"
+        return f"waived: {counts} (probe clean)"
 
     def report(self) -> int:
         passed = sum(1 for _, ok, _ in self.results if ok)
@@ -260,33 +306,43 @@ class Smoke:
         return 0 if verdict == "PASS" else 1
 
     def self_test(self) -> int:
-        """Proves the waiver is conditional, not a standing allow-list: four synthetic runs, judged by the same rule."""
+        """Proves the waiver is conditional and per pattern, not a standing allow-list: synthetic runs, same rule."""
         empty = "ERROR: FreeType: Error loading font: '' (face_index=0)."
         named = "ERROR: FreeType: Error loading font: 'Noto.ttf' (face_index=0)."
+        companion = 'ERROR: Condition "!_ensure_cache_for_size(fd, size, ffsd)" is true.'
+        both = {"freetype-empty-path", "ensure-cache-for-size"}
+        empty_only = {"freetype-empty-path"}
+
         cases = [
-            ("empty path + probe reproduced -> waived", [empty], True, True),
-            ("empty path + probe clean -> FAIL", [empty], False, False),
-            ("named path + probe reproduced -> FAIL", [named], True, False),
-            ("no FreeType -> pass", [], False, True),
+            ("empty path + probe reproduced -> waived", [empty], empty_only, True),
+            ("empty path + probe clean -> FAIL", [empty], set(), False),
+            ("named path + probe reproduced -> FAIL", [named], both, False),
+            ("no waivable line -> pass", [], set(), True),
+            ("companion + its cause + probe reproduced -> waived", [empty, companion], both, True),
+            ("companion + probe reproduced it, empty path clean -> FAIL", [companion], both, False),
+            ("companion + probe did not reproduce it -> FAIL", [empty, companion], empty_only, False),
         ]
+
         passed = 0
-        for name, lines, probe, expected in cases:
-            unwaived, waived = judge_freetype(lines, probe)
-            ok = (not unwaived) == expected
+        for name, lines, reproduced, expected_clean in cases:
+            unwaived, waived = judge_waivable(lines, reproduced)
+            ok = (not unwaived) == expected_clean
             passed += 1 if ok else 0
-            detail = "waived" if waived and not unwaived else ("unwaived" if unwaived else "clean")
+            waived_names = [kind for kind, group in waived.items() if group]
+            detail = ("waived " + "+".join(waived_names)) if waived_names and not unwaived else (
+                "unwaived" if unwaived else "clean")
             print(f"{'PASS' if ok else 'FAIL'}  {name}  [{detail}]")
 
-        # The summary's waiver field, in the three shapes it can take (the middle one is what a CI run with the
-        # environment noise prints; it is computed, not run).
+        # The summary's waiver field, in the shapes it can take (the one with both counts is what a CI run with the
+        # environment noise prints; it is computed here, not run).
         samples = Smoke(Path("godot"), Path("."), 0, 0)
         samples.probe_run = True
-        samples.probe_reproduced = True
-        samples.waived_empty_path = 3
-        print(f"\nsample summary with a waiver: smoke: PASS (46/46) {samples.waiver_line()}")
-        samples.waived_empty_path = 0
+        samples.probe_patterns = both
+        samples.waived_counts = {"freetype-empty-path": 129, "ensure-cache-for-size": 3}
+        print(f"\nsample summary with both waivers: smoke: PASS (49/49) {samples.waiver_line()}")
+        samples.waived_counts = {"freetype-empty-path": 0, "ensure-cache-for-size": 0}
         print(f"sample summary, probe reproduced but nothing waived: smoke: PASS (49/49) {samples.waiver_line()}")
-        samples.probe_reproduced = False
+        samples.probe_patterns = set()
         print(f"sample summary, probe clean: smoke: PASS (49/49) {samples.waiver_line()}")
 
         print(f"\nself-test: {'PASS' if passed == len(cases) else 'FAIL'} ({passed}/{len(cases)})")
