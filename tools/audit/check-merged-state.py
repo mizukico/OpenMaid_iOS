@@ -74,7 +74,14 @@ def main() -> int:
                 elif got == blob(repo, base, f):
                     state = "REVERTED-TO-BASE"
                 else:
-                    state = "EDITED"
+                    # A file edited by more than one branch legitimately carries the later
+                    # branch's version; say whose it is instead of calling every difference a problem.
+                    owners = [other for other in branches
+                              if other != ref and blob(repo, other, f) == got]
+                    if owners:
+                        state = "EDITED (matches " + ", ".join(o.split("/")[-1] for o in owners) + ")"
+                    else:
+                        state = "EDITED (unique: review)"
                 bad.append((f, want[:9] if want else "-", got[:9] if got else "-", state))
         print("   %-24s changed=%3d broken=%d" % (ref, len(files), len(bad)))
         for f, want, got, state in bad:
