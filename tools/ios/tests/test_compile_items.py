@@ -48,6 +48,7 @@ PLATFORM_REQUIRED = [
     "Media/ImageProfile.cs",
     "Media/MoviePlayer.cs",
     "Media/NativeMovieShim.cs",
+    "StartupResolver.cs",
 ]
 
 HOST_REQUIRED = [
@@ -60,6 +61,7 @@ HOST_REQUIRED = [
     "IosHost.cs",
     "PerformanceReporter.cs",
     "PrologueTraceHost.cs",
+    "NoGameScreen.cs",
     "Media/GodotMovieOutput.cs",
 ]
 

@@ -15,17 +15,25 @@ index bbd8230..829c83d 100644
          {
              case NotificationWMCloseRequest:
 diff --git a/godot/Main.cs b/godot/Main.cs
-index 8560ff5..d430609 100644
+index 8560ff5..528ee94 100644
 --- a/godot/Main.cs
 +++ b/godot/Main.cs
-@@ -136,8 +136,14 @@ public partial class Main : Godot.Control
+@@ -136,8 +136,22 @@ public partial class Main : Godot.Control
              RunPackageSmoke();
              return;
          }
 +#if OME_IOS_PLATFORM
-+        // iOS: the app's sandbox supplies both roots (platform/ios/Host), and the app has no child process to hand
-+        // over to, so the launcher branch below is compiled out.
-+        commandLine = Ome.Platform.Ios.Host.IosHost.StartupArguments(null, commandLine).ToArray();
++        // iOS: the sandbox supplies both roots, and a fresh install has no game data at all. Startup resolution separates
++        // "no data" (stay on a guidance screen) from a real failure; neither starts the engine here, and nothing on this path
++        // may throw before the UI exists (audit #W152 H1: an uncaught GameNotInstalledException aborted the process).
++        Ome.Platform.Ios.StartupDecision startup = Ome.Platform.Ios.Host.IosHost.ResolveStartup(null, commandLine);
++        if (!startup.CanStart)
++        {
++            Ome.Platform.Ios.Host.NoGameScreen.Show(this, startup);
++            return;
++        }
++
++        commandLine = startup.Arguments.ToArray();
 +#endif
          string workingDirectory = LaunchDirectory();
          // Launcher spec §5.6: no argument, no game here, and the launcher beside us: start it instead.
@@ -33,7 +41,7 @@ index 8560ff5..d430609 100644
          if (LauncherHandOver.Decide(commandLine, OS.GetExecutablePath(), workingDirectory, System.OperatingSystem.IsWindows())
              is { } launcher)
          {
-@@ -152,6 +158,7 @@ public partial class Main : Godot.Control
+@@ -152,6 +166,7 @@ public partial class Main : Godot.Control
              GetTree().Quit(0);
              return;
          }

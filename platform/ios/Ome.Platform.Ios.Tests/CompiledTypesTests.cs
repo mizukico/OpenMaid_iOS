@@ -23,6 +23,11 @@ public sealed class CompiledTypesTests
         "Ome.Platform.Ios.EngineEvidence",
         "Ome.Platform.Ios.EngineLaunchRegistration",
         "Ome.Platform.Ios.EngineBootMarks",
+        // the startup decision that keeps a data-less install on screen (W157)
+        "Ome.Platform.Ios.StartupResolver",
+        "Ome.Platform.Ios.StartupDecision",
+        "Ome.Platform.Ios.StartupOutcome",
+        "Ome.Platform.Ios.StartupFacts",
         // the engine's identity and the resource budget (W113/W122)
         "Ome.Platform.Ios.Engine.EngineIdentity",
         "Ome.Platform.Ios.ResourceCache",
