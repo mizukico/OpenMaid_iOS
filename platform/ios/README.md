@@ -44,8 +44,13 @@
 
    ```bash
    dotnet publish godot/OME.csproj -c ExportRelease -r ios-arm64 --self-contained true \
-     -p:GodotTargetPlatform=ios -p:PublishAot=true -p:NativeLib=Shared
+     -p:GodotTargetPlatform=ios
    ```
+
+   Do **not** pass `-p:PublishAot=true` or `-p:NativeLib=Shared`: they are global properties and would reach the
+   engine's plain-SDK library projects, where the SDK refuses AOT for `ios-arm64` (NETSDK1203). `Godot.NET.Sdk`'s
+   iOS props already set `PublishAot=true` + `PublishAotUsingRuntimePack=true` for the game project, and upstream's
+   `OME.csproj` derives `NativeLib=Shared` from it — verified with `dotnet msbuild -getProperty:PublishAot`.
 
    产物是 `OME.dylib`（D-006 修订 A：无 JIT，不要求 `.a` 形态），由 Godot 导出插件内嵌成 framework。
    FFmpeg 的六个 `.a` 链进**同一个**镜像，因此 IPA 里没有第三方 dylib。
