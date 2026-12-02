@@ -164,6 +164,9 @@ public sealed class SuspensionFlushTests
                 {
                     // Absent, or being replaced by the rename: the reader simply looks again.
                 }
+                // Sample, do not starve the writer: a burst of reads can keep the destination handle occupied long
+                // enough to exhaust the rename's retries on Windows.
+                Thread.Sleep(1);
                 // Sampling is paced: a tight loop holds the destination open on Windows almost continuously, which makes
                 // the writer exhaust its retries and fail with a sharing violation no POSIX host would report. The check
                 // only needs to cover several passes, not every microsecond of one.
