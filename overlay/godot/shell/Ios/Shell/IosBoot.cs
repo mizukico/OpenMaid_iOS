@@ -33,6 +33,7 @@ public partial class IosBoot : Control
         DisplayServer.ScreenSetOrientation(DisplayServer.ScreenOrientation.Landscape);
         _status = GetNode<Label>("Layout/Status");
         _detail = GetNode<RichTextLabel>("Layout/Detail");
+        AddNavigation();
 
         string[] args = OS.GetCmdlineUserArgs();
         string? gameRoot = ArgumentValue(args, "--game-root");
@@ -69,6 +70,24 @@ public partial class IosBoot : Control
             lines.Add("命令行可覆盖：--game-root <含 " + CatalogName + " 的目录>。");
         }
         _detail.Text = string.Join('\n', lines);
+    }
+
+    /// <summary>
+    /// Two pages the first device build must carry: the game library (what the sandbox holds and whether it can be
+    /// played) and the font full-set page (whether the device font covers the game's characters). The engine, when
+    /// it starts, hides the whole shell UI, so these never overlap the game.
+    /// </summary>
+    private void AddNavigation()
+    {
+        var row = new HBoxContainer { Name = "Navigation" };
+        row.AddThemeConstantOverride("separation", 12);
+        var library = new Button { Text = "游戏库" };
+        library.Pressed += () => GetTree().ChangeSceneToFile("res://GameLibrary.tscn");
+        row.AddChild(library);
+        var fonts = new Button { Text = "字体全集" };
+        fonts.Pressed += () => GetTree().ChangeSceneToFile("res://FontCoverage.tscn");
+        row.AddChild(fonts);
+        GetNode<Control>("Layout").AddChild(row);
     }
 
     /// <summary>Instantiates the engine scene as a child and hides the shell's own UI.</summary>

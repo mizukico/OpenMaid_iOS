@@ -15,4 +15,11 @@
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
   </PropertyGroup>
 
+  <!-- The shell now shows the game library and the font-coverage page, so it uses the platform layer's import
+       check (GameLibrary/GameDataValidator) and font helpers (FontCmap/HanziCoverage). Those are plain managed
+       code with no engine dependency, so the shell stays engine-free (stage 1 still exports on its own). -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\platform\ios\Ome.Platform.Ios\Ome.Platform.Ios.csproj" />
+  </ItemGroup>
+
 </Project>
