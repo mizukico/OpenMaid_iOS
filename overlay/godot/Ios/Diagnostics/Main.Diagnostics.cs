@@ -14,14 +14,15 @@ public partial class Main
     private DiagnosticsTriggers? _diagnostics;
 
     /// <summary>
-    /// Wire the three entry points of contract §6 to this running game. The runtime calls this once, after
-    /// <c>Main</c> is in the tree, with the host that owns the directory and the build stamp.
+    /// Wire the three entry points of contract §6 to this running game. The host is a provider, not a value, because
+    /// the runtime registers its adapter separately (see <see cref="IosDiagnosticsBootstrap"/>): wiring in
+    /// <c>Main._Ready</c> and registering the host do not have to happen in one order.
     /// </summary>
-    public DiagnosticsTriggers EnableIosDiagnostics(IDiagnosticsHost host)
+    public DiagnosticsTriggers EnableIosDiagnostics(Func<IDiagnosticsHost?> host)
     {
         ArgumentNullException.ThrowIfNull(host);
         IosFrameCapture.Instance = this;
-        _diagnostics = new DiagnosticsTriggers(() => host, message => GD.Print(message));
+        _diagnostics = new DiagnosticsTriggers(host, message => GD.Print(message));
         GD.Print("[diag] capture enabled: manual / assert / scene-change sampling");
         return _diagnostics;
     }
