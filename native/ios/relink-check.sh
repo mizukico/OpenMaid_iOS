@@ -23,6 +23,7 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
 cat > "$work/abi_probe.c" <<'C'
+#include <stddef.h>
 #include <stdint.h>
 
 /* The two symbols a caller needs to prove resolution: the ABI query and the movie opener. */
