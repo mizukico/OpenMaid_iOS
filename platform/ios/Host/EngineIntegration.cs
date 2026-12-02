@@ -1,6 +1,7 @@
 #if OME_IOS_PLATFORM
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Ome.Platform.Ios.Engine;
 
 namespace Ome.Platform.Ios.Host;
@@ -50,6 +51,43 @@ public static class EngineIntegration
         log.Info("engine", Identity.Summary);
         foreach (string line in Identity.Describe(engineVersion)) log.Info("engine", line);
         if (Identity.Warning is { } warning) log.Warning("engine", warning);
+    }
+
+    /// <summary>
+    /// The engine's start entry for the shell's game library: is an engine actually in this process, and is this root one
+    /// it can play?
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>What "start" means on iOS.</b> The engine does not start when the player taps a game: it is loaded once, before
+    /// any scene, when Godot's .NET module opens the NativeAOT image and calls
+    /// <see cref="EngineIdentity.GodotEntryPoint"/> (<c>gd_mono.cpp:492-520</c>). The launcher therefore answers two
+    /// questions about the process it is running in: is this the AOT image (the engine is in the build), and does the game
+    /// root still exist. A managed shell — the Phase-1 spike, or a build whose engine was not packaged — answers "no engine
+    /// in this build", which the library shows in yellow, not as a failure.
+    /// </para>
+    /// <para>
+    /// The identifier is the same fact the startup log records (<c>aot=…</c>, <c>runtime=…</c>), so the screen, the launch
+    /// line and the startup lines cannot disagree about whether the engine is there.
+    /// </para>
+    /// </remarks>
+    /// <param name="gameRoot">The directory the import check accepted.</param>
+    /// <returns>Started with an identifier, NotAvailable when the build has no engine image, or Failed with the reason.</returns>
+    public static EngineStartReport StartEngine(string gameRoot)
+    {
+        if (string.IsNullOrWhiteSpace(gameRoot))
+            return EngineStartReport.Failed("没有给出游戏目录。", "gameRoot was empty");
+
+        if (!IsNativeAot)
+        {
+            return EngineStartReport.NotAvailable(
+                $"aot=False runtime={RuntimeDescription} entry=managed: this build has no engine image");
+        }
+
+        if (!Directory.Exists(gameRoot))
+            return EngineStartReport.Failed($"游戏目录不存在：{gameRoot}", "DirectoryNotFound");
+
+        return EngineStartReport.Started($"aot=True,engine={RuntimeDescription},root={Path.GetFileName(gameRoot)}");
     }
 }
 #endif

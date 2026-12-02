@@ -69,6 +69,10 @@ public static class IosHost
         // never loaded" (no [engine] line) from "it loaded and then failed" (lines, then a crash).
         EngineIntegration.LogStartup(platform.Log);
 
+        // The game library asks this process whether it actually carries an engine (W101): registering here, after the
+        // layout and the engine lines, means the answer is available as soon as a game can be picked.
+        EngineLaunchHost.Register(platform.Log);
+
         // One flush, several sources: Godot's paused notification, focus loss, the native bridge, and the host's quit.
         // The steps are idempotent; the flush guarantees the schedule.
         var flush = new SuspensionFlush((level, line) => platform.Log.Write(level, "flush", line));
@@ -192,6 +196,8 @@ public static class IosHost
     /// <summary>Puts the console back and closes both logs; the host calls this from <c>Main._ExitTree</c> or its quit path.</summary>
     public static void Stop()
     {
+        // The library must not be left holding a launcher for a platform layer that has stopped.
+        EngineLaunchHost.Unregister();
         Flush?.Request("host.stop");
         _consoleRedirect?.Dispose();
         _consoleRedirect = null;
