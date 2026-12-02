@@ -1,0 +1,182 @@
+﻿name: iOS shell preview (release)
+
+# 预览壳包（**没有引擎**）：overlay/godot/shell 是一个独立的 Godot 工程，四页（游戏库、字体全集、正文预览、
+# 设置）都由 IosBoot.cs 引导，不引用引擎。它的用途是让「装上就能看到中文正文」先可用，不等引擎完成。
+#
+# 托管代码形态与引擎壳一致：Godot.NET.Sdk 在 iOS 目标上自开 NativeAOT（IosShell.dylib → IosShell_aot.xcframework）。
+# 只交付未签名 IPA；不配证书/profile/DEVELOPMENT_TEAM；部署目标 iOS 27；runner 直连不写代理。
+#
+# 触发：tag shell-v*（与 engine-v* 的引擎壳、v* 的 spike 互不重叠）或手动。
+# 资产：IPA + SHA256SUMS.txt（覆盖全部资产，由 build_ios.sh 本地算好）+ build-info.json + ARTIFACTS.txt。
+
+on:
+  push:
+    tags:
+      - "shell-v*"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner 标签（xcode-27 提供 Xcode 27.x / iOS SDK 27.x）"
+        required: true
+        default: "xcode-27"
+      team_id:
+        description: "Apple Team ID 占位（产物不签名，仅 Godot 导出要求非空）"
+        required: true
+        default: "ABCDE12XYZ"
+      bundle_id:
+        description: "Bundle identifier（自签重签后需唯一）"
+        required: true
+        default: "org.openmaid.shell"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-shell-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: export the engine-free shell and package the unsigned IPA
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Read the pinned toolchain from the lock file
+        run: |
+          {
+            echo "DOTNET_VERSION=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['dotnet']['sdk'])")"
+            echo "MIN_IOS_SDK=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['xcode']['minimumIosSdk'])")"
+          } >> "$GITHUB_ENV"
+
+      - name: Set up the pinned .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Toolchain self-proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "runner_label=${{ inputs.runner || 'xcode-27' }}"
+            echo "runner_image=${ImageOS:-unknown}"
+            echo "macos=$(sw_vers -productVersion)"
+            xcodebuild -version
+            echo "iphoneos_sdk=$(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "dotnet=$(dotnet --version)"
+            echo "dotnet_in_shell=$(cd overlay/godot/shell && dotnet --version)"
+          } | tee toolchain.txt
+          SDK_MAJOR="$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)"
+          if [ "$SDK_MAJOR" -lt "${MIN_IOS_SDK%%.*}" ]; then
+            echo "::error::runner 的 iOS SDK $SDK_MAJOR 低于部署目标所需的 $MIN_IOS_SDK"
+            exit 1
+          fi
+
+      - name: Cache the pinned Godot editor and templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openmaid-godot
+          key: godot-${{ hashFiles('tools/ios/versions.lock.json') }}
+
+      - name: Fetch Godot 4.7 .NET editor and export templates (verified SHA512)
+        run: bash tools/ios/fetch_godot.sh
+
+      - name: Repository hygiene
+        run: bash tools/ios/check_hygiene.sh
+
+      # 组壳工程 → dotnet build → Godot 导出 → 无签名归档 → 打包 IPA → build-info / ARTIFACTS / SHA256SUMS。
+      # HANZI_LIST 故意不传：汉字集来自游戏数据，不进 CI；本地用 tools/ios/local_repack.py 注入。
+      - name: Stage the shell project, export it, package the IPA
+        env:
+          TEAM_ID: ${{ inputs.team_id || 'ABCDE12XYZ' }}
+          BUNDLE_ID: ${{ inputs.bundle_id || 'org.openmaid.shell' }}
+        run: |
+          bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts" shell
+
+      - name: Summarise the build
+        if: always()
+        run: |
+          {
+            echo "## iOS shell preview (release, no engine)"
+            echo '### toolchain'
+            echo '```'
+            cat toolchain.txt 2>/dev/null || echo "toolchain.txt missing"
+            echo '```'
+            if [ -f artifacts/build-info.json ]; then
+              echo '### build-info'
+              echo '```json'
+              cat artifacts/build-info.json
+              echo '```'
+            fi
+            if [ -f artifacts/SHA256SUMS.txt ]; then
+              echo '### SHA256SUMS.txt'
+              echo '```'
+              cat artifacts/SHA256SUMS.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the IPA, Xcode project, archive and build record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-shell-preview-${{ github.run_number }}
+          path: |
+            artifacts/*.ipa
+            artifacts/*.zip
+            artifacts/*.xcarchive
+            artifacts/build-info.json
+            artifacts/ARTIFACTS.txt
+            artifacts/SHA256SUMS.txt
+            toolchain.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-shell-preview-logs-${{ github.run_number }}
+          path: artifacts/logs
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish the unsigned shell preview to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          cd artifacts
+          test -f SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          UPLOAD=()
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            UPLOAD+=("$f")
+          done < <(awk '{print $2}' SHA256SUMS.txt)
+          cat > release-notes.md <<'EOF'
+          未签名 IPA，需自行重签（SideStore / LiveContainer）。
+
+          **这个包没有引擎**：能看到的是界面（游戏库 / 字体全集 / 正文预览 / 设置）与中文正文渲染，
+          不是游戏本体。它的用途是先把「装上能看到中文」这一步交到你手上。
+
+          - 主字体用系统 PingFang SC（系统自带，0 B 进包），不走 UIAppFonts，运行时注册
+          - 汉字集 `hanzi-3656.txt` 与游戏字体属游戏数据，不进 CI：需要在本地用
+            `tools/ios/local_repack.py` 注入，或放进 app 沙盒的 `user://` 目录
+          - `SHA256SUMS.txt` 覆盖本 Release 全部资产，`shasum -a 256 -c SHA256SUMS.txt` 可复算
+          EOF
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "OpenMaid iOS 预览壳 ${TAG}（无引擎）" --notes-file release-notes.md --verify-tag
+          gh release upload "$TAG" "${UPLOAD[@]}" SHA256SUMS.txt --clobber
+          gh release edit "$TAG" --notes-file release-notes.md
+          cd ..
+          {
+            echo "### Published $TAG"
+            cat artifacts/SHA256SUMS.txt
+          } >> "$GITHUB_STEP_SUMMARY"

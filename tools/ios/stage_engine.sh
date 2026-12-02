@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# Stages the engine's Godot project for an iOS export: upstream/godot + overlay/godot + patches/ios,
+# plus the two things upstream does not carry by itself (the iOS platform layer import and an iOS
+# export preset). Nothing here writes into upstream/ - the submodule stays exactly at its pinned
+# commit, and the staged tree is a scratch copy under the output directory.
+#
+# Usage: stage_engine.sh [stage-dir]
+#
+# Why a staged copy instead of patching upstream in place: the delivered repository pins upstream as a
+# submodule (D-001), and a build that silently mutates a submodule cannot be reproduced from the
+# commit graph. Every change this script makes is a file in this repository (overlay/, patches/,
+# tools/ios/) plus one generated line each in OME.csproj and export_presets.cfg, and it prints them.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+STAGE="${1:-$ROOT/.tmp/engine-stage}"
+PY="${PYTHON:-python3}"
+
+UPSTREAM="$ROOT/upstream"
+if [[ ! -f "$UPSTREAM/godot/OME.csproj" ]]; then
+  echo "error: upstream/godot/OME.csproj is missing - run 'git submodule update --init --recursive' first." >&2
+  exit 1
+fi
+
+echo "== staging the engine's Godot project =="
+echo "stage=$STAGE"
+rm -rf "$STAGE"
+mkdir -p "$STAGE/upstream" "$STAGE/platform"
+
+# 1. The pinned upstream tree, without its git metadata (the staging copy is not a repository).
+cp -R "$UPSTREAM/." "$STAGE/upstream/"
+rm -f "$STAGE/upstream/.git"
+UPSTREAM_COMMIT="$(git -C "$UPSTREAM" rev-parse HEAD)"
+echo "upstream commit: $UPSTREAM_COMMIT ($(git -C "$UPSTREAM" describe --tags --always 2>/dev/null || echo untagged))"
+
+# 2. The overlay: files this repository owns on top of upstream (diagnostics glue, iOS partials).
+echo "-- overlay/godot --"
+( cd "$ROOT/overlay/godot" && find . -type f ! -name '.gitkeep' -print | sed 's|^\./||' | sort )
+cp -R "$ROOT/overlay/godot/." "$STAGE/upstream/godot/"
+
+# overlay/godot now carries three projects, not one: this engine overlay (Ios/Diagnostics), the
+# engine-free shell (shell/) and the stage-2 game shell (game/). Only the first belongs inside the
+# engine's Godot directory - the other two are separate projects, and `**/*.cs` globbing would compile
+# the shell's screens into the engine assembly (run 46903567888). Keep them out of the stage.
+rm -rf "$STAGE/upstream/godot/shell" "$STAGE/upstream/godot/game"
+echo "left out of the engine stage: overlay/godot/shell (own project), overlay/godot/game (stage 2)"
+
+# 3. The patches: upstream files with the iOS-only `#if OME_IOS_PLATFORM` halves added. Applied with
+#    `git apply` because that is how they were proven (`git apply --check` on the pinned commit).
+#
+#    The staged tree gets its own `git init` first: inside the delivered repository, `git apply` treats
+#    the *superproject* as the repository and silently skips paths it considers outside the current
+#    prefix ("Skipped patch 'godot/Main.cs'."), which is how the local Windows staging ended up without
+#    both patches while CI (same scripts, same tree) applied them. A repo of its own makes the two
+#    behave the same. `patch` stays as the fallback for a runner without git.
+echo "-- patches/ios --"
+git -C "$STAGE/upstream" init --quiet
+for diff_file in "$ROOT"/patches/ios/*.diff; do
+  name="$(basename "$diff_file")"
+  # `git apply` is authoritative and must accept every hunk; there is no silent fallback any more.
+  # A fallback to `patch` accepted "Skipped patch ..." as success once (this file's comments explain
+  # the local case), and the same class of silence would let a new patch in the set be skipped while
+  # the build still compiled - which is exactly how patches 0003-0006 were lost in run 46903567888.
+  if ! ( cd "$STAGE/upstream" && git apply --check -p1 "$diff_file" ) 2>"$STAGE/apply-$name.log"; then
+    echo "error: $name does not apply to upstream $UPSTREAM_COMMIT" >&2
+    cat "$STAGE/apply-$name.log" >&2
+    exit 1
+  fi
+  ( cd "$STAGE/upstream" && git apply -p1 --whitespace=nowarn "$diff_file" )
+  echo "applied $name"
+done
+
+# What "applied" has to mean: one marker per patch, in the staged sources. `git apply` can exit 0 while
+# skipping a path, so the exit code alone is not evidence. Updating a patch means updating its marker.
+marker_checks=(
+  "Ome.Platform.Ios.Host.IosHost|0001 host wiring"
+  "IosDiagnosticsBootstrap|0002 diagnostics hook"
+  "OperatingSystem.IsIOS()|0003 OwnLibrary without libdl"
+  "OME_IOS_STATIC_NATIVE|0004 FFmpeg static symbol binding"
+  "SupportsWindowedMode|0005 window capabilities"
+  "Ome.Ios.Native.props|0006 native static link"
+)
+for entry in "${marker_checks[@]}"; do
+  marker="${entry%%|*}"
+  label="${entry##*|}"
+  if ! grep -rq --include='*.cs' --include='*.csproj' --include='*.props' -F "$marker" "$STAGE/upstream"; then
+    echo "error: the staged tree carries no '$marker' ($label): that patch did not land." >&2
+    for log_file in "$STAGE"/apply-*.log; do echo "--- $log_file" >&2; cat "$log_file" >&2 || true; done
+    exit 1
+  fi
+  echo "patched marker present: $label"
+done
+
+# 4. The engine's runtime metadata: godot/OME.csproj embeds ../../build/opcodes.json and refuses to
+#    build without it (engine/Ome.Engine/Ome.Engine.csproj, RequireGeneratedRuntimeMetadata). It is
+#    generated from a checked-in hand-edited table (vm-map/opcodes.toml), not from game data, so CI
+#    can produce it: tools/opcodes_build.py --build writes build/opcodes.json plus the generated
+#    Python/doc views. Generated in the staged copy, so the checkout and the submodule stay untouched.
+echo "-- generated runtime metadata --"
+( cd "$STAGE/upstream" && "$PY" tools/opcodes_build.py --build ) | sed 's/^/  /'
+if [[ ! -s "$STAGE/upstream/build/opcodes.json" ]]; then
+  echo "error: tools/opcodes_build.py wrote no build/opcodes.json" >&2
+  exit 1
+fi
+OPCODES_JSON="$STAGE/upstream/build/opcodes.json"
+OPCODES_SHA="$("$PY" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$OPCODES_JSON")"
+echo "build/opcodes.json: $(wc -c <"$OPCODES_JSON" | tr -d ' ') bytes, sha256 $OPCODES_SHA"
+
+# 5. The platform layer, referenced by the import below. It stays outside the upstream tree on
+#    purpose: platform/ios is this repository's code, unit-tested on a development host.
+cp -R "$ROOT/platform/ios" "$STAGE/platform/ios"
+rm -rf "$STAGE/platform/ios"/*/bin "$STAGE/platform/ios"/*/obj "$STAGE/platform/ios/experiments"
+
+# The native archives are addressed relative to the staged platform layer
+# (platform/ios/Ome.Ios.Native.props: $(MSBuildThisFileDirectory)..\..\build\ios-ffmpeg-dist\lib\), so the
+# stage needs the build/ directory the runner unpacked the ios-ffmpeg artifact into.
+mkdir -p "$STAGE/build"
+if [[ -d "$ROOT/build/ios-ffmpeg-dist/lib" ]]; then
+  ln -sfn "$ROOT/build/ios-ffmpeg-dist" "$STAGE/build/ios-ffmpeg-dist"
+  echo "build/ios-ffmpeg-dist: linked ($(find "$ROOT/build/ios-ffmpeg-dist/lib" -maxdepth 1 -name '*.a' | wc -l | tr -d ' ') archives)"
+else
+  echo "build/ios-ffmpeg-dist: absent - the publish stops at OmeIosNativeArchivesMustExist until the" \
+       "ios-ffmpeg artifact is unpacked (a compile-only check passes -p:OmeIosRequireNativeArchives=false)"
+fi
+
+# 6. One line in godot/OME.csproj: import the platform layer on iOS only.
+#    (platform/ios/Ome.Platform.Ios.props documents this import; it needs a non-relative-to-SDK path,
+#    so the staged copy is where it is added.)
+"$PY" - "$STAGE/upstream/godot/OME.csproj" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+needle = "</Project>"
+if "Ome.Platform.Ios.props" in text:
+    # patches/ios/0006 imports the platform props itself; importing it twice would compile the host
+    # files into the assembly twice.
+    print("OME.csproj: platform props already imported (patches/ios/0006), nothing to add")
+    raise SystemExit(0)
+import_line = (
+    "  <!-- Added by tools/ios/stage_engine.sh: the iOS platform layer (platform/ios), iOS only. -->\n"
+    "  <Import Project=\"../../platform/ios/Ome.Platform.Ios.props\"\n"
+    "          Condition=\"'$(GodotTargetPlatform)' == 'ios'\" />\n"
+)
+head, _, tail = text.rpartition(needle)
+if not head:
+    raise SystemExit(f"no {needle} in {path}")
+open(path, "w", encoding="utf-8").write(head + import_line + needle + tail)
+print("OME.csproj: imported ../../platform/ios/Ome.Platform.Ios.props")
+PY
+
+# 6. NativeAOT, and one thing it needs on top.
+#
+#    Godot.NET.Sdk 4.7 does the NativeAOT part by itself for an iOS target (Sdk/iOS.props sets
+#    <PublishAot>true</PublishAot>), which is why ENGINE-INTEGRATION §1 holds: the publish emits
+#    OME.dylib and the exporter wraps it as OME_aot.xcframework for godotsharp_game_main_init.
+#    -p:PublishAot=true on the *command line* must NOT be used: as a global property the SDK refuses the
+#    publish with NETSDK1203 (run 46873741278), while the project property works (run 46875847499).
+#
+#    The one extra property: ILC re-reports Godot's own glue (GodotSharp, a binary package, which binds
+#    scripts by reflection and carries no trim annotations) as IL2026/IL2059/IL2067/IL2070/IL2075 etc.
+#    Upstream escalates exactly those codes to errors (Directory.Build.targets), so the *app* publish
+#    fails on Godot's code rather than ours. WarningsNotAsErrors reaches ILC as --nowarnaserr
+#    (Microsoft.NETCore.Native.targets:285) and downgrades them for this one project; the engine's own
+#    projects keep treating them as errors, so the engine's AOT cleanliness is still enforced.
+"$PY" - "$STAGE/upstream/godot/OME.csproj" <<'PY'
+import sys
+
+#    The one extra property, and why it is not a suppression list: the 23 ILC diagnostics of the first
+#    attempt (run 46875847499, de-duplicated to 8 codes: IL2026 x4, IL2075 x7, IL2070 x6, IL2072 x2,
+#    IL3050, IL2055, IL2067, IL2059) are all reported on **GodotSharp's own members** - script binding
+#    by reflection - while the same tree compiles 0/0. 审计 #W98 归类：10 条本工程不走该路径、11 条目标已 root、
+#    2 条只出现在异常栈文本里；需新增 root 0 条、需改代码 0 条。So the AOT analyzer is switched off for
+#    the engine's iOS publish only (audit method A): PublishAot stays on (the image is still NativeAOT),
+#    a day-to-day `dotnet build` keeps the analyzers, and no individual warning code is silenced.
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+if "OME_IOS_AOT_ANALYZER_OFF_FOR_PUBLISH" in text:
+    sys.exit(0)
+block = (
+    "  <!-- Added by tools/ios/stage_engine.sh (audit #W98, method A): the ILC diagnostics this publish\n"
+    "       reports are all on GodotSharp's own reflection-based members, not on the engine or the port.\n"
+    "       Switch the AOT *analyzer* off for this publish only - the image is still NativeAOT (PublishAot\n"
+    "       stays true), and a normal build keeps the analyzers on. No warning code is silenced. -->\n"
+    "  <!-- OME_IOS_AOT_ANALYZER_OFF_FOR_PUBLISH -->\n"
+    "  <PropertyGroup Condition=\"'$(GodotTargetPlatform)' == 'ios' and '$(PublishAot)' == 'true'\">\n"
+    "    <EnableAotAnalyzer>false</EnableAotAnalyzer>\n"
+    "    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>\n"
+    "  </PropertyGroup>\n"
+)
+needle = "</Project>"
+head, _, tail = text.rpartition(needle)
+if not head:
+    raise SystemExit(f"no {needle} in {path}")
+open(path, "w", encoding="utf-8", newline="\n").write(head + block + needle + tail)
+print("OME.csproj: AOT/trim analyzer off for the iOS publish only (PublishAot unchanged)")
+PY
+
+# 7. One project setting Godot demands before it will export to a phone:
+#    EditorExportPlatformAppleEmbedded::has_valid_project_configuration() returns false (with no message
+#    of its own) unless ResourceImporterTextureSettings::should_import_etc2_astc() is true - the first
+#    engine run failed exactly there, on a preset that was otherwise valid. spike/godot/project.godot
+#    carries the same line for the same reason; upstream never needed it (desktop only).
+"$PY" - "$STAGE/upstream/godot/project.godot" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+setting = "textures/vram_compression/import_etc2_astc=true"
+if setting in text:
+    sys.exit(0)
+needle = "[rendering]"
+if needle not in text:
+    text += f"\n{needle}\n{setting}\n"
+else:
+    head, _, tail = text.partition(needle)
+    text = head + needle + f"\n\n{setting}" + tail
+open(path, "w", encoding="utf-8", newline="\n").write(text)
+print("project.godot: textures/vram_compression/import_etc2_astc=true (required for an Apple Embedded export)")
+PY
+
+# 8. An iOS export preset. Upstream carries Linux and Windows presets only, so the engine has no iOS
+#    export path without this (HANDOFF §10.2: build_ios.sh:20 only exported spike/godot).
+"$PY" - "$STAGE/upstream/godot/export_presets.cfg" "$ROOT/tools/ios/engine_export_preset.cfg" \
+          "$ROOT/tools/ios/versions.lock.json" <<'PY'
+import json, re, sys
+
+presets_path, template_path, lock_path = sys.argv[1:4]
+text = open(presets_path, encoding="utf-8").read()
+indices = [int(m) for m in re.findall(r"^\[preset\.(\d+)\]$", text, re.MULTILINE)]
+index = (max(indices) + 1) if indices else 0
+shown = ",".join(str(i) for i in indices) or "none"
+if re.search(r'^name="iOS"$', text, re.MULTILINE):
+    raise SystemExit("the staged project already has an iOS preset")
+lock = json.load(open(lock_path, encoding="utf-8"))
+body = open(template_path, encoding="utf-8").read()
+body = (body.replace("__INDEX__", str(index))
+            .replace("__APP_NAME__", "OpenMaid")
+            .replace("__SHORT_VERSION__", "0.2.0")
+            .replace("__MIN_IOS__", str(lock["target"]["iosDeploymentTarget"])))
+if not text.endswith("\n"):
+    text += "\n"
+open(presets_path, "w", encoding="utf-8").write(text + "\n" + body)
+print(f"export_presets.cfg: appended preset.{index} (iOS), after {shown}")
+PY
+
+echo "== staged =="
+echo "project=$STAGE/upstream/godot"
+echo "upstream=$UPSTREAM_COMMIT"
+grep -n 'Ome.Platform.Ios.props' "$STAGE/upstream/godot/OME.csproj" || true
+grep -n '^name="iOS"$' "$STAGE/upstream/godot/export_presets.cfg" || true

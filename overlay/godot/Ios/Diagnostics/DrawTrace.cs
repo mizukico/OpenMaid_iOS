@@ -75,6 +75,21 @@ public static class DrawTrace
         }
     }
 
+    /// <summary>
+    /// How many lines a rendered trace holds. Contract §7 asks that this equal the draw count; the capture compares
+    /// the two so a formatting bug cannot pass as a correct trace.
+    /// </summary>
+    /// <param name="text">The trace text the writer produced.</param>
+    /// <returns>The number of JSON lines.</returns>
+    public static int CountLines(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        int lines = 0;
+        foreach (char c in text)
+            if (c == '\n') lines++;
+        return lines;
+    }
+
     private static Line Describe(int index, string layer, in FrameItem item, string texture)
     {
         // A polygon carries no matrix: its vertices are already canvas pixels, so its destination is their bounds.

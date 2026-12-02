@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Exports the Phase 1 spike as an Xcode project, builds it for a real arm64 iPhone, and packages
-# the unsigned .ipa the project ships: no certificate, no profile, no Apple credentials.
+# Exports a Godot project as an Xcode project, builds it for a real arm64 iPhone, and packages the
+# unsigned .ipa the project ships: no certificate, no profile, no Apple credentials.
 #
-# Usage: build_ios.sh <debug|release> [team-id] [bundle-id] [output-dir]
+# Usage: build_ios.sh <debug|release> [team-id] [bundle-id] [output-dir] [spike|engine]
+#
+# Two projects can be exported:
+#   spike   spike/godot - the Phase 1 probe shell (releases v0.1.x-spike)
+#   engine  the engine's own Godot project (upstream/godot + overlay + patches), staged by
+#           tools/ios/stage_engine.sh. A release here is OME.dylib, NativeAOT, carried in the app as
+#           OME_aot.xcframework; the symbols are asserted before the IPA is packaged (ENGINE-INTEGRATION §4).
 #
 # No signing happens here, by decision: no certificate, no provisioning profile, no Apple account.
 # The archive proves the chain (C# -> .NET publish -> Xcode -> arm64 Mach-O); the user signs the
@@ -16,16 +22,46 @@ MODE="${1:-debug}"
 TEAM_ID="${2:-ABCDE12XYZ}"
 BUNDLE_ID="${3:-org.openmaid.spike}"
 OUT_DIR="${4:-$PWD/artifacts}"
+PROJECT_KIND="${5:-spike}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PROJECT_DIR="$ROOT/spike/godot"
-
-# The export path names the Xcode project and the .app, so keep it free of spaces.
-APP_NAME="OpenMaidSpike"
 
 case "$MODE" in
   debug)   GODOT_EXPORT_FLAG="--export-debug";   XCODE_CONFIGURATION="Debug" ;;
   release) GODOT_EXPORT_FLAG="--export-release"; XCODE_CONFIGURATION="Release" ;;
-  *) echo "usage: build_ios.sh <debug|release> [team-id] [bundle-id] [output-dir]" >&2; exit 2 ;;
+  *) echo "usage: build_ios.sh <debug|release> [team-id] [bundle-id] [output-dir] [spike|engine]" >&2; exit 2 ;;
+esac
+
+# The export path names the Xcode project and the .app, so keep every name free of spaces.
+case "$PROJECT_KIND" in
+  spike)
+    PROJECT_DIR="$ROOT/spike/godot"
+    PROJECT_FILE="Spike.csproj"
+    APP_NAME="OpenMaidSpike"
+    ARTIFACT_STEM="openmaid-ios-spike"
+    ;;
+  engine)
+    ENGINE_STAGE="${ENGINE_STAGE:-$ROOT/.tmp/engine-stage}"
+    bash "$ROOT/tools/ios/stage_engine.sh" "$ENGINE_STAGE"
+    PROJECT_DIR="$ENGINE_STAGE/upstream/godot"
+    PROJECT_FILE="OME.csproj"
+    APP_NAME="OpenMaid"
+    ARTIFACT_STEM="openmaid-ios-engine"
+    ;;
+  shell)
+    # The engine-free shell (GAME-SHELL.md §5 stage 1): four pages - game library, font coverage, text
+    # preview, settings - behind IosBoot.cs, with no engine in the package. It exists so a device build
+    # can be checked before the engine is finished.
+    SHELL_STAGE="${SHELL_STAGE:-$ROOT/.tmp/shell-stage}"
+    bash "$ROOT/tools/ios/stage_shell.sh" "$SHELL_STAGE"
+    PROJECT_DIR="$SHELL_STAGE/shell"
+    PROJECT_FILE="IosShell.csproj"
+    APP_NAME="OpenMaidShell"
+    ARTIFACT_STEM="openmaid-ios-shell"
+    ;;
+  *)
+    echo "error: unknown project '$PROJECT_KIND' (expected spike or engine)" >&2
+    exit 2
+    ;;
 esac
 
 : "${GODOT_BIN:?GODOT_BIN is not set (run tools/ios/fetch_godot.sh first)}"
@@ -36,8 +72,9 @@ fi
 
 echo "== environment =="
 "$GODOT_BIN" --version
-# The SDK is only pinned where spike/global.json applies, so measure it from the project folder:
-# the runner image may also carry a newer SDK (11.x) next to the pinned one.
+# The SDK is only pinned where a global.json applies (spike/global.json, upstream/global.json for the
+# engine), so measure it from the project folder: the runner image may also carry a newer SDK next
+# to the pinned one.
 PINNED_DOTNET="$(python3 - "$ROOT/tools/ios/versions.lock.json" <<'PY'
 import json, sys
 print(json.load(open(sys.argv[1]))["dotnet"]["sdk"])
@@ -46,7 +83,7 @@ PY
 RESOLVED_DOTNET="$(cd "$PROJECT_DIR" && dotnet --version)"
 echo "pinned .NET SDK $PINNED_DOTNET, resolved in the project $RESOLVED_DOTNET"
 if [[ "$RESOLVED_DOTNET" != "$PINNED_DOTNET" ]]; then
-  echo "error: spike/global.json pins .NET SDK $PINNED_DOTNET but $RESOLVED_DOTNET is used." >&2
+  echo "error: the project's global.json pins .NET SDK $PINNED_DOTNET but $RESOLVED_DOTNET is used." >&2
   exit 1
 fi
 xcodebuild -version
@@ -67,7 +104,7 @@ if int(have.split(".")[0]) < int(str(need).split(".")[0]):
     sys.exit(1)
 print(f"iOS SDK {have} satisfies the template's minimum {need}")
 PY
-echo "mode=$MODE team=$TEAM_ID bundle=$BUNDLE_ID"
+echo "mode=$MODE project_kind=$PROJECT_KIND team=$TEAM_ID bundle=$BUNDLE_ID"
 echo "project=$PROJECT_DIR"
 echo "out=$OUT_DIR"
 
@@ -95,10 +132,43 @@ PY
 grep -E 'app_store_team_id|bundle_identifier' "$PRESET"
 
 # --- 2. Build the C# assemblies the export will embed. Run it inside the project so the pinned
-#        SDK in spike/global.json is the one that resolves. -------------------------------------
+#        SDK in its global.json is the one that resolves. ------------------------------------------
 echo "== dotnet build ($XCODE_CONFIGURATION) =="
-( cd "$PROJECT_DIR" && dotnet build Spike.csproj -c "$XCODE_CONFIGURATION" -v minimal ) \
+( cd "$PROJECT_DIR" && dotnet build "$PROJECT_FILE" -c "$XCODE_CONFIGURATION" -v minimal ) \
   2>&1 | tee "$LOG_DIR/dotnet-build.log"
+
+# --- 2b. The engine's NativeAOT publish, run here as its own step so a publish failure is visible in
+#         this log instead of only in Godot's MSBuild panel ("Failed to build project. Check MSBuild
+#         panel for details." is all the exporter prints, run 46872561426). Steps 1-2 of
+#         ENGINE-INTEGRATION §4.1.
+#
+#         No -p:PublishAot on purpose: Godot.NET.Sdk 4.7 sets it for an iOS target by itself
+#         (Sdk/iOS.props: <PublishAot>true</PublishAot>). Passing it as a *global* property makes the SDK
+#         refuse the publish with
+#           NETSDK1203: Ahead-of-time compilation is not supported for the target runtime identifier 'ios-arm64'
+#         (run 46873741278) even though the ILC host tool and the ios-arm64 NativeAOT runtime pack both
+#         exist. Left to the SDK's own project property, ILC runs and emits OME.dylib. --------------
+ENGINE_PUBLISH_DIR=""
+if [[ "$PROJECT_KIND" == "engine" ]]; then
+  ENGINE_PUBLISH_DIR="$OUT_DIR/engine-publish/ios-arm64"
+  rm -rf "$OUT_DIR/engine-publish"
+  mkdir -p "$ENGINE_PUBLISH_DIR"
+  echo "== dotnet publish (NativeAOT through Godot.NET.Sdk, ios-arm64) =="
+  # Audit #W98 method A: the AOT analyzer is off for this publish (the ILC diagnostics it reported were
+  # all on GodotSharp's own reflection-based members; see tools/ios/stage_engine.sh). PublishAot itself
+  # stays on - the image is still NativeAOT.
+  ( cd "$PROJECT_DIR" && dotnet publish "$PROJECT_FILE" -c ExportRelease -r ios-arm64 --self-contained true \
+      -p:GodotTargetPlatform=ios -p:EnableAotAnalyzer=false \
+      -p:DebugType=None -p:DebugSymbols=false \
+      -o "$ENGINE_PUBLISH_DIR" ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
+  if [[ ! -f "$ENGINE_PUBLISH_DIR/OME.dylib" ]]; then
+    echo "error: the NativeAOT publish wrote no OME.dylib into $ENGINE_PUBLISH_DIR" >&2
+    ls -l "$ENGINE_PUBLISH_DIR" >&2 || true
+    exit 1
+  fi
+  echo "published: $ENGINE_PUBLISH_DIR/OME.dylib ($(wc -c <"$ENGINE_PUBLISH_DIR/OME.dylib" | tr -d ' ') bytes)"
+  file "$ENGINE_PUBLISH_DIR/OME.dylib"
+fi
 
 # --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
 #        project into the *parent* directory of the export path (dest_dir = p_path.get_base_dir())
@@ -121,7 +191,7 @@ if [[ -z "$PROJECT_PATH" ]]; then
 fi
 echo "project=$PROJECT_PATH"
 
-XCODE_ZIP="$OUT_DIR/openmaid-ios-spike-${MODE}-xcodeproj.zip"
+XCODE_ZIP="$OUT_DIR/${ARTIFACT_STEM}-${MODE}-xcodeproj.zip"
 rm -f "$XCODE_ZIP"
 ( cd "$XCODE_DIR" && zip -qry "$XCODE_ZIP" . )
 ls -l "$XCODE_ZIP"
@@ -132,7 +202,12 @@ PBXPROJ="$PROJECT_PATH/project.pbxproj"
 DEPLOY_TARGETS="$(grep -o 'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*' "$PBXPROJ" 2>/dev/null | awk '{print $3}' | tr -d ';' | sort -u | paste -sd, - || true)"
 # Managed code must ship as AOT (a *_aot.xcframework linked statically), never as a
 # Mono interpreter. Both facts are recorded and asserted, so a Godot default change cannot slip by.
-AOT_FRAMEWORKS="$(cd "$XCODE_DIR" && find . -maxdepth 4 -type d -name '*_aot.xcframework' | sed 's|^\./||' | sort | paste -sd, - || true)"
+AOT_FRAMEWORKS="$(
+  {
+    ( cd "$XCODE_DIR" && find . -maxdepth 4 -type d -name '*_aot.xcframework' ) || true
+    ( cd "$PROJECT_DIR" && find . -maxdepth 6 -type d -name '*_aot.xcframework' ) || true
+  } | sed 's|^\./||' | sort -u | paste -sd, -
+)"
 INTERPRETER_HITS="$(grep -c -E 'UseInterpreter|UseMonoRuntimeInterpreter|MONO_INTERPRETER|mono_interpreter' "$PBXPROJ" 2>/dev/null || true)"
 LOCK_TARGET_MAJOR="$(python3 - "$ROOT/tools/ios/versions.lock.json" <<'PY'
 import json, sys
@@ -154,6 +229,64 @@ fi
 if [[ -n "$DEPLOY_TARGETS" ]] && ! printf '%s' "$DEPLOY_TARGETS" | tr ',' '\n' | awk -v m="$LOCK_TARGET_MAJOR" '{ if (int($1) < m) { print "too low: " $1; bad=1 } } END { exit bad ? 1 : 0 }'; then
   echo "error: exported deployment target(s) '$DEPLOY_TARGETS' are below the locked iOS $LOCK_TARGET_MAJOR." >&2
   exit 1
+fi
+
+# --- 3b. The engine shell's managed code: OME.dylib, NativeAOT, arm64, exporting Godot's entry
+#         point. This is the cheapest place to fail - before xcodebuild - and the nm output is kept
+#         as evidence (ENGINE-INTEGRATION §1 facts 5-6, §4.1). ------------------------------------
+SYMBOLS_DIR="$OUT_DIR/symbols"
+ENGINE_DYLIB=""
+ENGINE_SYMBOL=""
+EMBEDDED_OME=""
+EMBEDDED_SYMBOL=""
+if [[ "$PROJECT_KIND" == "engine" ]]; then
+  mkdir -p "$SYMBOLS_DIR"
+  # The exporter publishes the project itself and turns the AOT library into <Assembly>_aot.xcframework
+  # (ExportPlugin.cs:295-456). The xcframework holds a device slice and a simulator slice
+  # (.../ios-arm64/ and .../ios-arm64_x86_64-simulator/, measured in run 46877663578), so the device
+  # slice is the one to prove: a simulator slice would say nothing about what the phone runs.
+  for candidate in \
+    "$(find "$XCODE_DIR" -path '*_aot.xcframework/ios-arm64/*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
+    "$(find "$XCODE_DIR" -path '*_aot.xcframework*' ! -path '*simulator*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
+    "$(find "$PROJECT_DIR" -path '*.godot*' ! -path '*simulator*' -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)" \
+    "$ENGINE_PUBLISH_DIR/OME.dylib" \
+    "$(find "$PROJECT_DIR" ! -path '*simulator*' -type f -name 'OME.dylib' -print -quit 2>/dev/null || true)"; do
+    if [[ -n "$candidate" ]]; then
+      ENGINE_DYLIB="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$ENGINE_DYLIB" ]]; then
+    echo "error: the export carries neither an *_aot.xcframework OME nor OME.dylib: the publish was not NativeAOT." >&2
+    find "$XCODE_DIR" -maxdepth 6 \( -name '*.dylib' -o -name '*.a' -o -name 'OME*.framework' \) -print >&2 || true
+    exit 1
+  fi
+  echo "engine library: $ENGINE_DYLIB"
+  file "$ENGINE_DYLIB"
+  ENGINE_ARCHS="$(lipo -archs "$ENGINE_DYLIB" 2>/dev/null || true)"
+  echo "engine archs: ${ENGINE_ARCHS:-unknown}"
+  if [[ "$ENGINE_ARCHS" != "arm64" ]]; then
+    echo "error: $ENGINE_DYLIB is '${ENGINE_ARCHS:-unknown}', expected arm64 (a device build)." >&2
+    find "$XCODE_DIR" -path '*_aot.xcframework*' -type f \( -name 'OME' -o -name 'OME.dylib' \) -print >&2 || true
+    exit 1
+  fi
+  if ! nm -gU "$ENGINE_DYLIB" > "$SYMBOLS_DIR/nm-engine-library.txt" 2>&1; then
+    nm -g "$ENGINE_DYLIB" > "$SYMBOLS_DIR/nm-engine-library.txt" 2>&1
+  fi
+  ENGINE_SYMBOL="$(grep -E '[[:space:]]_?godotsharp_game_main_init$' "$SYMBOLS_DIR/nm-engine-library.txt" | head -n 3 || true)"
+  if [[ -z "$ENGINE_SYMBOL" ]]; then
+    echo "error: the engine library does not export godotsharp_game_main_init, so Godot cannot start the engine." >&2
+    head -n 40 "$SYMBOLS_DIR/nm-engine-library.txt" >&2
+    exit 1
+  fi
+  echo "engine symbol: $ENGINE_SYMBOL"
+  # The engine itself, not an empty shim: the library has to be the size of a compiled engine.
+  ENGINE_BYTES="$(wc -c <"$ENGINE_DYLIB" | tr -d ' ')"
+  echo "engine library bytes: $ENGINE_BYTES"
+  if [[ "${ENGINE_BYTES:-0}" -lt 8000000 ]]; then
+    echo "error: $ENGINE_DYLIB is only $ENGINE_BYTES bytes; that is not the compiled engine." >&2
+    exit 1
+  fi
 fi
 if [[ -f "$PBXPROJ" ]]; then
   cp "$PBXPROJ" "$LOG_DIR/project.pbxproj.orig"
@@ -238,6 +371,48 @@ for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
   fi
 done
 
+# --- 5c. The engine has to be inside the app, not only beside it: Frameworks/OME.framework/OME,
+#         arm64, exporting the same entry point. A missing embed is exactly the "starts and quits
+#         with no .NET line" failure of ENGINE-INTEGRATION §4.2. ---------------------------------
+if [[ "$PROJECT_KIND" == "engine" ]]; then
+  # The exporter has two shapes for the same thing (Frameworks/OME.framework/OME or Frameworks/OME.dylib),
+  # so both are accepted; what matters is that one is inside the app and exports the entry point.
+  for candidate in \
+    "$APP_PATH/Frameworks/OME.framework/OME" \
+    "$(find "$APP_PATH/Frameworks" -maxdepth 4 -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)" \
+    "$(find "$APP_PATH" -maxdepth 6 -type f \( -name 'OME' -o -name 'OME.dylib' \) -print -quit 2>/dev/null || true)"; do
+    if [[ -f "$candidate" ]]; then
+      EMBEDDED_OME="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$EMBEDDED_OME" ]]; then
+    echo "error: no OME framework or dylib inside $APP_PATH: the NativeAOT library was not embedded in the app." >&2
+    ls -l "$APP_PATH/Frameworks" >&2 2>/dev/null || echo "error: no Frameworks directory in $APP_PATH" >&2
+    exit 1
+  fi
+  echo "embedded engine: $EMBEDDED_OME"
+  file "$EMBEDDED_OME"
+  EMBEDDED_ARCHS="$(lipo -archs "$EMBEDDED_OME" 2>/dev/null || true)"
+  echo "embedded engine archs: ${EMBEDDED_ARCHS:-unknown}"
+  if [[ "$EMBEDDED_ARCHS" != "arm64" ]]; then
+    echo "error: the embedded OME is '${EMBEDDED_ARCHS:-unknown}', expected arm64." >&2
+    exit 1
+  fi
+  if ! nm -gU "$EMBEDDED_OME" > "$SYMBOLS_DIR/nm-engine-embedded.txt" 2>&1; then
+    nm -g "$EMBEDDED_OME" > "$SYMBOLS_DIR/nm-engine-embedded.txt" 2>&1
+  fi
+  EMBEDDED_SYMBOL="$(grep -E '[[:space:]]_?godotsharp_game_main_init$' "$SYMBOLS_DIR/nm-engine-embedded.txt" | head -n 3 || true)"
+  if [[ -z "$EMBEDDED_SYMBOL" ]]; then
+    echo "error: the embedded OME.framework does not export godotsharp_game_main_init." >&2
+    head -n 40 "$SYMBOLS_DIR/nm-engine-embedded.txt" >&2
+    exit 1
+  fi
+  echo "embedded engine symbol: $EMBEDDED_SYMBOL"
+  EMBEDDED_BYTES="$(wc -c <"$EMBEDDED_OME" | tr -d ' ')"
+  echo "embedded engine bytes: $EMBEDDED_BYTES"
+fi
+
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
 IPA_PATH="$OUT_DIR/$(basename "$APP_PATH" .app)-${MODE}.ipa"
 IPA_DIR="$OUT_DIR/ipa-$MODE"
@@ -252,16 +427,40 @@ if ! unzip -l "$IPA_PATH" | grep -q "Payload/$(basename "$APP_PATH")/Info.plist"
   echo "error: $IPA_PATH is not shaped like an .ipa (no Payload/$(basename "$APP_PATH")/Info.plist)" >&2
   exit 1
 fi
+# An engine shell whose IPA lacks the embedded framework installs and starts, then exits with no
+# .NET line (ENGINE-INTEGRATION §4.2): check the shipped archive, not the build directory.
+if [[ "$PROJECT_KIND" == "engine" ]]; then
+  APP_BUNDLE_NAME="$(basename "$APP_PATH")"
+  if ! unzip -l "$IPA_PATH" | grep -qE "Payload/${APP_BUNDLE_NAME}/Frameworks/([^/]+/)*OME(\.dylib)?$"; then
+    echo "error: $IPA_PATH carries no Payload/${APP_BUNDLE_NAME}/Frameworks/.../OME: the engine is not in the package." >&2
+    unzip -l "$IPA_PATH" | grep -i -E 'framework|dylib' >&2 || true
+    exit 1
+  fi
+  echo "ipa carries the embedded engine: $(unzip -l "$IPA_PATH" | grep -E "Frameworks/([^/]+/)*OME(\.dylib)?$" | awk '{print $4}' | head -n 1)"
+fi
 
 # --- 7. Record what this build actually was. ----------------------------------------------------
+# What a Release publishes, SHA256SUMS.txt itself excluded: the IPA, the build record, the artifact
+# list and the symbol listings. Listed in build-info.json so an audit can recount the release without
+# trusting the release page, and so SHA256SUMS.txt can be checked against a declared set.
+RELEASE_ASSETS=("$(basename "$IPA_PATH")" "build-info.json" "ARTIFACTS.txt")
+for release_symbol_file in "$SYMBOLS_DIR"/nm-*.txt; do
+  if [[ -f "$release_symbol_file" ]]; then
+    RELEASE_ASSETS+=("symbols/$(basename "$release_symbol_file")")
+  fi
+done
 BUILD_INFO="$OUT_DIR/build-info.json"
 python3 - "$BUILD_INFO" "$MODE" "$TEAM_ID" "$BUNDLE_ID" "$SCHEME" "$XCODE_CONFIGURATION" \
           "$ARCHIVE_PATH" "$APP_PATH" "$APP_BIN" "$XCODE_ZIP" "$IPA_PATH" \
-          "$PINNED_DOTNET" "$RESOLVED_DOTNET" "$DEPLOY_TARGETS" "$AOT_FRAMEWORKS" <<'PY'
+          "$PINNED_DOTNET" "$RESOLVED_DOTNET" "$DEPLOY_TARGETS" "$AOT_FRAMEWORKS" \
+          "$PROJECT_KIND" "$ENGINE_DYLIB" "$ENGINE_SYMBOL" "$EMBEDDED_OME" "$EMBEDDED_SYMBOL" \
+          "${RELEASE_ASSETS[@]}" <<'PY'
 import hashlib, json, os, subprocess, sys
 
 (info_path, mode, team, bundle, scheme, configuration, archive, app, app_bin,
- xcode_zip, ipa, dotnet_pinned, dotnet_resolved, deploy_targets, aot_frameworks) = sys.argv[1:16]
+ xcode_zip, ipa, dotnet_pinned, dotnet_resolved, deploy_targets, aot_frameworks,
+ project_kind, engine_library, engine_symbol, embedded_engine, embedded_symbol) = sys.argv[1:21]
+release_assets = sorted(sys.argv[21:])
 
 def run(*cmd):
     try:
@@ -323,6 +522,17 @@ info = {
     "ipa": os.path.basename(ipa),
     "ipaSha256": sha256(ipa),
     "ipaBytes": size(ipa),
+    "projectKind": project_kind,
+    "upstreamCommit": run("git", "rev-parse", "HEAD:upstream"),
+    "engineLibrary": os.path.basename(engine_library) if engine_library else "",
+    "engineLibrarySha256": sha256(engine_library) if engine_library and os.path.exists(engine_library) else "",
+    "engineLibraryBytes": size(engine_library) if engine_library else 0,
+    "engineSymbol": engine_symbol,
+    "engineEmbedded": os.path.basename(embedded_engine) if embedded_engine else "",
+    "engineEmbeddedSha256": sha256(embedded_engine) if embedded_engine and os.path.exists(embedded_engine) else "",
+    "engineEmbeddedSymbol": embedded_symbol,
+    "releaseAssetCount": len(release_assets),
+    "releaseAssets": release_assets,
     "signed": False,
     "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }
@@ -332,5 +542,59 @@ with open(info_path, "w", encoding="utf-8") as handle:
 print(json.dumps(info, indent=2, sort_keys=True))
 PY
 
+# --- 8. ARTIFACTS.txt: every delivered file with its bytes and sha256, so a Release can be checked
+#         without trusting this log. The hashes are per run on purpose: an .a / .dylib inside carries
+#         a timestamp, so the run id - not the hash - identifies a build (HANDOFF §10.5). ----------
+ARTS=("$IPA_PATH" "$XCODE_ZIP" "$BUILD_INFO")
+for symbol_file in "$SYMBOLS_DIR/nm-engine-library.txt" "$SYMBOLS_DIR/nm-engine-embedded.txt"; do
+  if [[ -f "$symbol_file" ]]; then
+    ARTS+=("$symbol_file")
+  fi
+done
+python3 - "$OUT_DIR/ARTIFACTS.txt" "${ARTS[@]}" <<'PY'
+import hashlib, os, sys
+
+out_path, files = sys.argv[1], sys.argv[2:]
+rows = []
+for path in files:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    rows.append((os.path.basename(path), os.path.getsize(path), digest.hexdigest()))
+width = max((len(name) for name, _, _ in rows), default=8)
+lines = ["# openmaid.ios.artifacts/1 - sha256, bytes, file; hashes are per run (see HANDOFF §10.5)"]
+for name, nbytes, sha in sorted(rows):
+    lines.append(f"{sha}  {nbytes:>10}  {name}")
+text = "\n".join(lines) + "\n"
+open(out_path, "w", encoding="utf-8", newline="\n").write(text)
+print(text, end="")
+PY
+
 echo "== done =="
 ls -l "$OUT_DIR"
+
+# --- 9. SHA256SUMS.txt for the whole Release, generated here and not in CI: a checksum is a local
+#         script away (user's rule: what does not need Xcode does not need a runner), and the file it
+#         checksums is the same file this script wrote. It covers every published asset - IPA,
+#         build-info.json, ARTIFACTS.txt and every symbol listing - and not itself. The set is the one
+#         build-info.json records as releaseAssets, so the two cannot drift apart silently. --------
+python3 - "$OUT_DIR" "${RELEASE_ASSETS[@]}" <<'PY'
+import hashlib, os, sys
+
+out_dir, assets = sys.argv[1], sys.argv[2:]
+lines = []
+for name in sorted(assets):
+    path = os.path.join(out_dir, name)
+    if not os.path.exists(path):
+        raise SystemExit(f"release asset missing on disk: {path}")
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    lines.append(f"{digest.hexdigest()}  ./{name.replace(os.sep, '/')}")
+sums = os.path.join(out_dir, "SHA256SUMS.txt")
+open(sums, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
+print(f"SHA256SUMS.txt: {len(lines)} asset(s)")
+print("\n".join(lines))
+PY

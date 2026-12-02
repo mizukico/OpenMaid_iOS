@@ -1,6 +1,7 @@
 using System;
 using Godot;
 using Ome.Engine.Devices;
+using Ome.Engine.Frontend;
 using Ome.Ios.Diagnostics;
 
 /// <summary>
@@ -22,10 +23,17 @@ public partial class Main
     {
         ArgumentNullException.ThrowIfNull(host);
         IosFrameCapture.Instance = this;
-        _diagnostics = new DiagnosticsTriggers(host, message => GD.Print(message));
-        GD.Print("[diag] capture enabled: manual / assert / scene-change sampling");
-        return _diagnostics;
+        DiagnosticsTriggers triggers = new DiagnosticsTriggers(host, message => GD.Print(message));
+        _diagnostics = triggers;
+        // The events that ask for a frame (manual key, unhandled exception, top-level scene changes) need a node of
+        // their own: _Process/_Input are already implemented upstream and a partial cannot override them again.
+        IosDiagnosticsRuntime.Attach(this, triggers);
+        GD.Print($"[diag] capture enabled: manual (F10) / assert / scene-change sampling");
+        return triggers;
     }
+
+    /// <summary>The newest executed step (script, offset, depth), for scene-change detection and the scene field.</summary>
+    internal GodotTraceStepSnapshot? DiagnosticsLatestStep() => _trace?.LatestStep;
 
     /// <summary>The triggers, for whoever drives them (the runtime, a debug key, an assert hook).</summary>
     public DiagnosticsTriggers? IosDiagnostics => _diagnostics;
