@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Compiles the folder-picker bridge into the exported Xcode project (#W167).
+
+Why by injection rather than a Godot iOS plugin: a plugin needs a prebuilt `.a` for device *and*
+simulator, built against Godot's plugin headers, shipped as a `.gdip` next to the project. The bridge
+is one `.mm` whose only external surface is `godot_plugin_init`/`godot_plugin_deinit`, and the exported
+project already links `libgodot.a` and carries Godot's iOS headers; adding the file to the app target's
+Sources phase is one text edit on a file this build already rewrites (DEVELOPMENT_TEAM is stripped from
+the same file every run). The cost is that it must be re-injected on every export - which is exactly
+what this script is called to do.
+
+What it does, and then checks:
+  1. copies `OpenMaidDocuments.{mm,h}` into the exported project;
+  2. registers a file reference + build file and appends the source to the app target's Sources phase;
+  3. adds the Godot iOS plugin header directory to HEADER_SEARCH_PATHS (the bridge includes
+     `godot_plugin.h`, which lives with the export templates, not in the project);
+  4. reads the project back and fails unless the reference, the build file and the Sources entry are
+     all present exactly once.
+
+Usage:
+    inject_document_picker.py <src-dir> <xcodeproj-dir> <godot-templates-dir>
+Exit code 0 only when the project contains the bridge after the edit.
+"""
+from __future__ import annotations
+
+import glob
+import os
+import re
+import shutil
+import sys
+
+BRIDGE_SOURCES = ("OpenMaidDocuments.mm", "OpenMaidDocuments.h")
+
+
+def unique_id(existing: set[str], seed: str) -> str:
+    """A 24-hex-character pbxproj identifier that the project does not use yet."""
+    import hashlib
+    base = hashlib.sha1(seed.encode()).hexdigest().upper()
+    for salt in range(100):
+        candidate = (base[:22] + f"{salt:02X}")[:24]
+        if candidate not in existing:
+            return candidate
+    raise SystemExit("could not allocate a pbxproj id")
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print(__doc__.splitlines()[0])
+        return 2
+    src_dir, xcodeproj, templates = (os.path.abspath(p) for p in argv)
+    pbxproj = os.path.join(xcodeproj, "project.pbxproj")
+    if not os.path.isfile(pbxproj):
+        print(f"error: no project.pbxproj under {xcodeproj}", file=sys.stderr)
+        return 1
+
+    project_dir = os.path.dirname(pbxproj)
+    for name in BRIDGE_SOURCES:
+        source = os.path.join(src_dir, name)
+        if not os.path.isfile(source):
+            print(f"error: {source} missing", file=sys.stderr)
+            return 1
+        shutil.copyfile(source, os.path.join(project_dir, name))
+    print(f"copied {', '.join(BRIDGE_SOURCES)} into {project_dir}")
+
+    text = open(pbxproj, encoding="utf-8").read()
+    if "OpenMaidDocuments.mm" in text:
+        print("project.pbxproj: bridge already referenced")
+        return 0
+
+    used = set(re.findall(r"\b[0-9A-F]{24}\b", text))
+    file_ref = unique_id(used, "OpenMaidDocuments.mm")
+    used.add(file_ref)
+    build_ref = unique_id(used, "OpenMaidDocuments.mm build")
+
+    # 1. PBXFileReference
+    anchor = re.search(r"(\n\t\t[0-9A-F]{24} /\* [^*]+ \*/ = \{isa = PBXFileReference;)", text)
+    if not anchor:
+        print("error: no PBXFileReference section to anchor on", file=sys.stderr)
+        return 1
+    ref_line = (f"\n\t\t{file_ref} /* OpenMaidDocuments.mm */ = {{isa = PBXFileReference; "
+                f"lastKnownFileType = sourcecode.cpp.objcpp; path = OpenMaidDocuments.mm; sourceTree = \"<group>\"; }};")
+    text = text[:anchor.start(1)] + text[anchor.start(1):].replace(anchor.group(1), anchor.group(1) + ref_line, 1)
+
+    # 2. PBXBuildFile
+    anchor = re.search(r"(\n\t\t[0-9A-F]{24} /\* [^*]+ \*/ = \{isa = PBXBuildFile;)", text)
+    if not anchor:
+        print("error: no PBXBuildFile section to anchor on", file=sys.stderr)
+        return 1
+    build_line = (f"\n\t\t{build_ref} /* OpenMaidDocuments.mm in Sources */ = {{isa = PBXBuildFile; "
+                  f"fileRef = {file_ref} /* OpenMaidDocuments.mm */; }};")
+    text = text[:anchor.start(1)] + text[anchor.start(1):].replace(anchor.group(1), anchor.group(1) + build_line, 1)
+
+    # 3. the app target's Sources phase: the longest files list is the app's
+    phases = list(re.finditer(r"(\n\t\t[0-9A-F]{24} /\* Sources \*/ = \{\n\t\t\tisa = PBXSourcesBuildPhase;(.*?)\n\t\t\};)",
+                              text, re.DOTALL))
+    if not phases:
+        print("error: no PBXSourcesBuildPhase", file=sys.stderr)
+        return 1
+    phase = max(phases, key=lambda m: len(m.group(2)))
+    entry = f"\n\t\t\t\t{build_ref} /* OpenMaidDocuments.mm in Sources */,"
+    body = phase.group(2)
+    if "files = (" in body:
+        new_body = body.replace("files = (", "files = (" + entry, 1)
+    else:
+        new_body = body + "\n\t\t\tfiles = (" + entry + "\n\t\t\t);"
+    text = text[:phase.start(2)] + new_body + text[phase.end(2):]
+
+    # 4. HEADER_SEARCH_PATHS: the bridge includes Godot's plugin header from the templates.
+    header_dir = None
+    for candidate in ("ios/plugin", "plugin", "godot/ios/plugin"):
+        path = os.path.join(templates, candidate)
+        if os.path.isdir(path):
+            header_dir = path
+            break
+    if header_dir is None:
+        print(f"warning: no Godot plugin header directory under {templates}", file=sys.stderr)
+    else:
+        text = re.sub(r"(HEADER_SEARCH_PATHS = \(\n)", r'\1\t\t\t\t"%s",\n' % header_dir.replace("\\", "/"), text, count=1)
+        print(f"HEADER_SEARCH_PATHS += {header_dir}")
+
+    open(pbxproj, "w", encoding="utf-8", newline="\n").write(text)
+
+    # 5. Read it back: the bridge must be referenced, built, and compiled exactly once.
+    check = open(pbxproj, encoding="utf-8").read()
+    problems = []
+    if check.count("OpenMaidDocuments.mm in Sources") != 2:      # build file + sources entry
+        problems.append(f"Sources/build-file entries: {check.count('OpenMaidDocuments.mm in Sources')}")
+    if "sourcecode.cpp.objcpp" not in check:
+        problems.append("no objc++ file reference")
+    if check.count("OpenMaidDocuments.mm") < 3:
+        problems.append("too few references")
+    if problems:
+        print("error: " + "; ".join(problems), file=sys.stderr)
+        return 1
+    print("project.pbxproj: OpenMaidDocuments.mm is in the app target's Sources phase")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

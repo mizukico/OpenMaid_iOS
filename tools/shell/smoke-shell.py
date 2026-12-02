@@ -59,6 +59,7 @@ class Case:
     expect_hint: str = "ok"
     expect_ascii_guidance: bool = False
     expect_font_family: bool = False
+    expect_import: bool = False
 
 
 CASES = {
@@ -66,6 +67,7 @@ CASES = {
     "B": Case("B: no CJK available (simulated)", ["--font-none"], expect_hint="font-missing-cjk",
               expect_ascii_guidance=True),
     "C": Case("C: explicit font file", [], expect_hint="ok", expect_font_family=True),
+    "D": Case("D: import entry refuses a folder that is not game data", [], expect_import=True),
 }
 
 
@@ -94,9 +96,17 @@ class Smoke:
             arguments.append(f"--font-file={font}")
             self.check(f"{key} font file present", True, str(font))
 
+        if case.expect_import:
+            junk = Path(self.documents.parent) / f"ome-smoke-import-{key}"
+            junk.mkdir(parents=True, exist_ok=True)
+            (junk / "not-a-game.txt").write_text("not game data\n", encoding="utf-8")
+            arguments.append(f"--import-source={junk}")
+
         try:
+            # Godot writes UTF-8; decoding with the host locale (GBK on a Chinese Windows) would lose the run's
+            # Chinese messages — and with them the very lines this gate asserts on.
             completed = subprocess.run(arguments, cwd=str(SHELL), capture_output=True, text=True,
-                                       timeout=self.timeout)
+                                       encoding="utf-8", errors="replace", timeout=self.timeout)
         except subprocess.TimeoutExpired:
             self.check(f"{key} finished", False, f"timeout after {self.timeout}s")
             return
@@ -111,6 +121,11 @@ class Smoke:
         self.check(f"{key} no exceptions or script errors", not fatal and not errors,
                    (fatal + errors)[0][:180] if (fatal or errors) else "no SCRIPT ERROR / ERROR / unhandled exception")
         self.check(f"{key} exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
+        # A font that cannot load is an engine error line, and the shell must not create one: this is the failure the
+        # v0.3.0 gate hit (SystemFont with an empty path), so it gets its own check rather than being filtered out.
+        freetype = [line for line in lines if "FreeType" in line]
+        self.check(f"{key} no FreeType font errors", not freetype,
+                   freetype[0][:180] if freetype else "no FreeType lines")
         self.check(f"{key} boot completed", "[shell] boot ok" in output,
                    "found '[shell] boot ok'" if "[shell] boot ok" in output else "no boot ok marker")
 
@@ -130,6 +145,16 @@ class Smoke:
         self.check(f"{key} empty data stops on guidance", guidance,
                    "data=guidance in the self-check" if guidance else "no data=guidance line")
 
+        # 4b. The import entry is a visible button with an ASCII token.
+        entry = "[smoke] import-entry=present" in output
+        self.check(f"{key} import entry present", entry,
+                   "import-entry=present" if entry else "no [Import] button found")
+
+        if case.expect_import:
+            rejected = "[smoke] import=rejected message=" in output
+            message = next((line for line in lines if line.startswith("[smoke] import=rejected")), "no import result")
+            self.check(f"{key} import refuses a non-game folder", rejected, message[:200])
+
         # 5. The font state the case asked for.
         hint_ok = any(f"hint={case.expect_hint}" in line for line in selfcheck)
         self.check(f"{key} hint={case.expect_hint}", hint_ok,
@@ -139,6 +164,10 @@ class Smoke:
             ascii_guidance = "[smoke] guidance=ascii" in output and "NO CJK FONT" in output
             self.check(f"{key} ASCII guidance printed", ascii_guidance,
                        "guidance=ascii + NO CJK FONT" if ascii_guidance else "no ASCII guidance line")
+            # The CI runner has no font that resolves: the case must also prove no SystemFont object was created.
+            no_system = "sys=none" in output
+            self.check(f"{key} no SystemFont object exists", no_system,
+                       "sys=none in the self-check" if no_system else "self-check still reports a system family")
 
         if case.expect_font_family:
             family = next((re.search(r"font=([^|]+)", line).group(1).strip()
@@ -191,7 +220,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
-    parser.add_argument("--case", default="ABC", help="which cases to run, e.g. A or BC")
+    parser.add_argument("--case", default="ABCD", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
     arguments = parser.parse_args()
