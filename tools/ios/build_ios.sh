@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exports the Phase 1 spike as an Xcode project, builds it for a real arm64 iPhone, and packages
-# the unsigned .ipa the team decided to ship (docs/ios/DECISIONS.md D-005).
+# the unsigned .ipa the project ships: no certificate, no profile, no Apple credentials.
 #
 # Usage: build_ios.sh <debug|release> [team-id] [bundle-id] [output-dir]
 #
@@ -126,11 +126,11 @@ rm -f "$XCODE_ZIP"
 ( cd "$XCODE_DIR" && zip -qry "$XCODE_ZIP" . )
 ls -l "$XCODE_ZIP"
 
-# --- 4. Leave no team identity in the delivered project (D-005) and expose the sandbox to the
+# --- 4. Leave no team identity in the delivered project and expose the sandbox to the
 #        Files app so the spike report can be pulled off the device. ------------------------------
 PBXPROJ="$PROJECT_PATH/project.pbxproj"
 DEPLOY_TARGETS="$(grep -o 'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*' "$PBXPROJ" 2>/dev/null | awk '{print $3}' | tr -d ';' | sort -u | paste -sd, - || true)"
-# D-006: the managed code must ship as AOT (a *_aot.xcframework linked statically), never as a
+# Managed code must ship as AOT (a *_aot.xcframework linked statically), never as a
 # Mono interpreter. Both facts are recorded and asserted, so a Godot default change cannot slip by.
 AOT_FRAMEWORKS="$(cd "$XCODE_DIR" && find . -maxdepth 4 -type d -name '*_aot.xcframework' | sed 's|^\./||' | sort | paste -sd, - || true)"
 INTERPRETER_HITS="$(grep -c -E 'UseInterpreter|UseMonoRuntimeInterpreter|MONO_INTERPRETER|mono_interpreter' "$PBXPROJ" 2>/dev/null || true)"
@@ -143,16 +143,16 @@ echo "deployment targets: ${DEPLOY_TARGETS:-none}"
 echo "aot frameworks: ${AOT_FRAMEWORKS:-none}"
 echo "interpreter settings in project: ${INTERPRETER_HITS:-0}"
 if [[ -z "$AOT_FRAMEWORKS" ]]; then
-  echo "error: no *_aot.xcframework in the export; D-006 requires NativeAOT static linking." >&2
+  echo "error: no *_aot.xcframework in the export; this build requires NativeAOT static linking." >&2
   exit 1
 fi
 if [[ "${INTERPRETER_HITS:-0}" != "0" ]]; then
-  echo "error: the exported project asks for a Mono interpreter; D-006 forbids that." >&2
+  echo "error: the exported project asks for a Mono interpreter; this build forbids that." >&2
   grep -n -E 'UseInterpreter|UseMonoRuntimeInterpreter|MONO_INTERPRETER|mono_interpreter' "$PBXPROJ" >&2 || true
   exit 1
 fi
 if [[ -n "$DEPLOY_TARGETS" ]] && ! printf '%s' "$DEPLOY_TARGETS" | tr ',' '\n' | awk -v m="$LOCK_TARGET_MAJOR" '{ if (int($1) < m) { print "too low: " $1; bad=1 } } END { exit bad ? 1 : 0 }'; then
-  echo "error: exported deployment target(s) '$DEPLOY_TARGETS' are below the locked iOS $LOCK_TARGET_MAJOR (D-011)." >&2
+  echo "error: exported deployment target(s) '$DEPLOY_TARGETS' are below the locked iOS $LOCK_TARGET_MAJOR." >&2
   exit 1
 fi
 if [[ -f "$PBXPROJ" ]]; then
@@ -225,7 +225,7 @@ if [[ "$ARCHS" != "arm64" ]]; then
   exit 1
 fi
 
-# --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else (D-005). ---------------------
+# --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
 IPA_PATH="$OUT_DIR/$(basename "$APP_PATH" .app)-${MODE}.ipa"
 IPA_DIR="$OUT_DIR/ipa-$MODE"
 rm -rf "$IPA_DIR" "$IPA_PATH"
@@ -311,7 +311,7 @@ info = {
     "ipaSha256": sha256(ipa),
     "ipaBytes": size(ipa),
     "signed": False,
-    "note": "Unsigned on purpose (DECISIONS.md D-005): sign on the device with SideStore + LiveContainer.",
+    "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }
 with open(info_path, "w", encoding="utf-8") as handle:
     json.dump(info, handle, indent=2, sort_keys=True)

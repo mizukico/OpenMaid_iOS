@@ -1,7 +1,7 @@
 name: iOS build (release)
 
 # Release 形态：Release C# 构建 + release 导出模板 + 无签名归档 + 未签名 .ipa。
-# 依据同 debug：D-005（只交付未签名 IPA）、D-006（AOT 静态链接，不引入解释器）、D-011（iOS 27）。
+# 约定同 debug：只交付未签名 IPA；AOT 静态链接，不用解释器；部署目标 iOS 27。
 # 只手动 / 提交信息含 [ios-release] 时触发：release 产物是要交付的，不该随手生成。
 
 on:
@@ -149,7 +149,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          shasum -a 256 artifacts/*.ipa > artifacts/SHA256SUMS.txt
+          # 在 artifacts/ 内部生成，校验文件里只留文件名，用户下载后可直接
+          # `shasum -a 256 -c SHA256SUMS.txt`，不会因为多出一层 artifacts/ 前缀而失败。
+          ( cd artifacts && shasum -a 256 ./*.ipa > SHA256SUMS.txt )
           cat artifacts/SHA256SUMS.txt
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" \

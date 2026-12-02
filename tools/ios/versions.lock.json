@@ -23,7 +23,7 @@
   "xcode": {
     "runner": "xcode-27",
     "minimumIosSdk": "27.0",
-    "note": "D-011: 部署目标锁 iOS 27，故镜像必须提供 iOS 27 SDK。xcode-27 为 GitHub 托管标签（实测 Xcode 27.x）。另：Godot 4.7 模板还引用 MTLTensorDomain/CADynamicRange*，iOS 26 以下会链接失败，与本条方向一致。每次构建把实际 Xcode/SDK 写进 build-info.json"
+    "note": "部署目标为 iOS 27，故镜像必须提供 iOS 27 SDK。xcode-27 为 GitHub 托管标签（实测 Xcode 27.x）。另：Godot 4.7 模板还引用 MTLTensorDomain/CADynamicRange*，iOS 26 以下会链接失败，与本条方向一致。每次构建把实际 Xcode/SDK 写进 build-info.json"
   },
   "target": {
     "device": "iPhone 17",
