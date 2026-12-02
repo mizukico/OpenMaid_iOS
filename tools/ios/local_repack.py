@@ -9,13 +9,16 @@ Actions.
 What this tool does, in order:
   1. opens the base .ipa a run produced and extracts it to a scratch directory;
   2. adds files from this machine into the app bundle (the game's AGE-EXTEND.TTF by default), refusing
-     to overwrite Info.plist or anything else that is not an explicit --add;
+     to overwrite Info.plist or anything else that is not an explicit --font/--add;
   3. asserts the bundle policies the release notes promise (no UIAppFonts, exactly one font file);
   4. repacks `Payload/<App>.app` into a new unsigned .ipa;
-  5. rewrites build-info.json (new IPA hash/bytes + a localRepack record naming the base run and every
-     added file), ARTIFACTS.txt and SHA256SUMS.txt over the whole release set;
-  6. runs tools/ios/verify-engine-shell.py and tools/ios/check-ipa-audio.py on the result and fails if
-     either reports a FAIL.
+  5. runs tools/ios/verify-engine-shell.py and tools/ios/check-ipa-audio.py on the result;
+  6. writes build-info.json (new IPA hash/bytes, a localRepack record naming the base run and every
+     added file, and the two gate results), ARTIFACTS.txt and SHA256SUMS.txt over the whole release set.
+
+Order matters: the gates and the record are written before the hashes are computed, so the checksums
+describe the files that actually ship (the first version wrote build-info.json last and its own
+SHA256SUMS entry did not match - caught by running the sums on the downloaded release).
 
 Usage:
     python tools/ios/local_repack.py --ipa <base.ipa> --out <dir> \
@@ -23,7 +26,8 @@ Usage:
         [--symbols <dir with nm-engine-*.txt>] [--base-run 46885557447] [--expected-bundle org.openmaid.ome]
         [--allow-verify-failures]
 
-Exit code 0 only when the repack succeeded and both verifiers passed.
+Exit code 0 only when the repack succeeded and both verifiers passed (or their failures were allowed
+and recorded).
 """
 from __future__ import annotations
 
@@ -39,7 +43,7 @@ import sys
 import tempfile
 import zipfile
 
-TOOL_VERSION = "local_repack/1"
+TOOL_VERSION = "local_repack/2"
 FONT_DEST = "Resources/Fonts/AGE-EXTEND.TTF"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -54,6 +58,32 @@ def sha256_file(path: str) -> str:
 
 def utc_stamp() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run_gates(ipa_path: str, allow_failures: bool) -> tuple[list[dict], int]:
+    """Run the build side's two local gates and return their records plus the number of failures."""
+    python = sys.executable
+    records: list[dict] = []
+    failures = 0
+    for tool, label in (("verify-engine-shell.py", "verify-engine-shell"),
+                        ("check-ipa-audio.py", "check-ipa-audio")):
+        script = os.path.join(REPO_ROOT, "tools", "ios", tool)
+        if not os.path.exists(script):
+            print(f"warn: {tool} not found, gate skipped")
+            continue
+        proc = subprocess.run([python, script, ipa_path], capture_output=True, text=True)
+        summary = [line for line in (proc.stdout or "").splitlines() if line.startswith(label + ":")]
+        text = summary[0] if summary else f"{label}: no summary line"
+        print(text)
+        records.append({"tool": tool, "exitCode": proc.returncode, "summary": text})
+        if proc.returncode != 0:
+            failures += 1
+            if allow_failures:
+                # A known, documented gap (e.g. the movie ABI symbols until the FFmpeg archives are
+                # linked in) may stay - but it is recorded in build-info and must be stated in the
+                # release notes. Nothing is silently waived.
+                print(f"note: {label} reported FAIL and was allowed: see build-info.localRepack.verification")
+    return records, failures
 
 
 def main(argv: list[str]) -> int:
@@ -144,6 +174,9 @@ def main(argv: list[str]) -> int:
         print(f"  bytes={new_bytes} sha256={new_sha}")
         shutil.rmtree(staging, ignore_errors=True)
 
+    # --- the build machine's gates, before anything is hashed --------------------------------
+    verification, failures = run_gates(out_ipa, args.allow_verify_failures)
+
     # --- build record: what this file is, on top of which run --------------------------------
     build_info_path = os.path.join(out_dir, "build-info.json")
     base_info_path = os.path.join(os.path.dirname(base_ipa), "build-info.json")
@@ -164,11 +197,9 @@ def main(argv: list[str]) -> int:
         "baseIpaBytes": base_bytes,
         "baseIpaSha256": base_sha,
         "addedFiles": added,
+        "verification": verification,
         "note": "Unpacked, extended and repacked on the build machine: no Xcode build happened for this step.",
     }
-    with open(build_info_path, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(info_doc, handle, indent=2, sort_keys=True)
-        handle.write("\n")
 
     symbol_files: list[str] = []
     if args.symbols:
@@ -209,35 +240,6 @@ def main(argv: list[str]) -> int:
     for name, sha, size in sorted(rows):
         print(f"  {sha}  {size:>10}  {name}")
 
-    # --- the two local gates ---------------------------------------------------------------
-    python = sys.executable
-    failures = 0
-    verification = []
-    for tool, label in (("verify-engine-shell.py", "verify-engine-shell"),
-                        ("check-ipa-audio.py", "check-ipa-audio")):
-        script = os.path.join(REPO_ROOT, "tools", "ios", tool)
-        if not os.path.exists(script):
-            print(f"warn: {tool} not found, gate skipped")
-            continue
-        proc = subprocess.run([python, script, out_ipa], capture_output=True, text=True)
-        summary = [line for line in (proc.stdout or "").splitlines() if line.startswith(label + ":")]
-        print(summary[0] if summary else f"{label}: no summary line")
-        verification.append({
-            "tool": tool,
-            "exitCode": proc.returncode,
-            "summary": summary[0] if summary else "",
-        })
-        if proc.returncode != 0:
-            failures += 1
-            if args.allow_verify_failures:
-                # A known, documented gap (e.g. the movie ABI symbols until the FFmpeg archives are
-                # linked) is allowed to stay - but it is recorded in build-info and must be stated in
-                # the release notes. Nothing is silently waived.
-                print(f"note: {label} reported FAIL and was allowed: see build-info.localRepack.verification")
-    info_doc.setdefault("localRepack", {})["verification"] = verification
-    with open(build_info_path, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(info_doc, handle, indent=2, sort_keys=True)
-        handle.write("\n")
     if failures and not args.allow_verify_failures:
         print(f"error: {failures} local gate(s) reported FAIL", file=sys.stderr)
         return 1
