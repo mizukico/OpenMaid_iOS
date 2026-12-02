@@ -38,6 +38,13 @@ echo "-- overlay/godot --"
 ( cd "$ROOT/overlay/godot" && find . -type f ! -name '.gitkeep' -print | sed 's|^\./||' | sort )
 cp -R "$ROOT/overlay/godot/." "$STAGE/upstream/godot/"
 
+# overlay/godot now carries three projects, not one: this engine overlay (Ios/Diagnostics), the
+# engine-free shell (shell/) and the stage-2 game shell (game/). Only the first belongs inside the
+# engine's Godot directory - the other two are separate projects, and `**/*.cs` globbing would compile
+# the shell's screens into the engine assembly (run 46903567888). Keep them out of the stage.
+rm -rf "$STAGE/upstream/godot/shell" "$STAGE/upstream/godot/game"
+echo "left out of the engine stage: overlay/godot/shell (own project), overlay/godot/game (stage 2)"
+
 # 3. The patches: upstream files with the iOS-only `#if OME_IOS_PLATFORM` halves added. Applied with
 #    `git apply` because that is how they were proven (`git apply --check` on the pinned commit).
 #
@@ -50,30 +57,39 @@ echo "-- patches/ios --"
 git -C "$STAGE/upstream" init --quiet
 for diff_file in "$ROOT"/patches/ios/*.diff; do
   name="$(basename "$diff_file")"
-  if ( cd "$STAGE/upstream" && git apply --verbose -p1 --whitespace=nowarn "$diff_file" ) 2>"$STAGE/apply-$name.log"; then
-    echo "applied $name"
-  elif ( cd "$STAGE/upstream" && patch -p1 --batch --forward <"$diff_file" ) >"$STAGE/apply-$name.log" 2>&1; then
-    echo "applied $name (patch)"
-  else
+  # `git apply` is authoritative and must accept every hunk; there is no silent fallback any more.
+  # A fallback to `patch` accepted "Skipped patch ..." as success once (this file's comments explain
+  # the local case), and the same class of silence would let a new patch in the set be skipped while
+  # the build still compiled - which is exactly how patches 0003-0006 were lost in run 46903567888.
+  if ! ( cd "$STAGE/upstream" && git apply --check -p1 "$diff_file" ) 2>"$STAGE/apply-$name.log"; then
     echo "error: $name does not apply to upstream $UPSTREAM_COMMIT" >&2
     cat "$STAGE/apply-$name.log" >&2
     exit 1
   fi
+  ( cd "$STAGE/upstream" && git apply -p1 --whitespace=nowarn "$diff_file" )
+  echo "applied $name"
 done
 
-# What "applied" has to mean: the iOS-only halves are in the staged sources. `git apply` can exit 0
-# while skipping a path, so the exit code alone is not evidence - these two markers are (0001 puts the
-# host wiring in Main/Main.Exit, 0002 puts the diagnostics hook at the end of Main._Ready). Updating
-# either patch means updating its marker here.
-for marker in "Ome.Platform.Ios.Host.IosHost" "IosDiagnosticsBootstrap"; do
-  if ! grep -rq --include='*.cs' "$marker" "$STAGE/upstream/godot"; then
-    echo "error: the staged project carries no '$marker': patches/ios did not land." >&2
-    ls -l "$STAGE"/apply-*.log >&2 || true
+# What "applied" has to mean: one marker per patch, in the staged sources. `git apply` can exit 0 while
+# skipping a path, so the exit code alone is not evidence. Updating a patch means updating its marker.
+marker_checks=(
+  "Ome.Platform.Ios.Host.IosHost|0001 host wiring"
+  "IosDiagnosticsBootstrap|0002 diagnostics hook"
+  "OperatingSystem.IsIOS()|0003 OwnLibrary without libdl"
+  "OME_IOS_STATIC_NATIVE|0004 FFmpeg static symbol binding"
+  "SupportsWindowedMode|0005 window capabilities"
+  "Ome.Ios.Native.props|0006 native static link"
+)
+for entry in "${marker_checks[@]}"; do
+  marker="${entry%%|*}"
+  label="${entry##*|}"
+  if ! grep -rq --include='*.cs' --include='*.csproj' --include='*.props' -F "$marker" "$STAGE/upstream"; then
+    echo "error: the staged tree carries no '$marker' ($label): that patch did not land." >&2
     for log_file in "$STAGE"/apply-*.log; do echo "--- $log_file" >&2; cat "$log_file" >&2 || true; done
     exit 1
   fi
+  echo "patched marker present: $label"
 done
-echo "patched markers present: Ome.Platform.Ios.Host.IosHost, IosDiagnosticsBootstrap"
 
 # 4. The engine's runtime metadata: godot/OME.csproj embeds ../../build/opcodes.json and refuses to
 #    build without it (engine/Ome.Engine/Ome.Engine.csproj, RequireGeneratedRuntimeMetadata). It is
