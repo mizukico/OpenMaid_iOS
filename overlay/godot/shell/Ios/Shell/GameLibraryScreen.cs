@@ -11,19 +11,17 @@ namespace IosShell;
 /// The game library screen: every directory under <c>&lt;Documents&gt;/Games/</c>, whether it can be played, its
 /// fingerprint, and — for unusable ones — what exactly is missing. Scanning happens on demand only (the refresh
 /// button), never in <c>_Process</c>: the phone must not re-read the data directory while the player is reading.
+/// Selecting a usable entry calls the engine entry point through <see cref="EngineLaunchBridge"/>; its outcome —
+/// started, failed with the reason, or no engine in this build — is always shown, never swallowed.
 /// </summary>
 public partial class GameLibraryScreen : Control
 {
-    private const string GamesFolder = "Games";
-    private const string ArterialId = "arterial";
-
     private VBoxContainer _entries = null!;
     private Label _status = null!;
-    private string _documentsDirectory = string.Empty;
+    private Label _launch = null!;
 
     public override void _Ready()
     {
-        _documentsDirectory = DocumentsDirectory();
         BuildLayout();
         Refresh();
     }
@@ -49,6 +47,8 @@ public partial class GameLibraryScreen : Control
 
         _status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         layout.AddChild(_status);
+        _launch = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        layout.AddChild(_launch);
 
         var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         layout.AddChild(scroll);
@@ -65,17 +65,18 @@ public partial class GameLibraryScreen : Control
             child.QueueFree();
         }
 
-        IReadOnlyList<GameLibraryEntry> entries = GameLibrary.ScanDocuments(_documentsDirectory);
-        if (entries.Count == 0)
+        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
+        if (screen.State == LibraryScreenState.Guidance)
         {
-            _status.Text = $"没有找到游戏数据。把导入规格里的文件平铺放到：\n{Path.Combine(_documentsDirectory, GamesFolder, ArterialId)}/";
+            _status.Text = "还没有游戏数据";
+            _launch.Text = screen.Guidance;
             return;
         }
 
-        int usable = entries.Count(e => e.Ok);
-        _status.Text = $"扫描到 {entries.Count} 个目录，其中 {usable} 个可用"
-                       + (usable == 0 ? "。不可用的原因在下面逐条列出。" : "。");
-        foreach (GameLibraryEntry entry in entries)
+        int usable = screen.Entries.Count(e => e.Ok);
+        string engine = EngineLaunchBridge.Current is null ? "引擎：未接入" : "引擎：已注册";
+        _status.Text = $"扫描到 {screen.Entries.Count} 个目录，其中 {usable} 个可用 · {engine}";
+        foreach (GameLibraryEntry entry in screen.Entries)
         {
             _entries.AddChild(EntryRow(entry));
         }
@@ -122,23 +123,19 @@ public partial class GameLibraryScreen : Control
         return box;
     }
 
-    /// <summary>Placeholder for "start this game": the engine hand-off comes in a later step.</summary>
-    private static void OnEntryActivated(GameLibraryEntry entry)
+    /// <summary>Selected: call the engine entry point and show exactly what came back.</summary>
+    private void OnEntryActivated(GameLibraryEntry entry)
     {
-        GD.Print($"[library] launch requested id={entry.Id} dir={entry.Directory} "
-                 + $"fingerprint={entry.Fingerprint.IdentityMagic} records={entry.Fingerprint.Records}");
+        EngineLaunchResult result = GameLibraryFlow.Launch(entry, EngineLaunchBridge.Current);
+        _launch.Text = result.Detail is null ? result.Message : $"{result.Message}（{result.Detail}）";
+        _launch.Modulate = result.Status switch
+        {
+            EngineLaunchStatus.Started => new Color(0.6f, 0.95f, 0.6f),
+            EngineLaunchStatus.NotAvailable => new Color(1.0f, 0.85f, 0.45f),
+            _ => new Color(1.0f, 0.45f, 0.45f),
+        };
+        GD.Print($"[library] launch id={entry.Id} status={result.Status} message={result.Message} detail={result.Detail}");
     }
 
     private static string Prefix(string value) => value.Length <= 8 ? value : value[..8];
-
-    /// <summary>The app's Documents directory (on iOS this is the sandboxed Documents folder).</summary>
-    private static string DocumentsDirectory()
-    {
-        string documents = OS.GetSystemDir(OS.SystemDir.Documents);
-        if (!string.IsNullOrEmpty(documents) && Directory.Exists(documents))
-        {
-            return documents;
-        }
-        return ProjectSettings.GlobalizePath("user://");
-    }
 }

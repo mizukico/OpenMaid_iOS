@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Godot;
+using Ome.Platform.Ios;
 
 namespace IosShell;
 
@@ -70,6 +71,17 @@ public partial class IosBoot : Control
             lines.Add("命令行可覆盖：--game-root <含 " + CatalogName + " 的目录>。");
         }
         _detail.Text = string.Join('\n', lines);
+
+        // Boot flow: scan <Documents>/Games once. Any directory moves the app on to the library (which says per entry
+        // what is wrong); an empty root shows the import guidance here instead of a blank screen.
+        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
+        if (screen.State == LibraryScreenState.Library)
+        {
+            CallDeferred(nameof(OpenLibrary));
+            return;
+        }
+        _status.Text = "还没有游戏数据";
+        _detail.Text = screen.Guidance;
     }
 
     /// <summary>
@@ -84,11 +96,15 @@ public partial class IosBoot : Control
         var library = new Button { Text = "游戏库" };
         library.Pressed += () => GetTree().ChangeSceneToFile("res://GameLibrary.tscn");
         row.AddChild(library);
-        var fonts = new Button { Text = "字体全集" };
-        fonts.Pressed += () => GetTree().ChangeSceneToFile("res://FontCoverage.tscn");
-        row.AddChild(fonts);
+        // Fonts are a diagnostic, not part of playing: they sit behind 设置/调试, never on the first screen.
+        var settings = new Button { Text = "设置/调试" };
+        settings.Pressed += () => GetTree().ChangeSceneToFile("res://Settings.tscn");
+        row.AddChild(settings);
         GetNode<Control>("Layout").AddChild(row);
     }
+
+    /// <summary>Opens the game library from the deferred call in <see cref="_Ready"/>.</summary>
+    private void OpenLibrary() => GetTree().ChangeSceneToFile("res://GameLibrary.tscn");
 
     /// <summary>Instantiates the engine scene as a child and hides the shell's own UI.</summary>
     private void StartEngine()
