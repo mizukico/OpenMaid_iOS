@@ -26,7 +26,7 @@ on:
       bundle_id:
         description: "Bundle identifier（自签重签后需唯一）"
         required: true
-        default: "org.openmaid.shell"
+        default: "org.openmaid.ome"
 
 permissions:
   contents: write
@@ -93,7 +93,7 @@ jobs:
       - name: Stage the shell project, export it, package the IPA
         env:
           TEAM_ID: ${{ inputs.team_id || 'ABCDE12XYZ' }}
-          BUNDLE_ID: ${{ inputs.bundle_id || 'org.openmaid.shell' }}
+          BUNDLE_ID: ${{ inputs.bundle_id || 'org.openmaid.ome' }}
         run: |
           bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts" shell
 
