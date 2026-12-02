@@ -20,6 +20,7 @@
 | `MDQK-DIFF-NOTES.md` | 《魔导巧壳》（SYS4443）与 SYS4438 的资源差异：结构/解码同构，106 个影片全为 MPEG-1；差异只在索引规模、CP932 日文正文、最大图尺寸 |
 | `MDQK-HANHUA-NOTES.md` | 魔导巧壳汉化补丁（外挂 DLL）译文可抽性：离线不可抽，运行时内存可抽；三条路线与成本 |
 | `ACGF-SIZE-MDQK-NOTES.md` | 巧壳大图：11 张超 2.36 MP、最大 4.0 MP；内存代价与「按作品配置阈值」建议 |
+| `DEVICE-SAMPLES-MDQK-NOTES.md` | 巧壳真机验收抽样集：14 个样本覆盖图/影/音/文本，含 4 MP 与 48 kHz 音轨 |
 | `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact；`workflow_dispatch` 时另外对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
 
 ## 工具链口径
