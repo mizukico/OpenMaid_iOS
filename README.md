@@ -75,3 +75,16 @@ Documents/Games/<game-slug>/      # 例如 arterial/
 - 上游 OME：MIT
 - 视频解码：FFmpeg，LGPL v2.1+（`--disable-gpl --disable-nonfree`），合规说明见 [NOTICE](NOTICE)
 - 本项目只移植引擎，不附带、不分发任何游戏本体或游戏资源
+
+## 随包字体（Noto Sans SC）
+
+overlay/godot/shell/Assets/fonts/NotoSansSC-Regular.otf（8,331,336 B）随仓库分发，原因：
+
+- **它是与游戏无关的开源字体**（SIL Open Font License 1.1），允许随软件分发与嵌入，只需保留
+  NOTICE 里的许可声明；游戏自带的 AGE-EXTEND.TTF 属游戏资产，只在构建机本地注入，不入库。
+- Godot 内置默认字体没有 CJK 字形，壳的四页与所有运行期创建的按钮都会渲染成空白；把字体放进
+  仓库后，**CI 直出的包天然带字体**，不必再走本地改包路径，也不会出现「某次注入漏掉」。
+- 路径固定为 es://Assets/fonts/NotoSansSC-Regular.otf，壳与游戏两个阶段都用这一个路径，
+  运行期优先加载它，系统 PingFang SC 只作最后兜底；不写 Info.plist 的 UIAppFonts。
+
+许可证与版权行见 NOTICE。
