@@ -1,4 +1,4 @@
-name: iOS shell preview (release)
+﻿name: iOS shell preview (release)
 
 # 预览壳包（**没有引擎**）：overlay/godot/shell 是一个独立的 Godot 工程，四页（游戏库、字体全集、正文预览、
 # 设置）都由 IosBoot.cs 引导，不引用引擎。它的用途是让「装上就能看到中文正文」先可用，不等引擎完成。
@@ -172,7 +172,7 @@ jobs:
           - `SHA256SUMS.txt` 覆盖本 Release 全部资产，`shasum -a 256 -c SHA256SUMS.txt` 可复算
           EOF
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "OpenMaid iOS 预览壳 $TAG（无引擎）" --notes-file release-notes.md --verify-tag
+            gh release create "$TAG" --title "OpenMaid iOS 预览壳 ${TAG}（无引擎）" --notes-file release-notes.md --verify-tag
           gh release upload "$TAG" "${UPLOAD[@]}" SHA256SUMS.txt --clobber
           gh release edit "$TAG" --notes-file release-notes.md
           cd ..
