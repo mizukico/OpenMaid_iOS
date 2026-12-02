@@ -133,8 +133,13 @@ grep -E 'app_store_team_id|bundle_identifier' "$PRESET"
 
 # --- 2. Build the C# assemblies the export will embed. Run it inside the project so the pinned
 #        SDK in its global.json is the one that resolves. ------------------------------------------
-echo "== dotnet build ($XCODE_CONFIGURATION) =="
-( cd "$PROJECT_DIR" && dotnet build "$PROJECT_FILE" -c "$XCODE_CONFIGURATION" -v minimal ) \
+#        The platform has to be the same one the export uses. Without -p:GodotTargetPlatform=ios this
+#        step compiles the project as a desktop build, where platform/ios is not imported at all
+#        (Ome.Platform.Ios.props hangs off GodotTargetPlatform) - and overlay/godot/Ios/Diagnostics
+#        then fails on Ome.Platform / IDiagnosticsActions / DiagnosticsActionResult, which is exactly
+#        how run 46923474419 died while the same tree compiled cleanly with the flag.
+echo "== dotnet build ($XCODE_CONFIGURATION, GodotTargetPlatform=ios) =="
+( cd "$PROJECT_DIR" && dotnet build "$PROJECT_FILE" -c "$XCODE_CONFIGURATION" -p:GodotTargetPlatform=ios -v minimal ) \
   2>&1 | tee "$LOG_DIR/dotnet-build.log"
 
 # --- 2b. The engine's NativeAOT publish, run here as its own step so a publish failure is visible in
