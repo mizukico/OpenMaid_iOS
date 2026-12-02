@@ -98,24 +98,16 @@ open(path, "w", encoding="utf-8").write(head + import_line + needle + tail)
 print("OME.csproj: imported ../../platform/ios/Ome.Platform.Ios.props")
 PY
 
-# 6. A release for iOS is NativeAOT. This has to be set before any project is evaluated, not inside
-#    OME.csproj at the end: NativeLib and the TrimmerRootAssembly items there are conditional on
-#    PublishAot, and MSBuild evaluates a property group where it stands in the document - an
-#    appended PublishAot would leave both at their default, and the trimmer would then drop Godot's
-#    entry points. Directory.Build.props is evaluated first, so every condition sees it.
-cat > "$STAGE/upstream/Directory.Build.props" <<'XML'
-<Project>
-  <!-- Added by tools/ios/stage_engine.sh (see internal docs ENGINE-INTEGRATION.md §2): the iOS release is
-       a NativeAOT library, OME.dylib, that Godot loads through godotsharp_game_main_init. Set here, before
-       the projects are evaluated, so OME.csproj's own conditional NativeLib / TrimmerRootAssembly groups
-       (evaluated in document order) see it. -->
-  <PropertyGroup Condition="'$(GodotTargetPlatform)' == 'ios'">
-    <PublishAot>true</PublishAot>
-    <NativeLib>Shared</NativeLib>
-  </PropertyGroup>
-</Project>
-XML
-echo "upstream/Directory.Build.props: PublishAot=NativeLib=Shared for GodotTargetPlatform=ios"
+# 6. Deliberately no NativeAOT. ENGINE-INTEGRATION §4.1 asks for -p:PublishAot=true -r ios-arm64 and an
+#    OME.dylib with godotsharp_game_main_init; .NET 10 cannot produce it: the NativeAOT runtime pack for
+#    ios-arm64 exists (10.0.15) but the AOT compiler pack runtime.ios-arm64.Microsoft.DotNet.ILCompiler
+#    stops at 8.0.0-preview.*, so the SDK fails the publish with
+#      NETSDK1203: Ahead-of-time compilation is not supported for the target runtime identifier 'ios-arm64'
+#    (run 46873741278, on the pinned SDK 10.0.404; *every* project of the publish reports it). What iOS
+#    gets instead is Godot's own form, which still has no JIT: the published assemblies go into the pck
+#    and Godot's export AOT-compiles them (Mono AOT). That is the fallback ENGINE-INTEGRATION §5.3 names,
+#    and it keeps D-006's actual requirement ("no JIT"); only the "NativeAOT" wording is unreachable.
+#    Nothing is injected here for it: no PublishAot, no NativeLib, no Directory.Build.props.
 
 # 7. One project setting Godot demands before it will export to a phone:
 #    EditorExportPlatformAppleEmbedded::has_valid_project_configuration() returns false (with no message

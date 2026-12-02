@@ -1,7 +1,12 @@
 name: iOS engine shell (release)
 
-# 引擎壳（不是 spike）：把上游 Godot 工程 + overlay + patches 组成 iOS 导出工程，用 NativeAOT 发布
-# OME.dylib（OME_aot.xcframework 内嵌），无签名归档并打包未签名 .ipa。
+# 引擎壳（不是 spike）：把上游 Godot 工程 + overlay + patches 组成 iOS 导出工程，发布出未签名 .ipa。
+#
+# 托管代码形态是 Godot 的 iOS 形态（Mono AOT，无解释器、无 JIT），不是 NativeAOT：
+# .NET 10 没有 ios-arm64 的 Ahead-of-time 编译器包（runtime.ios-arm64.Microsoft.DotNet.ILCompiler 止于
+# 8.0.0-preview.*），-p:PublishAot=true -r ios-arm64 会以 NETSDK1203 失败（run 46873741278）。
+# 这是 D-006 表述与工具链的冲突，已作为决策项上报；D-006 真正要求的「无 JIT」由 Mono AOT 满足。
+#
 # 约定与 v0.1.x-spike 相同：只交付未签名 IPA；不配证书/profile/DEVELOPMENT_TEAM；部署目标 iOS 27。
 # 手动或打 engine-v* tag 时触发（v* 留给 spike 的发布工作流，两者互不重叠）。
 # 运行环境直连，不写代理（D-003）。
@@ -34,7 +39,7 @@ concurrency:
 
 jobs:
   build:
-    name: publish OME with NativeAOT and package the unsigned engine shell
+    name: export the engine shell and package the unsigned IPA
     runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 180
 
@@ -58,21 +63,6 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      # NativeAOT 面向 ios-arm64 需要 iOS workload（ilc 的 iOS runtime pack 由它提供）。
-      # 必须在上游目录里装：仓库根没有 global.json，那里解析到的是 runner 镜像自带的 11.x SDK，
-      # 上一轮就是这么把 workload 装进了 11.0.100，而 publish 用的是 upstream/global.json 钉住的
-      # 10.0.404 —— workload 对不上，导出阶段的 dotnet publish 直接失败。
-      - name: Install the .NET iOS workload for the pinned SDK
-        working-directory: upstream
-        run: |
-          set -euo pipefail
-          RESOLVED="$(dotnet --version)"
-          echo "pinned SDK in upstream/: $RESOLVED"
-          test "$RESOLVED" = "$DOTNET_VERSION"
-          dotnet workload install ios
-          echo "workloads for $RESOLVED:"
-          dotnet workload list
-
       - name: Toolchain self-proof
         shell: bash
         run: |
@@ -89,8 +79,6 @@ jobs:
             echo "dotnet_in_upstream=$(cd upstream && dotnet --version)"
             echo "dotnet_sdks:"
             dotnet --list-sdks
-            echo "dotnet_workloads:"
-            dotnet workload list || true
             echo "installed_xcodes:"
             ls -d /Applications/Xcode*.app 2>/dev/null || true
             echo "upstream_submodule:"
@@ -114,9 +102,9 @@ jobs:
       - name: Repository hygiene
         run: bash tools/ios/check_hygiene.sh
 
-      # 一条命令完成：组工程（stage_engine.sh）→ dotnet build → Godot 导出 → 符号断言 → 无签名归档
-      # → 打包 IPA → build-info.json / ARTIFACTS.txt / nm 输出。
-      - name: Stage the engine project, export it, assert the engine symbols, package the IPA
+      # 一条命令完成：组工程（stage_engine.sh）→ dotnet build → 托管 publish（OME.dll）→ Godot 导出
+      # → 无签名归档 → 打包 IPA → build-info.json / ARTIFACTS.txt / 符号与清单输出。
+      - name: Stage the engine project, export it, assert the engine is in the package, package the IPA
         env:
           TEAM_ID: ${{ inputs.team_id || 'ABCDE12XYZ' }}
           BUNDLE_ID: ${{ inputs.bundle_id || 'org.openmaid.ome' }}
@@ -146,14 +134,14 @@ jobs:
             fi
             for f in artifacts/symbols/*.txt; do
               [ -e "$f" ] || continue
-              echo "### $(basename "$f") (godotsharp_game_main_init)"
+              echo "### $(basename "$f")"
               echo '```'
-              grep -E 'godotsharp_game_main_init' "$f" || true
+              head -n 20 "$f"
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the IPA, Xcode project, archive, build record and symbol listing
+      - name: Upload the IPA, Xcode project, archive, build record and engine listings
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -178,8 +166,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # 资产：未签名 IPA + SHA256SUMS.txt + build-info.json + ARTIFACTS.txt + 符号清单。
-      # build-info.json 里的 install 说明只重复 D-005：产物未签名，设备上由用户自签。
+      # 资产：未签名 IPA + SHA256SUMS.txt + build-info.json + ARTIFACTS.txt + 引擎清单。
       - name: Publish the unsigned engine shell to GitHub Releases
         if: startsWith(github.ref, 'refs/tags/')
         env:
@@ -190,12 +177,16 @@ jobs:
           ( cd artifacts && shasum -a 256 ./*.ipa > SHA256SUMS.txt )
           cat artifacts/SHA256SUMS.txt
           cat > release-notes.md <<'EOF'
-          未签名 IPA，需自行重签（SideStore / LiveContainer）。本包是**引擎壳**：Godot 外壳 + OME 引擎
-          （NativeAOT，`OME.dylib` 经 `OME_aot.xcframework` 内嵌），不含任何游戏数据（D-017）。
+          未签名 IPA，需自行重签（SideStore / LiveContainer）。本包是**引擎壳**：Godot 外壳 + OME 引擎，
+          不含任何游戏数据（D-017）。数据按 D-017 放进 app 沙盒的 Documents/Games/arterial/。
 
-          引擎入口符号：`godotsharp_game_main_init`，见 `ARTIFACTS.txt` 与同批上传的 `nm-*.txt`。
-          哈希是每轮不同的（`.a`/`.dylib` 内含时间戳），请以本 run 的 `ARTIFACTS.txt` 为准，不要把哈希当恒定量。
-          本次未链入 FFmpeg（媒体线尚未接入 iOS），因此不含 LGPL 重链接材料；接入后按 v0.1.6 的方式同批发布。
+          托管代码形态：Godot 的 iOS AOT（Mono AOT，无解释器、无 JIT）。**不是 NativeAOT**——
+          .NET 10 没有 ios-arm64 的 Ahead-of-time 编译器包，`-p:PublishAot=true` 会以 NETSDK1203 失败
+          （run 46873741278）。这是 D-006 的「NativeAOT 静态链接」表述与工具链的冲突，已列为决策项。
+
+          引擎在包内的证据：`engine-assembly.txt`（OME.dll 的 sha256 与引擎类型名）、
+          `engine-in-package.txt`（pck 里找到的引擎类型名）。哈希每轮不同，请以本 run 的
+          `ARTIFACTS.txt` 为准。本次未链入 FFmpeg（媒体线尚未接入 iOS），因此不含 LGPL 重链接材料。
           EOF
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "OpenMaid iOS 引擎壳 $TAG" --notes-file release-notes.md --verify-tag
