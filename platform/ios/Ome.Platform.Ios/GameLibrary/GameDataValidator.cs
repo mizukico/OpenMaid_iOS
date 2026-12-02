@@ -1,0 +1,323 @@
+using System.Globalization;
+using System.Security.Cryptography;
+
+namespace Ome.Platform.Ios;
+
+/// <summary>
+/// Judges whether a directory holds 《創刻のアテリアル》 / AGE 4.38D (SYS4438) v2.00 + APPEND01–04, to the point where
+/// an import flow can say "this is the right data" without trusting a file name.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The criteria, their ids, their order and the failure semantics mirror <c>tools/audit/validate-game-data.py</c>
+/// exactly (DATA-VALIDATION-2026-12-02.md §1), so the same directory gets the same verdict in the app and in the
+/// audit script: presence, exact byte sizes, the catalog's own parse, its archive list and record counts, every
+/// catalog offset inside the archive it names, and the append layers. The default pass is structural and reads
+/// only a few hundred kilobytes; the optional deep pass adds SHA-256 of the twelve files (minutes on a phone).
+/// </para>
+/// <para>
+/// Nothing here is macOS- or Godot-specific: it runs on the host so the rules stay unit-testable, and on the device
+/// it is what the import screen calls. It never writes inside the data directory.
+/// </para>
+/// </remarks>
+public static class GameDataValidator
+{
+    /// <summary>The identity file whose exact size and header decide the work.</summary>
+    public const string IdentityFile = "SYSTEM4.BIN";
+
+    /// <summary>The resource index the game reads to locate every asset.</summary>
+    public const string IndexFile = "SYS4INI.BIN";
+
+    /// <summary>Exact size of the identity file for this release, in bytes.</summary>
+    public const long IdentityBytes = 14_400;
+
+    /// <summary>Exact size of the resource index for this release, in bytes.</summary>
+    public const long IndexBytes = 447_630;
+
+    /// <summary>Records in <see cref="IndexFile"/> including <c>@</c> placeholders.</summary>
+    public const int BaseFileCount = 21_501;
+
+    /// <summary>Records in <see cref="IndexFile"/> with a real name.</summary>
+    public const int BaseRealEntries = 21_349;
+
+    /// <summary>Identity-file header. The trailing <c>0x0b</c> is what separates this work from SYS4443.</summary>
+    public static ReadOnlySpan<byte> IdentityMagic => [0x53, 0x59, 0x53, 0x34, 0x34, 0x33, 0x38, 0x20, 0x0b, 0x00, 0x00, 0x00];
+
+    private static readonly string[] BaseArcs =
+        ["DATA1.ALF", "DATA2.ALF", "DATA3.ALF", "DATA4.ALF", "DATA5.ALF", "DATA6.ALF"];
+
+    private static readonly AppendLayer[] Appends =
+    [
+        new("APPEND01.AAI", "APPEND01.ALF", 888, Required: true),
+        new("APPEND02.AAI", "APPEND02.ALF", 57, Required: true),
+        new("APPEND03.AAI", "APPEND03.ALF", 996, Required: true),
+        new("APPEND04.AAI", "APPEND04.ALF", 1767, Required: false),
+    ];
+
+    private static readonly Dictionary<string, long> ExpectedBytes = new(StringComparer.Ordinal)
+    {
+        ["SYSTEM4.BIN"] = 14_400,
+        ["SYS4INI.BIN"] = 447_630,
+        ["DATA1.ALF"] = 635_742_734,
+        ["DATA2.ALF"] = 1_681_107_129,
+        ["DATA3.ALF"] = 242_701_957,
+        ["DATA4.ALF"] = 851_592_429,
+        ["DATA5.ALF"] = 608_887_316,
+        ["DATA6.ALF"] = 625_964_852,
+        ["APPEND01.ALF"] = 113_265_900,
+        ["APPEND02.ALF"] = 974_975,
+        ["APPEND03.ALF"] = 158_335_749,
+        ["APPEND04.ALF"] = 288_089_324,
+    };
+
+    private static readonly Dictionary<string, string> ExpectedSha256 = new(StringComparer.Ordinal)
+    {
+        ["SYSTEM4.BIN"] = "9e14182e50704b8464e5cbc66c38303fe236efa3c696af0e04504339caef342e",
+        ["SYS4INI.BIN"] = "3b0d7671bf6a0c2b3aebbde4630ae0f143c58e21272202587aa3845491bc0277",
+        ["DATA1.ALF"] = "b7a9c2dd255b3f0ee687773964edf522703040bd519b4a9f2cb4797970243ae1",
+        ["DATA2.ALF"] = "bf0561915a3a7ad5899a115a1eb03b8daf06e8a7690f5c2b046026110cc00295",
+        ["DATA3.ALF"] = "b1cc4f54dca80c3eba50bcb484e2ba3752caf18b20265ac9934c28aa86ae1dd4",
+        ["DATA4.ALF"] = "12c07a95c18f416492b164edc3a224f5eba5ac677e1b5bcfadad49ff953477dc",
+        ["DATA5.ALF"] = "24790e6baaf63911318d27cbca45c81410cc382934287defbe40b87dfe59be71",
+        ["DATA6.ALF"] = "c3596b84d37681bce2c5f1c2d4b5040347a232ebb0735475940775c5e424998d",
+        ["APPEND01.ALF"] = "f40cecddc5b9e5a2fefcc94b9e8a97dc58fd9bcfdc39e990cf1f7965136a7b62",
+        ["APPEND02.ALF"] = "e2f31064eda381e4e04442517e1af12469c37182146d16354e0cfb4a2b793b02",
+        ["APPEND03.ALF"] = "12bf7807b6d5be82881553a0f986303f5e90df0ee8d435abe2e425cbae26e6fa",
+        ["APPEND04.ALF"] = "6775e872fa6a4371c66b13ac0a96c1e0791e406e2adbe9b88f57edd83bc847f7",
+    };
+
+    /// <summary>Checks one game directory.</summary>
+    /// <param name="directory">The directory that holds the flat game files.</param>
+    /// <param name="deep">Also compare SHA-256 of the twelve known files (minutes; default is structural).</param>
+    /// <returns>Every judged item, the fingerprint and the user-facing message.</returns>
+    public static GameDataValidationResult Validate(string directory, bool deep = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        string root = Path.GetFullPath(directory);
+
+        var checks = new List<GameDataCheck>(41);
+        var notes = new List<string>();
+        var appendRecords = new Dictionary<string, int>(StringComparer.Ordinal);
+        Dictionary<string, string>? hashes = deep ? new Dictionary<string, string>(StringComparer.Ordinal) : null;
+        Sys4Catalog? indexCatalog = null;
+
+        bool Add(bool ok, string id, string detail, bool required = true)
+        {
+            checks.Add(new GameDataCheck(id, ok, detail, required));
+            return ok;
+        }
+
+        // ---- identity: exact size, then the exact 12-byte header (a wrong header means another AGE work)
+        string identityPath = Path.Combine(root, IdentityFile);
+        long? identitySize = FileSize(identityPath);
+        bool identitySizeOk = Add(identitySize == IdentityBytes, "identity.system4.bytes",
+            identitySize is { } s ? $"{s} 字节（期望 {IdentityBytes}）" : "文件不存在");
+        string magicHex = "missing";
+        if (identitySizeOk)
+        {
+            byte[] head = ReadHead(identityPath, IdentityMagic.Length);
+            magicHex = Convert.ToHexString(head).ToLowerInvariant();
+            bool magicOk = Add(head.AsSpan().SequenceEqual(IdentityMagic), "identity.system4.magic",
+                $"头 12 字节 {Spaced(head)}（期望 {Spaced(IdentityMagic)}）");
+            if (!magicOk)
+            {
+                notes.Add("头不是 SYS4438：可能是别的 AGE 作品（例如 SYS4443 的《魔导巧壳》），不是本移植目标。");
+            }
+        }
+
+        // ---- index: present, exact size, parses, names exactly the base archives, counts agree
+        string indexPath = Path.Combine(root, IndexFile);
+        long? indexSize = FileSize(indexPath);
+        if (Add(indexSize is not null, "index.sys4ini.present",
+                indexSize is { } n ? $"{n} 字节" : "SYS4INI.BIN 不存在"))
+        {
+            if (Add(indexSize == IndexBytes, "index.sys4ini.bytes", $"{indexSize} 字节（期望 {IndexBytes}）"))
+            {
+                try
+                {
+                    indexCatalog = Sys4Catalog.Load(indexPath);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                {
+                    Add(false, "index.sys4ini.parses", $"解析失败：{ex.Message}");
+                }
+
+                if (indexCatalog is not null)
+                {
+                    Add(true, "index.sys4ini.parses",
+                        $"签名 {indexCatalog.Signature}，解压后 {indexCatalog.Archives.Count} 个档案名 / {indexCatalog.Records.Count} 条记录");
+                    Add(indexCatalog.Archives.SequenceEqual(BaseArcs), "index.sys4ini.arcs",
+                        $"{string.Join(", ", indexCatalog.Archives)}（期望 {string.Join(", ", BaseArcs)}）");
+                    Add(indexCatalog.Records.Count == BaseFileCount, "index.sys4ini.records",
+                        $"{indexCatalog.Records.Count} 条（期望 {BaseFileCount}）");
+                    Add(indexCatalog.RealRecords.Count == BaseRealEntries, "index.sys4ini.real_entries",
+                        $"{indexCatalog.RealRecords.Count} 条具名记录（期望 {BaseRealEntries}），占位符 {indexCatalog.Records.Count - indexCatalog.RealRecords.Count} 条");
+                }
+            }
+        }
+
+        // ---- packs: every archive the index names, exact size, and the index must fit inside them
+        var arcSizes = new Dictionary<string, long?>(StringComparer.Ordinal);
+        foreach (string arc in BaseArcs)
+        {
+            long? got = FileSize(Path.Combine(root, arc));
+            arcSizes[arc] = got;
+            Add(got == ExpectedBytes[arc], $"packs.{arc.ToLowerInvariant()}.bytes",
+                got is { } b ? $"{b} 字节（期望 {ExpectedBytes[arc]}）" : "文件不存在");
+        }
+
+        if (indexCatalog is { Records.Count: > 0 })
+        {
+            var worst = new Dictionary<string, long>(StringComparer.Ordinal);
+            var bad = new List<string>();
+            foreach (Sys4CatalogRecord record in indexCatalog.Records)
+            {
+                if (record.Name == "@")
+                {
+                    continue;
+                }
+                if (record.ArchiveId < 0 || record.ArchiveId >= indexCatalog.Archives.Count)
+                {
+                    bad.Add($"{record.Name}: 档案号越界 {record.ArchiveId}");
+                    continue;
+                }
+                string arc = indexCatalog.Archives[record.ArchiveId];
+                long end = record.Offset + record.Size;
+                worst[arc] = Math.Max(worst.GetValueOrDefault(arc), end);
+                long? have = arcSizes.GetValueOrDefault(arc);
+                if (have is { } available && end > available)
+                {
+                    bad.Add($"{record.Name}: {arc}: 偏移 {record.Offset} + {record.Size} 超过档案 {available} 字节");
+                }
+            }
+            foreach (string arc in indexCatalog.Archives)
+            {
+                long? have = arcSizes.GetValueOrDefault(arc);
+                if (have is > 0)
+                {
+                    Add(worst.GetValueOrDefault(arc) <= have, $"packs.{arc.ToLowerInvariant()}.index_fits",
+                        $"索引最大末端 {worst.GetValueOrDefault(arc)} / 档案 {have}");
+                }
+            }
+            Add(bad.Count == 0, "packs.index_offsets",
+                bad.Count == 0 ? "全部记录落在档案范围内" : $"{bad.Count} 条记录越界，例：{string.Join("; ", bad.Take(3))}");
+        }
+
+        // ---- append catalogs: each mounts its own archive and lists the expected number of scripts
+        foreach (AppendLayer layer in Appends)
+        {
+            string aaiId = layer.Catalog.ToLowerInvariant().Replace('.', '_');
+            string alfId = layer.Archive.ToLowerInvariant().Replace('.', '_');
+            string aaiPath = Path.Combine(root, layer.Catalog);
+            bool present = FileSize(aaiPath) is not null;
+            if (!present && !layer.Required)
+            {
+                Add(true, $"append.{aaiId}.absent",
+                    $"{layer.Catalog} 不存在（可选层：缺它则 v2.0 的 `$4$` 内容不可用）", required: false);
+                continue;
+            }
+            if (!Add(present, $"append.{aaiId}.present", present ? "存在" : $"{layer.Catalog} 不存在", layer.Required))
+            {
+                continue;
+            }
+
+            Sys4Catalog? catalog;
+            try
+            {
+                catalog = Sys4Catalog.Load(aaiPath);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                Add(false, $"append.{aaiId}.parses", $"解析失败：{ex.Message}");
+                continue;
+            }
+
+            int realCount = catalog.RealRecords.Count;
+            appendRecords[layer.Catalog] = realCount;
+            Add(catalog.Archives.SequenceEqual([layer.Archive]), $"append.{aaiId}.arcs",
+                $"{string.Join(", ", catalog.Archives)}（期望 {layer.Archive}）");
+            Add(realCount == layer.Records, $"append.{aaiId}.records", $"{realCount} 条（期望 {layer.Records}）");
+
+            long? alfBytes = FileSize(Path.Combine(root, layer.Archive));
+            Add(alfBytes == ExpectedBytes[layer.Archive], $"append.{alfId}.bytes",
+                alfBytes is { } got ? $"{got} 字节（期望 {ExpectedBytes[layer.Archive]}）" : $"{layer.Archive} 不存在");
+            if (alfBytes is > 0)
+            {
+                long end = catalog.RealRecords.Count == 0
+                    ? 0
+                    : catalog.RealRecords.Max(r => r.Offset + r.Size);
+                Add(end <= alfBytes, $"append.{alfId}.index_fits", $"索引最大末端 {end} / 档案 {alfBytes}");
+            }
+        }
+
+        // ---- deep: byte identity against the recorded fingerprints
+        if (deep)
+        {
+            foreach (string name in new[] { IdentityFile, IndexFile }.Concat(BaseArcs).Concat(Appends.Select(a => a.Archive)))
+            {
+                string label = $"deep.{name.ToLowerInvariant().Replace('.', '_')}.sha256";
+                string path = Path.Combine(root, name);
+                if (FileSize(path) is null)
+                {
+                    Add(false, label, "文件不存在，无法比对哈希");
+                    continue;
+                }
+                string got = Sha256Of(path);
+                hashes![name] = got;
+                string want = ExpectedSha256[name];
+                Add(got == want, label, $"{got[..16]}…（期望 {want[..16]}…）");
+            }
+        }
+
+        var fingerprint = new GameDataFingerprint(
+            magicHex,
+            identitySize,
+            indexSize is null ? null : (int)indexSize.Value,
+            indexCatalog?.Signature,
+            indexCatalog?.PackedSize,
+            indexCatalog?.DecompressedSize,
+            indexCatalog?.Archives ?? Array.Empty<string>(),
+            indexCatalog?.Records.Count,
+            indexCatalog?.RealRecords.Count,
+            appendRecords,
+            hashes);
+
+        return new GameDataValidationResult(root, checks.All(c => !c.Required || c.Ok), checks, notes, fingerprint);
+    }
+
+    private static long? FileSize(string path)
+    {
+        var info = new FileInfo(path);
+        return info.Exists ? info.Length : null;
+    }
+
+    private static byte[] ReadHead(string path, int count)
+    {
+        byte[] buffer = new byte[count];
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        int read = 0;
+        while (read < count)
+        {
+            int n = stream.Read(buffer, read, count - read);
+            if (n == 0)
+            {
+                break;
+            }
+            read += n;
+        }
+        return read == count ? buffer : buffer[..read];
+    }
+
+    private static string Sha256Of(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20,
+            FileOptions.SequentialScan);
+        byte[] hash = SHA256.HashData(stream);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static string Spaced(ReadOnlySpan<byte> bytes) =>
+        string.Join(' ', bytes.ToArray().Select(b => b.ToString("X2", CultureInfo.InvariantCulture)));
+
+    private sealed record AppendLayer(string Catalog, string Archive, int Records, bool Required);
+}
