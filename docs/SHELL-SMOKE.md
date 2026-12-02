@@ -46,7 +46,19 @@ Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.
 All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
 page instead of crashing.
 
-## Assertions (28 in the current run)
+## Control experiment (run automatically)
+
+After the four cases the gate runs `tools/shell/font-probe`: a bare Godot project whose only UI is a `Label` using the
+**default theme font**, with no font code of ours. It also prints `OS.GetSystemFontPath` for every family the shell
+tries and what a freshly built `SystemFont` does with it.
+
+* If the probe prints `FreeType: Error loading font`, the noise is **Godot's own** in this environment — the shell
+  cannot fix it from inside, and that is the evidence for a decision about it.
+* If the probe is clean (as it is on the development host), a FreeType line in a shell case means the shell's own font
+  assembly created an unloadable font. That is how the v0.3.0 failure was traced: the shell used to construct a
+  `SystemFont` for each candidate family; it now constructs none and reads the font file the platform names.
+
+## Assertions (49 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
 2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.
@@ -57,7 +69,9 @@ page instead of crashing.
    `src=` names the file.
 6. No `FreeType` line anywhere: a font that cannot load is an engine error, and the shell must not create one. Case B
    additionally asserts `sys=none`, i.e. no `SystemFont` object was built at all when no family resolves — the exact
-   state the CI runner was in when the v0.3.0 gate failed with `ERROR: FreeType: Error loading font: ''`.
+   state the CI runner was in when the v0.3.0 gate failed with `ERROR: FreeType: Error loading font: ''`. The shell now
+   constructs **no** `SystemFont` at all: a system font is used only by reading the file `OS.GetSystemFontPath` names
+   (`File.Exists` + `FontFile.Data`), so an empty path can never be handed to FreeType.
 
 ## What is stubbed (and what is not)
 

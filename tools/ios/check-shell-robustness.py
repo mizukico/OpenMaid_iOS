@@ -98,14 +98,19 @@ class Checker:
         )
         self.check(
             "No SystemFont is created unless the platform resolves a real family",
-            "OS.GetSystemFontPath(" in theme and "return null;" in theme
-            and re.search(r"public static Font\? TrySystemFont\(\)[\s\S]{0,900}?return null;", theme) is not None,
-            "TrySystemFont() checks GetSystemFontPath and returns null",
+            "OS.GetSystemFontPath(" in theme and "File.Exists(path)" in theme
+            and re.search(r"public static Font\? TrySystemFont\(out string family\)[\s\S]{0,1200}?return null;", theme) is not None,
+            "TrySystemFont() checks GetSystemFontPath + File.Exists and returns null",
+        )
+        self.check(
+            "The shell never constructs a SystemFont (the empty-path FreeType source)",
+            "new SystemFont" not in theme and "new SystemFont" not in selfcheck,
+            "no 'new SystemFont' in ShellTheme.cs or ShellSelfCheck.cs",
         )
         self.check(
             "The self-check probes the system font through the guarded lookup",
-            "ShellTheme.TrySystemFont()" in selfcheck and "new SystemFont" not in selfcheck,
-            "shell self-check has no SystemFont construction",
+            "ShellTheme.TrySystemFont(out" in selfcheck and "new SystemFont" not in selfcheck,
+            "shell self-check reads the guarded system font and constructs none",
         )
         self.check(
             "ShellTheme resolves through FontSourcePolicy and always has a default",
@@ -217,6 +222,18 @@ class Checker:
             and "reference implementation" in bridge,
             "bridge contract, plist keys, and its status",
         )
+
+        # 10. The font-noise control experiment is in the tree, so the gate can always answer "whose noise is it".
+        try:
+            probe = self.read("tools/shell/font-probe/probe.gd")
+            self.check(
+                "The font control probe exists (bare project, default theme font)",
+                "Label.new()" in probe and "get_system_font_path" in probe and "quit(0)" in probe,
+                "tools/shell/font-probe/probe.gd",
+            )
+        except FileNotFoundError:
+            self.check("The font control probe exists (bare project, default theme font)", False,
+                       "missing tools/shell/font-probe/probe.gd")
 
         return self.report()
 

@@ -179,6 +179,33 @@ class Smoke:
             self.check(f"{key} font source is the given file", "NotoSans" in source or ".otf" in source,
                        f"src={source or '<none>'}")
 
+    def run_probe(self) -> None:
+        """The control experiment: a bare Godot project, default theme font, no font code of ours.
+
+        If this prints a FreeType error, the noise is Godot's own in this environment; if it does not, a FreeType line in
+        the shell run is the shell's doing. Kept in the gate so the answer is re-established on every run, on whatever
+        runner the gate is on.
+        """
+        probe = REPO / "tools/shell/font-probe"
+        arguments = [str(self.godot), "--headless", "--path", str(probe), "--quit-after", "120"]
+        try:
+            completed = subprocess.run(arguments, cwd=str(probe), capture_output=True, text=True,
+                                       encoding="utf-8", errors="replace", timeout=120)
+        except subprocess.TimeoutExpired:
+            self.check("probe finished", False, "timeout after 120s")
+            return
+
+        output = (completed.stdout or "") + (completed.stderr or "")
+        lines = [line for line in output.splitlines() if line.strip()]
+        self.evidence = output
+        freetype = [line for line in lines if "FreeType" in line]
+        self.check("probe exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
+        self.check("probe: a bare project with no font code has no FreeType errors", not freetype,
+                   freetype[0][:180] if freetype else "no FreeType lines")
+        self.check("probe: system font paths printed",
+                   any(line.startswith("path '") for line in lines),
+                   next((line for line in lines if line.startswith("path '")), "no path lines"))
+
     def report(self) -> int:
         passed = sum(1 for _, ok, _ in self.results if ok)
         for name, ok, evidence in self.results:
@@ -247,6 +274,10 @@ def main() -> int:
                 smoke.run_case(key.upper())
                 print(smoke.evidence.rstrip())
                 smoke.evidence = ""
+        print("\n--- probe: bare project, default theme font, no font code ---")
+        smoke.run_probe()
+        print(smoke.evidence.rstrip())
+        smoke.evidence = ""
     finally:
         shutil.rmtree(documents, ignore_errors=True)
     return smoke.report()
