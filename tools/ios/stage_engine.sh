@@ -39,9 +39,15 @@ echo "-- overlay/godot --"
 cp -R "$ROOT/overlay/godot/." "$STAGE/upstream/godot/"
 
 # 3. The patches: upstream files with the iOS-only `#if OME_IOS_PLATFORM` halves added. Applied with
-#    `git apply` because that is how they were proven (`git apply --check` on the pinned commit);
-#    `patch` is the fallback for a tree without repository metadata.
+#    `git apply` because that is how they were proven (`git apply --check` on the pinned commit).
+#
+#    The staged tree gets its own `git init` first: inside the delivered repository, `git apply` treats
+#    the *superproject* as the repository and silently skips paths it considers outside the current
+#    prefix ("Skipped patch 'godot/Main.cs'."), which is how the local Windows staging ended up without
+#    both patches while CI (same scripts, same tree) applied them. A repo of its own makes the two
+#    behave the same. `patch` stays as the fallback for a runner without git.
 echo "-- patches/ios --"
+git -C "$STAGE/upstream" init --quiet
 for diff_file in "$ROOT"/patches/ios/*.diff; do
   name="$(basename "$diff_file")"
   if ( cd "$STAGE/upstream" && git apply --verbose -p1 --whitespace=nowarn "$diff_file" ) 2>"$STAGE/apply-$name.log"; then
@@ -54,6 +60,20 @@ for diff_file in "$ROOT"/patches/ios/*.diff; do
     exit 1
   fi
 done
+
+# What "applied" has to mean: the iOS-only halves are in the staged sources. `git apply` can exit 0
+# while skipping a path, so the exit code alone is not evidence - these two markers are (0001 puts the
+# host wiring in Main/Main.Exit, 0002 puts the diagnostics hook at the end of Main._Ready). Updating
+# either patch means updating its marker here.
+for marker in "Ome.Platform.Ios.Host.IosHost" "IosDiagnosticsBootstrap"; do
+  if ! grep -rq --include='*.cs' "$marker" "$STAGE/upstream/godot"; then
+    echo "error: the staged project carries no '$marker': patches/ios did not land." >&2
+    ls -l "$STAGE"/apply-*.log >&2 || true
+    for log_file in "$STAGE"/apply-*.log; do echo "--- $log_file" >&2; cat "$log_file" >&2 || true; done
+    exit 1
+  fi
+done
+echo "patched markers present: Ome.Platform.Ios.Host.IosHost, IosDiagnosticsBootstrap"
 
 # 4. The engine's runtime metadata: godot/OME.csproj embeds ../../build/opcodes.json and refuses to
 #    build without it (engine/Ome.Engine/Ome.Engine.csproj, RequireGeneratedRuntimeMetadata). It is
