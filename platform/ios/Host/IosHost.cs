@@ -65,6 +65,10 @@ public static class IosHost
         foreach (string line in layout.Describe()) platform.Log.Info("layout", line);
         platform.Log.Info("layout", $"bundle-probe={bundleWritable} ({probeEvidence})");
 
+        // How the engine was loaded, as the first thing after the layout: a device report has to tell "the engine was
+        // never loaded" (no [engine] line) from "it loaded and then failed" (lines, then a crash).
+        EngineIntegration.LogStartup(platform.Log);
+
         // One flush, several sources: Godot's paused notification, focus loss, the native bridge, and the host's quit.
         // The steps are idempotent; the flush guarantees the schedule.
         var flush = new SuspensionFlush((level, line) => platform.Log.Write(level, "flush", line));

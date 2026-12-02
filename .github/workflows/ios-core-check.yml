@@ -16,12 +16,14 @@ on:
       - "spike/**"
       - "tools/ios/**"
       - "platform/ios/**"
+      - "patches/ios/**"
       - ".github/workflows/ios-core-check.yml"
   pull_request:
     paths:
       - "spike/**"
       - "tools/ios/**"
       - "platform/ios/**"
+      - "patches/ios/**"
       - ".github/workflows/ios-core-check.yml"
   workflow_dispatch:
 
@@ -148,3 +150,72 @@ jobs:
             --filter "FullyQualifiedName~ARefusedReplacementKeepsTheOldSaveAndLeavesNoStagingFile" \
             --logger "console;verbosity=detailed"
 
+
+  engine-patches:
+    # The three iOS blockers live in patches/ios, not in the submodule: this job applies them to the pinned upstream,
+    # compiles the engine with the iOS define (which is what turns on the static FFmpeg branch), and runs the two test
+    # suites that check the patched code rather than copies of it. No macOS minutes: it is all C# and MSBuild.
+    #
+    # The game assembly (godot/OME.csproj) is not built here yet: patches 0001 and 0002 compile overlay/godot files, and
+    # overlay/godot/Ios/Diagnostics/LayerIsolation.cs does not compile against upstream (CanvasLayer is a Node, not a
+    # CanvasItem). Tracked as a 移植前端 item; add the build step back when it lands.
+    name: apply the engine patches and test the patched code
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out the repository with the pinned upstream submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Read the pinned .NET SDK version
+        run: |
+          version="$(python3 -c "import json; print(json.load(open('tools/ios/versions.lock.json'))['dotnet']['sdk'])")"
+          echo "DOTNET_VERSION=$version" >> "$GITHUB_ENV"
+          echo "pinned .NET SDK: $version"
+
+      - name: Install the pinned .NET SDK
+        run: |
+          curl -sSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+          chmod +x /tmp/dotnet-install.sh
+          /tmp/dotnet-install.sh --version "$DOTNET_VERSION" --install-dir "$HOME/.dotnet"
+          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+
+      - name: Generate the engine's opcode metadata (checked in as source, generated in build)
+        run: python3 tools/opcodes_build.py --build
+        working-directory: upstream
+
+      - name: Apply the iOS engine patches
+        run: bash tools/ios/apply_engine_patches.sh
+
+      - name: Compile the engine with the iOS target (turns on OME_IOS_STATIC_NATIVE)
+        run: |
+          dotnet build upstream/engine/Ome.Engine.Frontend/Ome.Engine.Frontend.csproj \
+            -c Release -p:GodotTargetPlatform=ios -v minimal
+          dotnet build upstream/engine/Ome.Engine.Devices/Ome.Engine.Devices.csproj \
+            -c Release -p:GodotTargetPlatform=ios -v minimal
+
+      - name: Test the patched engine files and the platform layer
+        run: |
+          dotnet test platform/ios/Ome.Engine.Ios.Tests -c Debug --logger "console;verbosity=normal"
+          dotnet test platform/ios/Ome.Platform.Ios.Tests -c Debug --logger "console;verbosity=minimal"
+
+      - name: Prove the static-archive gate still fires when the archives are absent
+        run: |
+          set +e
+          output="$(dotnet build upstream/godot/OME.csproj -c Release -p:GodotTargetPlatform=ios -v minimal 2>&1)"
+          status=$?
+          set -e
+          echo "$output"
+          if [ "$status" -eq 0 ]; then
+            echo "::error::the build passed without the FFmpeg archives; the gate did not fire"
+            exit 1
+          fi
+          echo "$output" | grep -q "ios-ffmpeg-arm64 artifact" \
+            || { echo "::error::the build failed for another reason than the missing archives"; exit 1; }
+          echo "gate: a missing archive fails the build with the artifact to download named"
+
+      - name: Show what the patches changed
+        run: git -C upstream diff --stat
