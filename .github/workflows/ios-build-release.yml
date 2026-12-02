@@ -1,7 +1,7 @@
 name: iOS build (release)
 
 # Release 形态：Release C# 构建 + release 导出模板 + 无签名归档 + 未签名 .ipa。
-# 依据同 debug：D-005（只交付未签名 IPA）、D-006（AOT 静态链接，不引入解释器）、D-011（iOS 27）。
+# 约定同 debug：只交付未签名 IPA；AOT 静态链接，不用解释器；部署目标 iOS 27。
 # 只手动 / 提交信息含 [ios-release] 时触发：release 产物是要交付的，不该随手生成。
 
 on:

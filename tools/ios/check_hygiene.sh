@@ -3,7 +3,7 @@
 # material. It reads the tracked file list (so it is meaningful on a pull request) or the paths
 # named on the command line when there are any.
 #
-# The hard rule (docs/ios/TECH-PLAN.md section 11): no Eushully data, no installer, no user save,
+# The hard rule: no Eushully data, no installer, no user save,
 # no private key or certificate in the repository or in a CI log.
 #
 # Written for bash 3.2 on purpose: that is what /bin/bash reports on the macOS runners, so no

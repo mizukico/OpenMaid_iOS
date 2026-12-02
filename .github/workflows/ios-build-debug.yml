@@ -1,11 +1,10 @@
 name: iOS build (debug)
 
 # Phase 1 关键路径：在 macOS runner 上把 Spike 导出成 Xcode 工程，无签名归档，打成未签名 .ipa。
-# 依据：D-005（只交付未签名 IPA）、D-006（NativeAOT 静态链接，不引入 Mono 解释器）、
-#       D-011（只做 iOS 27，部署目标 27.x）、D-003（CI 直连，禁止把代理写进工作流）。
+# 约定：只交付未签名 IPA（不自签、不带任何凭证）；托管代码必须 NativeAOT 静态链接，
+#   不引入 Mono 解释器；部署目标 iOS 27；CI 直连，不要在工作流里配代理。
 #
-# runner：xcode-27（GitHub 托管，Xcode 27.x / iPhoneOS SDK 27.x）。参考
-# docs/ios/reference/s2arm-build-shell.yml；标签在你打算换镜像时改 inputs.runner 即可。
+# runner：xcode-27（GitHub 托管，Xcode 27.x / iPhoneOS SDK 27.x）。换镜像时改下方 inputs.runner 即可。
 #
 # 触发：workflow_dispatch 要等本文件进入 main 才可用；在此之前 push 到 agent/build 且提交信息
 # 含 [ios-build] 标记即可触发（普通 push 不会跑 macOS）。
@@ -85,7 +84,7 @@ jobs:
             echo "installed_xcodes:"
             ls -d /Applications/Xcode*.app 2>/dev/null || true
           } | tee toolchain.txt
-          # D-011：只做 iOS 27，SDK 主版本必须够。
+          # 部署目标是 iOS 27，runner 的 SDK 主版本必须够。
           SDK_MAJOR="$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)"
           if [ "$SDK_MAJOR" -lt "${MIN_IOS_SDK%%.*}" ]; then
             echo "::error::runner 的 iOS SDK $SDK_MAJOR 低于部署目标所需的 $MIN_IOS_SDK"
