@@ -32,12 +32,17 @@ public partial class PreviewScreen : Control
 
     public override void _Ready()
     {
-        BuildLayout();
-        ShellSelfCheck.Add(this, "preview");
-        string firstAvailable = ScriptPreviewBuilder.KnownFiles.FirstOrDefault(Exists) ?? _currentFile;
-        _currentFile = firstAvailable;
-        SelectInDropdown(firstAvailable);
-        Load(0);
+        ShellUi.Guard(this, "Preview._Ready", () =>
+        {
+            BuildLayout();
+            ShellUi.AddBackground(this);
+            ShellSelfCheck.Add(this, "preview");
+            ShellUi.StyleAll(this);
+            string firstAvailable = ScriptPreviewBuilder.KnownFiles.FirstOrDefault(Exists) ?? _currentFile;
+            _currentFile = firstAvailable;
+            SelectInDropdown(firstAvailable);
+            Load(0);
+        });
     }
 
     private void BuildLayout()

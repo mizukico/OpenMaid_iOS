@@ -24,35 +24,36 @@ public partial class GameLibraryScreen : Control
 
     public override void _Ready()
     {
-        BuildLayout();
-        // The ASCII self-check goes above the list: it renders even when the Chinese font is missing, and its
-        // data= field answers "do I need to put the game data in" without reading anything else.
-        _selfCheck = ShellSelfCheck.Add(this, "library");
-        Refresh();
+        // A page that throws must not take the shell down: the guard covers the page with an ASCII error page instead.
+        ShellUi.Guard(this, "GameLibrary._Ready", () =>
+        {
+            BuildLayout();
+            ShellUi.AddBackground(this);
+            // The ASCII self-check goes above the list: it renders even when the Chinese font is missing, and its
+            // data= field answers "do I need to put the game data in" without reading anything else.
+            _selfCheck = ShellSelfCheck.Add(this, "library");
+            ShellUi.StyleAll(this);
+            Refresh();
+        });
     }
 
     private void BuildLayout()
     {
-        var layout = new VBoxContainer { Name = "Layout" };
-        layout.SetAnchorsPreset(LayoutPreset.FullRect);
-        layout.AddThemeConstantOverride("separation", 8);
-        AddChild(layout);
+        VBoxContainer layout = ShellUi.AddLayout(this);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);
         layout.AddChild(bar);
 
-        bar.AddChild(new Label { Text = "游戏库（OpenMaid iOS）", SizeFlagsHorizontal = SizeFlags.ExpandFill });
-        var refresh = new Button { Text = "重新扫描" };
-        refresh.Pressed += Refresh;
+        bar.AddChild(ShellUi.Label("游戏库 [Games]", ShellUi.Ink, 18, wrap: false));
+        var refresh = ShellUi.Button("[Rescan]", "重新扫描", Refresh);
+        refresh.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;
         bar.AddChild(refresh);
-        var back = new Button { Text = "返回" };
-        back.Pressed += () => GetTree().ChangeSceneToFile("res://IosBoot.tscn");
-        bar.AddChild(back);
+        bar.AddChild(ShellUi.Button("[Back]", "返回", () => GetTree().ChangeSceneToFile("res://IosBoot.tscn")));
 
-        _status = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _status = ShellUi.Label("", ShellUi.Ink);
         layout.AddChild(_status);
-        _launch = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _launch = ShellUi.Label("", ShellUi.Muted);
         layout.AddChild(_launch);
 
         var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
@@ -97,34 +98,26 @@ public partial class GameLibraryScreen : Control
         box.AddChild(header);
 
         string state = entry.Ok ? "可用" : "不可用";
-        header.AddChild(new Label
-        {
-            Text = $"{GameTitleProfile.DisplayName(entry)}  ·  {entry.Id}  ·  {state}",
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-        });
+        header.AddChild(ShellUi.Label($"{GameTitleProfile.DisplayName(entry)}  ·  {entry.Id}  ·  {state}", ShellUi.Ink));
 
-        var open = new Button { Text = "进入", Disabled = !entry.Ok };
-        open.Pressed += () => OnEntryActivated(entry);
+        var open = ShellUi.Button("[Enter]", "进入", () => OnEntryActivated(entry));
+        open.Disabled = !entry.Ok;
         header.AddChild(open);
 
         string fingerprint = entry.Fingerprint.IdentityMagic == "missing"
             ? "指纹：无"
             : $"指纹：{Prefix(entry.Fingerprint.IdentityMagic)} · 索引 {entry.Fingerprint.Records?.ToString() ?? "?"} 条";
-        box.AddChild(new Label { Text = fingerprint });
+        box.AddChild(ShellUi.Label(fingerprint, ShellUi.Muted));
 
         if (!entry.Ok)
         {
             string reason = string.IsNullOrWhiteSpace(entry.UserMessage) ? "数据不完整" : entry.UserMessage;
             string first = entry.FailedChecks.Count > 0 ? entry.FailedChecks[0] : "?";
-            box.AddChild(new Label
-            {
-                Text = $"原因：{reason}\n判定项：{first}",
-                AutowrapMode = TextServer.AutowrapMode.WordSmart,
-            });
+            box.AddChild(ShellUi.Label($"原因：{reason}\n判定项：{first}", ShellUi.Warn));
         }
         else
         {
-            box.AddChild(new Label { Text = $"路径：{entry.Directory}", AutowrapMode = TextServer.AutowrapMode.WordSmart });
+            box.AddChild(ShellUi.Label($"路径：{entry.Directory}", ShellUi.Muted));
         }
 
         box.AddChild(new HSeparator());
