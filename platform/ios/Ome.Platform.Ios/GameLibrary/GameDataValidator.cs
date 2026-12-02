@@ -4,20 +4,21 @@ using System.Security.Cryptography;
 namespace Ome.Platform.Ios;
 
 /// <summary>
-/// Judges whether a directory holds 《創刻のアテリアル》 / AGE 4.38D (SYS4438) v2.00 + APPEND01–04, to the point where
-/// an import flow can say "this is the right data" without trusting a file name.
+/// Judges whether a directory holds 《創刻のアテリアル》 / AGE 4.38D (SYS4438) v2.00 plus its append layers, to the
+/// point where an import flow can say "this is the right data" without trusting a file name.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The criteria, their ids, their order and the failure semantics mirror <c>tools/audit/validate-game-data.py</c>
-/// exactly (DATA-VALIDATION-2026-12-02.md §1), so the same directory gets the same verdict in the app and in the
-/// audit script: presence, exact byte sizes, the catalog's own parse, its archive list and record counts, every
-/// catalog offset inside the archive it names, and the append layers. The default pass is structural and reads
-/// only a few hundred kilobytes; the optional deep pass adds SHA-256 of the twelve files (minutes on a phone).
+/// The criteria, their ids, their order and the failure semantics follow <c>tools/audit/validate-game-data.py</c>
+/// (DATA-VALIDATION-2026-12-02.md §1) for identity, index and the six DATA packs: presence, exact byte sizes, the
+/// catalog's own parse, its archive list and record counts, and every catalog offset inside the archive it names.
 /// </para>
 /// <para>
-/// Nothing here is macOS- or Godot-specific: it runs on the host so the rules stay unit-testable, and on the device
-/// it is what the import screen calls. It never writes inside the data directory.
+/// The append layers are judged generically, because the game itself enumerates every <c>*.AAI</c> in the root and
+/// mounts the archive each one names (upstream <c>InstallIntake</c>/<c>Sys4AssetCatalog</c>): any number of layers,
+/// any numbering, hiding included. So this class enumerates <c>*.AAI</c> instead of listing 01..03, requires at
+/// least one, requires the equally-named <c>.ALF</c> to be present, and requires every record to fit inside it —
+/// with no "letter-perfect numbering" rule and no fixed record counts.
 /// </para>
 /// </remarks>
 public static class GameDataValidator
@@ -46,15 +47,7 @@ public static class GameDataValidator
     private static readonly string[] BaseArcs =
         ["DATA1.ALF", "DATA2.ALF", "DATA3.ALF", "DATA4.ALF", "DATA5.ALF", "DATA6.ALF"];
 
-    private static readonly AppendLayer[] Appends =
-    [
-        new("APPEND01.AAI", "APPEND01.ALF", 888, Required: true),
-        new("APPEND02.AAI", "APPEND02.ALF", 57, Required: true),
-        new("APPEND03.AAI", "APPEND03.ALF", 996, Required: true),
-        new("APPEND04.AAI", "APPEND04.ALF", 1767, Required: false),
-    ];
-
-    private static readonly Dictionary<string, long> ExpectedBytes = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, long> ExpectedBytes = new(StringComparer.OrdinalIgnoreCase)
     {
         ["SYSTEM4.BIN"] = 14_400,
         ["SYS4INI.BIN"] = 447_630,
@@ -70,7 +63,7 @@ public static class GameDataValidator
         ["APPEND04.ALF"] = 288_089_324,
     };
 
-    private static readonly Dictionary<string, string> ExpectedSha256 = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, string> ExpectedSha256 = new(StringComparer.OrdinalIgnoreCase)
     {
         ["SYSTEM4.BIN"] = "9e14182e50704b8464e5cbc66c38303fe236efa3c696af0e04504339caef342e",
         ["SYS4INI.BIN"] = "3b0d7671bf6a0c2b3aebbde4630ae0f143c58e21272202587aa3845491bc0277",
@@ -88,7 +81,7 @@ public static class GameDataValidator
 
     /// <summary>Checks one game directory.</summary>
     /// <param name="directory">The directory that holds the flat game files.</param>
-    /// <param name="deep">Also compare SHA-256 of the twelve known files (minutes; default is structural).</param>
+    /// <param name="deep">Also compare SHA-256 of the known files (minutes; default is structural).</param>
     /// <returns>Every judged item, the fingerprint and the user-facing message.</returns>
     public static GameDataValidationResult Validate(string directory, bool deep = false)
     {
@@ -220,57 +213,67 @@ public static class GameDataValidator
                 bad.Count == 0 ? "全部记录落在档案范围内" : $"{bad.Count} 条记录越界，例：{string.Join("; ", bad.Take(3))}");
         }
 
-        // ---- append catalogs: each mounts its own archive and lists the expected number of scripts
-        foreach (AppendLayer layer in Appends)
+        // ---- append layers: every *.AAI in the root, its equally-named .ALF, and its records inside that ALF.
+        //      Nothing is enumerated by number: the game mounts what it finds, so 01..04 is a property of this
+        //      release, not of the format (APPEND04 is even a hidden file; a root listing includes it).
+        var rootFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string file in Directory.EnumerateFiles(root))
         {
-            string aaiId = layer.Catalog.ToLowerInvariant().Replace('.', '_');
-            string alfId = layer.Archive.ToLowerInvariant().Replace('.', '_');
-            string aaiPath = Path.Combine(root, layer.Catalog);
-            bool present = FileSize(aaiPath) is not null;
-            if (!present && !layer.Required)
-            {
-                Add(true, $"append.{aaiId}.absent",
-                    $"{layer.Catalog} 不存在（可选层：缺它则 v2.0 的 `$4$` 内容不可用）", required: false);
-                continue;
-            }
-            if (!Add(present, $"append.{aaiId}.present", present ? "存在" : $"{layer.Catalog} 不存在", layer.Required))
-            {
-                continue;
-            }
+            rootFiles.Add(Path.GetFileName(file));
+        }
+        string[] aaiFiles = rootFiles
+            .Where(n => n.EndsWith(".AAI", StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
-            Sys4Catalog? catalog;
+        Add(aaiFiles.Length > 0, "append.aai.present",
+            aaiFiles.Length > 0
+                ? $"{aaiFiles.Length} 个 APPEND 索引：{string.Join(", ", aaiFiles)}"
+                : "没有任何 *.AAI：v2.0 追加层索引缺失，追加内容不可用");
+
+        foreach (string aaiFile in aaiFiles)
+        {
+            string stem = Path.GetFileNameWithoutExtension(aaiFile).ToLowerInvariant();
+            string prefix = $"append.{stem}";
+            string alfFile = Path.GetFileNameWithoutExtension(aaiFile).ToUpperInvariant() + ".ALF";
+            string aaiPath = Path.Combine(root, aaiFile);
+
+            bool alfPresent = rootFiles.Contains(alfFile);
+            Add(alfPresent, $"{prefix}.alf.present",
+                alfPresent ? alfFile : $"缺 {alfFile}（{aaiFile} 存在，同名的数据文件不在）");
+
+            Sys4Catalog catalog;
             try
             {
                 catalog = Sys4Catalog.Load(aaiPath);
             }
             catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
             {
-                Add(false, $"append.{aaiId}.parses", $"解析失败：{ex.Message}");
+                Add(false, $"{prefix}.parses", $"解析失败：{ex.Message}");
                 continue;
             }
 
             int realCount = catalog.RealRecords.Count;
-            appendRecords[layer.Catalog] = realCount;
-            Add(catalog.Archives.SequenceEqual([layer.Archive]), $"append.{aaiId}.arcs",
-                $"{string.Join(", ", catalog.Archives)}（期望 {layer.Archive}）");
-            Add(realCount == layer.Records, $"append.{aaiId}.records", $"{realCount} 条（期望 {layer.Records}）");
+            appendRecords[aaiFile] = realCount;
+            Add(catalog.Archives.Count == 1 && catalog.Archives[0].Equals(alfFile, StringComparison.OrdinalIgnoreCase),
+                $"{prefix}.arcs", $"{string.Join(", ", catalog.Archives)}（期望 {alfFile}）");
+            Add(realCount > 0, $"{prefix}.records", $"{realCount} 条记录");
 
-            long? alfBytes = FileSize(Path.Combine(root, layer.Archive));
-            Add(alfBytes == ExpectedBytes[layer.Archive], $"append.{alfId}.bytes",
-                alfBytes is { } got ? $"{got} 字节（期望 {ExpectedBytes[layer.Archive]}）" : $"{layer.Archive} 不存在");
-            if (alfBytes is > 0)
+            if (alfPresent)
             {
-                long end = catalog.RealRecords.Count == 0
-                    ? 0
-                    : catalog.RealRecords.Max(r => r.Offset + r.Size);
-                Add(end <= alfBytes, $"append.{alfId}.index_fits", $"索引最大末端 {end} / 档案 {alfBytes}");
+                long alfBytes = FileSize(Path.Combine(root, alfFile)) ?? 0;
+                long end = realCount == 0 ? 0 : catalog.RealRecords.Max(r => r.Offset + r.Size);
+                Add(end <= alfBytes, $"{prefix}.index_fits", $"索引最大末端 {end} / 档案 {alfBytes}");
             }
         }
 
-        // ---- deep: byte identity against the recorded fingerprints
+        // ---- deep: byte identity against the recorded fingerprints (only for files this release pins)
         if (deep)
         {
-            foreach (string name in new[] { IdentityFile, IndexFile }.Concat(BaseArcs).Concat(Appends.Select(a => a.Archive)))
+            var deepNames = new List<string> { IdentityFile, IndexFile };
+            deepNames.AddRange(BaseArcs);
+            deepNames.AddRange(aaiFiles.Select(a => Path.GetFileNameWithoutExtension(a).ToUpperInvariant() + ".ALF"));
+            foreach (string name in deepNames.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 string label = $"deep.{name.ToLowerInvariant().Replace('.', '_')}.sha256";
                 string path = Path.Combine(root, name);
@@ -279,9 +282,13 @@ public static class GameDataValidator
                     Add(false, label, "文件不存在，无法比对哈希");
                     continue;
                 }
+                if (!ExpectedSha256.TryGetValue(name, out string? want))
+                {
+                    notes.Add($"{name} 不在本发布的指纹表里（新增层），未做哈希比对。");
+                    continue;
+                }
                 string got = Sha256Of(path);
                 hashes![name] = got;
-                string want = ExpectedSha256[name];
                 Add(got == want, label, $"{got[..16]}…（期望 {want[..16]}…）");
             }
         }
@@ -335,6 +342,4 @@ public static class GameDataValidator
 
     private static string Spaced(ReadOnlySpan<byte> bytes) =>
         string.Join(' ', bytes.ToArray().Select(b => b.ToString("X2", CultureInfo.InvariantCulture)));
-
-    private sealed record AppendLayer(string Catalog, string Archive, int Records, bool Required);
 }

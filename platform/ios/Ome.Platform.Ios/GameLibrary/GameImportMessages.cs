@@ -1,9 +1,10 @@
 namespace Ome.Platform.Ios;
 
 /// <summary>
-/// The user-facing message an import failure implies. The wording is the last column of the audit's criteria
-/// table (<c>DATA-VALIDATION-2026-12-02.md</c> §1), so the app and the audit script say the same thing; the first
-/// required failure picks the message.
+/// The user-facing message an import failure implies. The wording for identity/index/packs follows the last column
+/// of the audit's criteria table (<c>DATA-VALIDATION-2026-12-02.md</c> §1); the append layers are worded generically
+/// because their number is a property of the release, not of the format. The first required failure picks the
+/// message.
 /// </summary>
 public static class GameImportMessages
 {
@@ -45,31 +46,35 @@ public static class GameImportMessages
         }
         if (checkId.StartsWith("append.append", StringComparison.Ordinal))
         {
-            // append.append01_aai.* / append.append01_alf.* — the layer number is the two digits after "append".
-            string layer = checkId.Length >= 15 ? checkId[7..9] : "NN";
-            if (checkId.EndsWith("aai.absent", StringComparison.Ordinal))
+            // append.append01.alf.present → layer 1; append.append12.index_fits → layer 12. Never assume 1..4.
+            ReadOnlySpan<char> rest = checkId.AsSpan("append.append".Length);
+            int digits = 0;
+            while (digits < rest.Length && char.IsAsciiDigit(rest[digits]))
             {
-                return "缺 APPEND04（v2.0 第四层）：`$4$` 内容不可用，主线可玩但内容不全。";
+                digits++;
             }
-            if (checkId.EndsWith("aai.present", StringComparison.Ordinal))
+            string layer = digits > 0 && int.TryParse(rest[..digits], out int number)
+                ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : "N";
+            if (checkId.EndsWith(".alf.present", StringComparison.Ordinal))
             {
-                return $"缺 APPEND{layer} 索引：v2.0 追加内容不可用（基础盘仍可玩，但剧情不完整）。";
+                return $"缺第 {layer} 个 APPEND 的数据文件：这一层的索引在，但同名的 .ALF 数据文件不在，追加内容读不出来。";
             }
-            if (checkId.EndsWith("aai.arcs", StringComparison.Ordinal))
+            if (checkId.EndsWith(".parses", StringComparison.Ordinal))
             {
-                return "AAI 指向的档案名不对：AAI 与 ALF 被拆散/混装。";
+                return $"第 {layer} 个 APPEND 的索引解不开：文件损坏或不是 S4AC 格式。";
             }
-            if (checkId.EndsWith("aai.records", StringComparison.Ordinal))
+            if (checkId.EndsWith(".arcs", StringComparison.Ordinal))
             {
-                return $"APPEND{layer} 记录数不是 888/57/996：版本不同或 AAI 损坏。";
+                return $"第 {layer} 个 APPEND 的索引指向的档案名不对：AAI 与 ALF 被拆散/混装。";
             }
-            if (checkId.EndsWith("alf.bytes", StringComparison.Ordinal))
+            if (checkId.EndsWith(".records", StringComparison.Ordinal))
             {
-                return $"APPEND{layer}.ALF 大小不符：该层内容不完整。";
+                return $"第 {layer} 个 APPEND 的索引里没有可用记录：索引损坏或版本不同。";
             }
-            if (checkId.EndsWith("alf.index_fits", StringComparison.Ordinal))
+            if (checkId.EndsWith(".index_fits", StringComparison.Ordinal))
             {
-                return $"APPEND{layer} 索引越界：索引与档案不是同一批。";
+                return $"第 {layer} 个 APPEND 的索引越界：索引最大末端超过对应数据文件，索引与档案不是同一批。";
             }
             return Unknown;
         }
@@ -89,6 +94,7 @@ public static class GameImportMessages
             "index.sys4ini.records" => "索引记录数不对：版本不同或索引被改写。",
             "index.sys4ini.real_entries" => "索引条目数不是 21,349：数据版本与本移植基线不一致。",
             "packs.index_offsets" => "索引里有记录指向档案外的位置：索引/档案不配套。",
+            "append.aai.present" => "这份数据没有任何 APPEND 层索引（*.AAI）：v2.0 追加内容不可用（基础盘仍可玩，但剧情不完整）。",
             _ => Unknown,
         };
     }

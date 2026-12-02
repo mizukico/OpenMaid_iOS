@@ -1,18 +1,16 @@
-using System.Security.Cryptography;
-
 namespace Ome.Platform.Ios.Tests;
 
 /// <summary>
-/// The import contract from the audit (<c>DATA-VALIDATION-2026-12-02.md</c> §1/§4): the real directory passes,
-/// the three counter-examples that the audit script catches are caught here with the same ids, and an incomplete
-/// directory stays in the library as an explained, unusable entry.
+/// The import contract from the audit (<c>DATA-VALIDATION-2026-12-02.md</c> §1/§4): the real directory passes, the
+/// counter-examples the audit script catches are caught here with the same ids, and an incomplete directory stays
+/// in the library as an explained, unusable entry. Append layers are judged generically (see AppendLayerTests).
 /// </summary>
 public sealed class GameLibraryTests
 {
     /// <summary>The real 《創刻の脈動》 data used for the pass case, when this machine has it.</summary>
     private static readonly string RealData = Environment.GetEnvironmentVariable("OME_GAME_DATA") ?? @"F:\download\CKDDM";
 
-    /// <summary>Ids and order the reference script emits for a passing directory (structure layer, 41 checks).</summary>
+    /// <summary>Ids and order for a passing directory (structure layer, 38 checks).</summary>
     private static readonly string[] ExpectedCheckIds =
     [
         "identity.system4.bytes",
@@ -36,26 +34,23 @@ public sealed class GameLibraryTests
         "packs.data5.alf.index_fits",
         "packs.data6.alf.index_fits",
         "packs.index_offsets",
-        "append.append01_aai.present",
-        "append.append01_aai.arcs",
-        "append.append01_aai.records",
-        "append.append01_alf.bytes",
-        "append.append01_alf.index_fits",
-        "append.append02_aai.present",
-        "append.append02_aai.arcs",
-        "append.append02_aai.records",
-        "append.append02_alf.bytes",
-        "append.append02_alf.index_fits",
-        "append.append03_aai.present",
-        "append.append03_aai.arcs",
-        "append.append03_aai.records",
-        "append.append03_alf.bytes",
-        "append.append03_alf.index_fits",
-        "append.append04_aai.present",
-        "append.append04_aai.arcs",
-        "append.append04_aai.records",
-        "append.append04_alf.bytes",
-        "append.append04_alf.index_fits",
+        "append.aai.present",
+        "append.append01.alf.present",
+        "append.append01.arcs",
+        "append.append01.records",
+        "append.append01.index_fits",
+        "append.append02.alf.present",
+        "append.append02.arcs",
+        "append.append02.records",
+        "append.append02.index_fits",
+        "append.append03.alf.present",
+        "append.append03.arcs",
+        "append.append03.records",
+        "append.append03.index_fits",
+        "append.append04.alf.present",
+        "append.append04.arcs",
+        "append.append04.records",
+        "append.append04.index_fits",
     ];
 
     private static readonly (string Name, long Size)[] Packs =
@@ -117,9 +112,7 @@ public sealed class GameLibraryTests
                 "packs.data4.alf.bytes",
                 "packs.data5.alf.bytes",
                 "packs.data6.alf.bytes",
-                "append.append01_aai.present",
-                "append.append02_aai.present",
-                "append.append03_aai.present",
+                "append.aai.present",
             ],
             result.Failed.Select(c => c.Id));
         Assert.Equal("index.sys4ini.present", result.FirstFailedId);
@@ -141,12 +134,7 @@ public sealed class GameLibraryTests
 
         Assert.False(result.Ok);
         Assert.Equal(
-            [
-                "index.sys4ini.present",
-                "append.append01_aai.present",
-                "append.append02_aai.present",
-                "append.append03_aai.present",
-            ],
+            ["index.sys4ini.present", "append.aai.present"],
             result.Failed.Select(c => c.Id));
         Assert.Equal("缺 SYS4INI.BIN（资源索引）：只有 ALF 没有索引，游戏无法定位任何资源。", result.UserMessage);
     }
@@ -174,7 +162,7 @@ public sealed class GameLibraryTests
         GameDataValidationResult result = GameDataValidator.Validate(dir.Path);
 
         Assert.False(result.Ok);
-        Assert.Equal(41, result.Checks.Count);
+        Assert.Equal(38, result.Checks.Count);
         GameDataCheck only = Assert.Single(result.Failed);
         Assert.Equal("identity.system4.magic", only.Id);
         Assert.Equal("SYSTEM4.BIN 头不是 SYS4438：若头是 SYS4443，那是《魔导巧壳》，请换数据。", result.UserMessage);
