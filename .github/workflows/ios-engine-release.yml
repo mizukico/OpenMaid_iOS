@@ -1,0 +1,207 @@
+name: iOS engine shell (release)
+
+# 引擎壳（不是 spike）：把上游 Godot 工程 + overlay + patches 组成 iOS 导出工程，用 NativeAOT 发布
+# OME.dylib（OME_aot.xcframework 内嵌），无签名归档并打包未签名 .ipa。
+# 约定与 v0.1.x-spike 相同：只交付未签名 IPA；不配证书/profile/DEVELOPMENT_TEAM；部署目标 iOS 27。
+# 手动或打 engine-v* tag 时触发（v* 留给 spike 的发布工作流，两者互不重叠）。
+# 运行环境直连，不写代理（D-003）。
+
+on:
+  push:
+    tags:
+      - "engine-v*"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner 标签（xcode-27 提供 Xcode 27.x / iOS SDK 27.x）"
+        required: true
+        default: "xcode-27"
+      team_id:
+        description: "Apple Team ID 占位（产物不签名，仅 Godot 导出要求非空）"
+        required: true
+        default: "ABCDE12XYZ"
+      bundle_id:
+        description: "Bundle identifier（自签重签后需唯一）"
+        required: true
+        default: "org.openmaid.ome"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-engine-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: publish OME with NativeAOT and package the unsigned engine shell
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
+    timeout-minutes: 180
+
+    steps:
+      # upstream 是 submodule：不取子模块就没有 godot/OME.csproj，引擎壳无从谈起。
+      - name: Check out the repository with upstream
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Read the pinned toolchain from the lock file
+        run: |
+          {
+            echo "DOTNET_VERSION=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['dotnet']['sdk'])")"
+            echo "MIN_IOS_SDK=$(python3 -c "import json;print(json.load(open('tools/ios/versions.lock.json'))['xcode']['minimumIosSdk'])")"
+          } >> "$GITHUB_ENV"
+          echo "pinned .NET SDK: $DOTNET_VERSION, minimum iOS SDK: $MIN_IOS_SDK"
+
+      - name: Set up the pinned .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # NativeAOT 面向 ios-arm64 需要 iOS workload（ilc 的 iOS runtime pack 由它提供）。装上并记录版本，
+      # 让 build-info 可以回指这次到底用了什么。
+      - name: Install the .NET iOS workload (NativeAOT target)
+        run: |
+          dotnet workload list || true
+          dotnet workload install ios || true
+          dotnet workload list
+
+      - name: Toolchain self-proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "runner_label=${{ inputs.runner || 'xcode-27' }}"
+            echo "runner_image=${ImageOS:-unknown}"
+            echo "macos=$(sw_vers -productVersion)"
+            echo "xcode_select=$(xcode-select -p)"
+            xcodebuild -version
+            echo "iphoneos_sdk=$(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "iphoneos_sdk_path=$(xcrun --sdk iphoneos --show-sdk-path)"
+            echo "dotnet=$(dotnet --version)"
+            echo "dotnet_in_upstream=$(cd upstream && dotnet --version)"
+            echo "dotnet_sdks:"
+            dotnet --list-sdks
+            echo "dotnet_workloads:"
+            dotnet workload list || true
+            echo "installed_xcodes:"
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+            echo "upstream_submodule:"
+            git submodule status upstream
+          } | tee toolchain.txt
+          SDK_MAJOR="$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1)"
+          if [ "$SDK_MAJOR" -lt "${MIN_IOS_SDK%%.*}" ]; then
+            echo "::error::runner 的 iOS SDK $SDK_MAJOR 低于部署目标所需的 $MIN_IOS_SDK"
+            exit 1
+          fi
+
+      - name: Cache the pinned Godot editor and templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openmaid-godot
+          key: godot-${{ hashFiles('tools/ios/versions.lock.json') }}
+
+      - name: Fetch Godot 4.7 .NET editor and export templates (verified SHA512)
+        run: bash tools/ios/fetch_godot.sh
+
+      - name: Repository hygiene
+        run: bash tools/ios/check_hygiene.sh
+
+      # 一条命令完成：组工程（stage_engine.sh）→ dotnet build → Godot 导出 → 符号断言 → 无签名归档
+      # → 打包 IPA → build-info.json / ARTIFACTS.txt / nm 输出。
+      - name: Stage the engine project, export it, assert the engine symbols, package the IPA
+        env:
+          TEAM_ID: ${{ inputs.team_id || 'ABCDE12XYZ' }}
+          BUNDLE_ID: ${{ inputs.bundle_id || 'org.openmaid.ome' }}
+        run: |
+          bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts" engine
+
+      - name: Summarise the build
+        if: always()
+        run: |
+          {
+            echo "## iOS engine shell (release)"
+            echo '### toolchain'
+            echo '```'
+            cat toolchain.txt 2>/dev/null || echo "toolchain.txt missing"
+            echo '```'
+            if [ -f artifacts/build-info.json ]; then
+              echo '### build-info'
+              echo '```json'
+              cat artifacts/build-info.json
+              echo '```'
+            fi
+            if [ -f artifacts/ARTIFACTS.txt ]; then
+              echo '### ARTIFACTS.txt'
+              echo '```'
+              cat artifacts/ARTIFACTS.txt
+              echo '```'
+            fi
+            for f in artifacts/symbols/*.txt; do
+              [ -e "$f" ] || continue
+              echo "### $(basename "$f") (godotsharp_game_main_init)"
+              echo '```'
+              grep -E 'godotsharp_game_main_init' "$f" || true
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the IPA, Xcode project, archive, build record and symbol listing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-engine-release-${{ github.run_number }}
+          path: |
+            artifacts/*.ipa
+            artifacts/*.zip
+            artifacts/*.xcarchive
+            artifacts/build-info.json
+            artifacts/ARTIFACTS.txt
+            artifacts/symbols
+            toolchain.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-engine-release-logs-${{ github.run_number }}
+          path: artifacts/logs
+          if-no-files-found: warn
+          retention-days: 30
+
+      # 资产：未签名 IPA + SHA256SUMS.txt + build-info.json + ARTIFACTS.txt + 符号清单。
+      # build-info.json 里的 install 说明只重复 D-005：产物未签名，设备上由用户自签。
+      - name: Publish the unsigned engine shell to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          ( cd artifacts && shasum -a 256 ./*.ipa > SHA256SUMS.txt )
+          cat artifacts/SHA256SUMS.txt
+          cat > release-notes.md <<'EOF'
+          未签名 IPA，需自行重签（SideStore / LiveContainer）。本包是**引擎壳**：Godot 外壳 + OME 引擎
+          （NativeAOT，`OME.dylib` 经 `OME_aot.xcframework` 内嵌），不含任何游戏数据（D-017）。
+
+          引擎入口符号：`godotsharp_game_main_init`，见 `ARTIFACTS.txt` 与同批上传的 `nm-*.txt`。
+          哈希是每轮不同的（`.a`/`.dylib` 内含时间戳），请以本 run 的 `ARTIFACTS.txt` 为准，不要把哈希当恒定量。
+          本次未链入 FFmpeg（媒体线尚未接入 iOS），因此不含 LGPL 重链接材料；接入后按 v0.1.6 的方式同批发布。
+          EOF
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "OpenMaid iOS 引擎壳 $TAG" --notes-file release-notes.md --verify-tag
+          gh release upload "$TAG" \
+            artifacts/*.ipa \
+            artifacts/SHA256SUMS.txt \
+            artifacts/build-info.json \
+            artifacts/ARTIFACTS.txt \
+            artifacts/symbols/*.txt \
+            --clobber
+          gh release edit "$TAG" --notes-file release-notes.md
+          {
+            echo "### Published $TAG"
+            cat artifacts/SHA256SUMS.txt
+            cat artifacts/ARTIFACTS.txt
+          } >> "$GITHUB_STEP_SUMMARY"

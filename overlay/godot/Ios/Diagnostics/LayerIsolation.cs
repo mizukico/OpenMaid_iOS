@@ -29,13 +29,17 @@ public static class LayerIsolation
     {
         ArgumentNullException.ThrowIfNull(root);
         var plain = new List<CanvasItem>();
-        var layers = new List<(int Layer, string Name, CanvasItem Item)>();
+        var layers = new List<(int Layer, string Name, IReadOnlyList<CanvasItem> Items)>();
         foreach (Node child in root.GetChildren())
         {
             switch (child)
             {
                 case CanvasLayer canvasLayer:
-                    layers.Add((canvasLayer.Layer, canvasLayer.Name.ToString(), canvasLayer));
+                    // A CanvasLayer is a Node, not a CanvasItem: it draws nothing itself, its canvas items do,
+                    // and those are what a capture makes visible or not. A layer without one is not a picture.
+                    var items = new List<CanvasItem>();
+                    CollectCanvasItems(canvasLayer, items);
+                    if (items.Count > 0) layers.Add((canvasLayer.Layer, canvasLayer.Name.ToString(), items));
                     break;
                 case CanvasItem canvasItem:
                     plain.Add(canvasItem);
@@ -48,9 +52,19 @@ public static class LayerIsolation
 
         var groups = new List<LayerGroup>(1 + layers.Count);
         if (plain.Count > 0) groups.Add(new LayerGroup(PlainCanvasName, plain));
-        foreach ((int layer, string name, CanvasItem item) in layers)
-            groups.Add(new LayerGroup(string.IsNullOrWhiteSpace(name) ? $"layer{layer}" : name, [item]));
+        foreach ((int layer, string name, IReadOnlyList<CanvasItem> items) in layers)
+            groups.Add(new LayerGroup(string.IsNullOrWhiteSpace(name) ? $"layer{layer}" : name, items));
         return groups;
+    }
+
+    /// <summary>Every canvas item under <paramref name="node"/>, in tree order: what a capture turns on or off.</summary>
+    private static void CollectCanvasItems(Node node, List<CanvasItem> into)
+    {
+        foreach (Node child in node.GetChildren())
+        {
+            if (child is CanvasItem item) into.Add(item);
+            CollectCanvasItems(child, into);
+        }
     }
 
     /// <summary>Make only <paramref name="visible"/> visible among the tree's composite layers.</summary>
@@ -59,17 +73,19 @@ public static class LayerIsolation
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(visible);
         var shown = new HashSet<CanvasItem>(visible.Items);
-        foreach (Node child in root.GetChildren())
-            if (child is CanvasItem item)
-                item.Visible = shown.Contains(item);
+        var items = new List<CanvasItem>();
+        CollectCanvasItems(root, items);
+        foreach (CanvasItem item in items)
+            item.Visible = shown.Contains(item);
     }
 
     /// <summary>Hide every composite layer: the empty composition, which tells a capture apart from a failed one.</summary>
     public static void HideAll(Node root)
     {
-        foreach (Node child in root.GetChildren())
-            if (child is CanvasItem item)
-                item.Visible = false;
+        var items = new List<CanvasItem>();
+        CollectCanvasItems(root, items);
+        foreach (CanvasItem item in items)
+            item.Visible = false;
     }
 
     /// <summary>
@@ -85,9 +101,10 @@ public static class LayerIsolation
         public Restore(Node root)
         {
             ArgumentNullException.ThrowIfNull(root);
-            foreach (Node child in root.GetChildren())
-                if (child is CanvasItem item)
-                    _saved.Add((item, item.Visible));
+            var items = new List<CanvasItem>();
+            CollectCanvasItems(root, items);
+            foreach (CanvasItem item in items)
+                _saved.Add((item, item.Visible));
         }
 
         public void Dispose()
