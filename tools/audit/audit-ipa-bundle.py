@@ -68,8 +68,36 @@ def audit(path: str) -> dict:
     bad_100666 = [i.filename for i in infos if not i.filename.endswith("/")
                   and ((i.external_attr >> 16) & 0xFFFF) == 0o100666]
     row["main_mode"] = "%o" % main_mode
+
+    # A signer walks every nested bundle: one framework/appex without CFBundleIdentifier fails the
+    # whole install (IXErrorDomain 13), so check each of them, not only the main app.
+    nested = {}
+    for n in names:
+        parts = n.split("/")
+        for i, p in enumerate(parts):
+            if p.endswith((".framework", ".appex", ".bundle")):
+                nested["/".join(parts[:i + 1])] = True
+    for bundle in sorted(nested):
+        info = bundle + "/Info.plist"
+        if info not in names:
+            nested[bundle] = "Info.plist MISSING"
+            continue
+        try:
+            p2 = plistlib.loads(z.read(info))
+        except Exception as exc:  # noqa: BLE001
+            nested[bundle] = "unparseable: %s" % exc
+            continue
+        cid = p2.get("CFBundleIdentifier")
+        nested[bundle] = cid if isinstance(cid, str) and cid.strip() else "MISSING/EMPTY"
+    row["nested"] = nested
+    nested_bad = [k for k, v in nested.items() if v in ("MISSING/EMPTY",) or str(v).startswith(("Info.plist", "unparseable"))]
+
     if not main_mode & 0o111:
         row["verdict"] = "不可安装/不可启动：主可执行无 x 位（mode=%o）" % main_mode
+        z.close()
+        return row
+    if nested_bad:
+        row["verdict"] = "不可安装：嵌套 bundle 缺 CFBundleIdentifier（%s）" % ", ".join(nested_bad)
         z.close()
         return row
     if bad_100666:
@@ -101,6 +129,8 @@ def main() -> int:
             print("   %-26s %r" % (k, v))
         if r["notes"]:
             print("   notes   :", r["notes"])
+        for bundle, value in (r.get("nested") or {}).items():
+            print("   nested %-44s id=%r" % (bundle.split("/")[-1], value))
         print("   VERDICT :", r["verdict"])
     print()
     print("RESULT: %s (%d package(s) not installable)" % ("PASS" if bad == 0 else "FAIL", bad))
