@@ -37,6 +37,18 @@ mkdir -p "$STAGE/shell"
 cp -R "$SRC/." "$STAGE/shell/"
 find "$STAGE/shell" -type f | sed "s|$STAGE/||" | sort
 
+# An app icon. Godot's iOS export refuses a project without one ("Export Icons: Invalid icon
+# (icons/settings_58x58): ''", run 46893515258) because it derives every required size from the
+# project icon. The shell carries none of its own, so it borrows the spike's - same product, and it
+# keeps the shell package from being the only installable thing on the phone without an icon.
+if [[ -f "$ROOT/spike/godot/icon.png" ]]; then
+  cp "$ROOT/spike/godot/icon.png" "$STAGE/shell/icon.png"
+  echo "icon.png: copied from spike/godot/icon.png ($(wc -c <"$STAGE/shell/icon.png" | tr -d ' ') bytes)"
+else
+  echo "error: spike/godot/icon.png is missing; the shell export needs an app icon" >&2
+  exit 1
+fi
+
 # The pinned SDK, one level up: `dotnet --version` inside shell/ walks up and finds it.
 "$PY" - "$ROOT/tools/ios/versions.lock.json" "$STAGE/global.json" <<'PY'
 import json, sys
@@ -65,6 +77,18 @@ if setting not in text:
         text += f"\n[rendering]\n\n{setting}\n"
     open(project_path, "w", encoding="utf-8", newline="\n").write(text)
 print("project.godot: textures/vram_compression/import_etc2_astc=true (Godot refuses a phone export without it)")
+
+# The app icon: Godot's iOS export derives every required size from it and refuses the export when it
+# is empty (run 46893515258: "Export Icons: Invalid icon (icons/settings_58x58): ''").
+text = open(project_path, encoding="utf-8").read()
+if 'config/icon=' not in text:
+    if "[application]" in text:
+        head, _, tail = text.partition("[application]")
+        text = head + "[application]\n\nconfig/icon=\"res://icon.png\"" + tail
+    else:
+        text += '\n[application]\n\nconfig/icon="res://icon.png"\n'
+    open(project_path, "w", encoding="utf-8", newline="\n").write(text)
+print("project.godot: config/icon=res://icon.png")
 
 presets = open(preset_path, encoding="utf-8").read()
 if "include_filter=" in presets and re.search(r'^include_filter="Assets/\*\.txt"$', presets, re.MULTILINE):

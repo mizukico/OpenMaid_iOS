@@ -91,6 +91,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--ipa", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--font", help="AGE-EXTEND.TTF from the user's game data (read only)")
+    parser.add_argument("--add", action="append", default=[], metavar="SRC=DEST",
+                        help="extra file to place in the bundle (DEST relative to the .app root); repeatable")
     parser.add_argument("--symbols", help="directory holding nm-engine-*.txt from the base run")
     parser.add_argument("--base-run", default="", help="the GitHub Actions run id the base IPA came from")
     parser.add_argument("--expected-bundle", default="org.openmaid.ome")
@@ -136,6 +138,31 @@ def main(argv: list[str]) -> int:
                 "source": os.path.basename(font_src),
             })
             print(f"  added {FONT_DEST} ({added[-1]['bytes']} B, sha256 {added[-1]['sha256'][:16]}...)")
+
+        for spec in args.add:
+            if "=" not in spec:
+                print(f"error: --add expects SRC=DEST, got {spec!r}", file=sys.stderr)
+                return 1
+            src, dest_rel = spec.split("=", 1)
+            src = os.path.abspath(src)
+            if not os.path.isfile(src):
+                print(f"error: --add source not found: {src}", file=sys.stderr)
+                return 1
+            dest_rel = dest_rel.replace("\\", "/").lstrip("/")
+            if dest_rel == "Info.plist" or dest_rel.endswith("/Info.plist"):
+                print("error: --add may not replace Info.plist; change it deliberately, not as a side effect",
+                      file=sys.stderr)
+                return 1
+            dest = os.path.join(app_root, dest_rel.replace("/", os.sep))
+            os.makedirs(os.path.dirname(dest) or app_root, exist_ok=True)
+            shutil.copyfile(src, dest)
+            added.append({
+                "path": dest_rel,
+                "bytes": os.path.getsize(dest),
+                "sha256": sha256_file(dest),
+                "source": os.path.basename(src),
+            })
+            print(f"  added {dest_rel} ({added[-1]['bytes']} B, sha256 {added[-1]['sha256'][:16]}...)")
 
         # Policies the release notes state, asserted on the staged bundle rather than promised in prose.
         info_path = os.path.join(app_root, "Info.plist")
