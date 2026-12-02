@@ -8,10 +8,18 @@ needs the identity file, the index, every archive the index names, and the index
 count to agree.
 
 Two modes, because hashing 5.2 GiB on a phone is something the user waits for:
-  default   structure only: presence, exact byte sizes, catalog parsing, record counts, and every
-            catalog offset inside the archive it belongs to. Seconds.
-  --deep    adds SHA-256 of the identity file, the index and every archive against the fingerprints
-            recorded for this release. Minutes; use it for "the data may be damaged" cases.
+  default   structure only (38 checks on this release): presence, exact byte sizes, catalog parsing,
+            record counts, every catalog offset inside the archive it belongs to, and the append
+            layers enumerated from the root's *.AAI files (any number, any numbering). Seconds.
+  --deep    adds SHA-256 of the identity file, the index, the six DATA packs and every enumerated
+            append archive against the fingerprints recorded for this release. Minutes; use it for
+            "the data may be damaged" cases.
+
+The structure rules and their ids are the same as the C# GameDataValidator
+(platform/ios/Ome.Platform.Ios/GameLibrary/GameDataValidator.cs), so the two judges agree on the
+same directory. The old Python version pinned APPEND01..03 and the 1767/996/57/888 record counts
+(41 checks); #W76 proved the append layers are discovered, not numbered, so both sides now
+enumerate. See DATA-VALIDATION-2026-12-02.md for the old -> new id mapping.
 
     py -3 tools/audit/validate-game-data.py --data F:\\download\\CKDDM [--deep] [--json out.json]
 
@@ -34,12 +42,9 @@ IDENTITY = "SYSTEM4.BIN"
 INDEX = "SYS4INI.BIN"
 
 BASE_ARCS = ["DATA1.ALF", "DATA2.ALF", "DATA3.ALF", "DATA4.ALF", "DATA5.ALF", "DATA6.ALF"]
-APPENDS = [  # (catalog, archive, records, required)
-    ("APPEND01.AAI", "APPEND01.ALF", 888, True),
-    ("APPEND02.AAI", "APPEND02.ALF", 57, True),
-    ("APPEND03.AAI", "APPEND03.ALF", 996, True),
-    ("APPEND04.AAI", "APPEND04.ALF", 1767, False),
-]
+# The append layers are NOT listed here on purpose: the game mounts every *.AAI it finds in the
+# root, so the validator enumerates them instead of naming APPEND01..04 (same rule as the C#
+# GameDataValidator, which is why the structure layer is 38 items, not 41).
 
 SIZE = {
     "SYSTEM4.BIN": 14400,
@@ -272,47 +277,69 @@ def validate(root: str, deep: bool) -> Report:
         r.add(not bad, "packs.index_offsets",
               "全部记录落在档案范围内" if not bad else "%d 条记录越界，例：%s" % (len(bad), bad[:3]))
 
-    # ---- append catalogs: each mounts its own archive and lists the expected number of scripts
-    for aai, alf, count, required in APPENDS:
-        apath = os.path.join(root, aai)
-        present = file_size(apath) is not None
-        if not present and not required:
-            r.add(True, "append.%s.absent" % aai.lower().replace(".", "_"),
-                  "%s 不存在（可选层：缺它则 v2.0 的 `$4$` 内容不可用）" % aai, required=False)
-            continue
-        if not r.add(present, "append.%s.present" % aai.lower().replace(".", "_"),
-                     "存在" if present else "%s 不存在" % aai, required=required):
-            continue
+    # ---- append layers: every *.AAI in the root, its equally-named .ALF, and its records inside
+    #      that ALF. Nothing is enumerated by number: the game mounts what it finds (upstream
+    #      InstallIntake/Sys4AssetCatalog enumerate every *.AAI), so "APPEND01..04" is a property of
+    #      this release, not of the format — APPEND04 is even a hidden file, and a plain root listing
+    #      includes hidden files. Same rule and same ids as GameDataValidator (C# version, 38 items).
+    try:
+        listing = os.listdir(root)
+    except OSError:
+        listing = []
+    by_lower = {}
+    for entry in listing:
+        by_lower.setdefault(entry.lower(), entry)
+
+    aai_files = sorted((n for n in listing if n.lower().endswith(".aai")), key=str.lower)
+    r.add(len(aai_files) > 0, "append.aai.present",
+          "%d 个 APPEND 索引：%s" % (len(aai_files), ", ".join(aai_files)) if aai_files
+          else "没有任何 *.AAI：v2.0 追加层索引缺失，追加内容不可用")
+
+    append_alf_names = []
+    for aai in aai_files:
+        stem = os.path.splitext(aai)[0].lower()
+        prefix = "append.%s" % stem
+        wanted_alf = os.path.splitext(aai)[0].upper() + ".ALF"
+        alf_actual = by_lower.get(wanted_alf.lower())
+        alf_present = alf_actual is not None
+        if alf_present:
+            append_alf_names.append(alf_actual)
+        r.add(alf_present, "%s.alf.present" % prefix,
+              alf_actual if alf_present else "缺 %s（%s 存在，同名的数据文件不在）" % (wanted_alf, aai))
+
         try:
-            _sig, arcs, records = read_catalog(apath)
+            _sig, arcs, records = read_catalog(os.path.join(root, aai))
         except (ValueError, struct.error) as exc:
-            r.add(False, "append.%s.parses" % aai.lower().replace(".", "_"), "解析失败：%s" % exc)
+            r.add(False, "%s.parses" % prefix, "解析失败：%s" % exc)
             continue
         real = [x for x in records if x[0] != PLACEHOLDER]
-        r.add(arcs == [alf], "append.%s.arcs" % aai.lower().replace(".", "_"), "%s（期望 [%r]）" % (arcs, alf))
-        r.add(len(real) == count, "append.%s.records" % aai.lower().replace(".", "_"),
-              "%d 条（期望 %d）" % (len(real), count))
-        got = file_size(os.path.join(root, alf))
-        r.add(got == SIZE[alf], "append.%s.bytes" % alf.lower().replace(".", "_"),
-              "%s 字节（期望 %d）" % (got, SIZE[alf]) if got is not None else "%s 不存在" % alf)
-        if got:
+        r.add(len(arcs) == 1 and arcs[0].lower() == wanted_alf.lower(), "%s.arcs" % prefix,
+              "%s（期望 [%s]）" % (arcs, wanted_alf))
+        r.add(len(real) > 0, "%s.records" % prefix, "%d 条记录" % len(real))
+        if alf_present:
+            got = file_size(os.path.join(root, alf_actual))
             end = max((off + size for _n, _a, _f, off, size in real), default=0)
-            r.add(end <= got, "append.%s.index_fits" % alf.lower().replace(".", "_"),
-                  "索引最大末端 %d / 档案 %d" % (end, got))
+            r.add(got is not None and end <= got, "%s.index_fits" % prefix,
+                  "索引最大末端 %d / 档案 %s" % (end, got))
 
     # ---- deep: byte identity against the recorded fingerprints. A hash mismatch is a failure in
-    # this mode: --deep is how a caller asks "is this the exact release", not a hint.
+    # this mode: --deep is how a caller asks "is this the exact release", not a hint. Layers added
+    # after this release have no fingerprint yet, so they are noted instead of failed.
     if deep:
-        for name in [IDENTITY, INDEX] + BASE_ARCS + [a for _c, a, _n, _r in APPENDS]:
-            path = os.path.join(root, name)
+        wanted = [IDENTITY, INDEX] + BASE_ARCS + append_alf_names
+        for name in wanted:
+            actual = by_lower.get(name.lower())
             label = "deep.%s.sha256" % name.lower().replace(".", "_")
-            if file_size(path) is None:
+            if actual is None:
                 r.add(False, label, "文件不存在，无法比对哈希")
                 continue
-            got = sha256_of(path)
-            want = SHA256[name]
+            want = SHA256.get(name.upper())
+            if want is None:
+                r.note("%s 不在本发布的指纹表里（新增层），未做哈希比对。" % name)
+                continue
+            got = sha256_of(os.path.join(root, actual))
             r.add(got == want, label,
-                  "%s（期望 %s）" % (got[:16] + "…", want[:16] + "…"))
+                  "%s…（期望 %s…）" % (got[:16] + "…", want[:16] + "…"))
 
     return r
 
