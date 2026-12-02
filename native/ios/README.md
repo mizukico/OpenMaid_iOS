@@ -15,6 +15,7 @@
 | `MEDIA-REQUIREMENTS.md` | 组件白名单的实测依据（游戏实际片源是什么编码，为什么不含 mpeg2video） |
 | `AGF-DECODE-NOTES.md` | 图片（ACGF）解码：复用上游纯托管解码器的约束 + 12 条 RGBA 哈希回归向量 |
 | `MOVIE-CONTRACT-NOTES.md` | 影片（MPEG-PS）播放契约：9 个 shim 符号调用顺序、帧/音频格式、音画同步责任、验收向量口径 |
+| `DEVICE-SAMPLES-NOTES.md` | 真机验收抽样集：12 个样本覆盖全部播放路径，三级判定与失败三分法 |
 | `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact；`workflow_dispatch` 时另外对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
 
 ## 工具链口径
