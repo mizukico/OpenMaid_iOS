@@ -97,6 +97,8 @@ public sealed class PerformanceCounters
     /// <summary>Texture upload limit for a 1024×576 picture (p95).</summary>
     public const double TextureUploadP95Ms = 60.0;
 
+    private Func<CacheStats>? _resourceCache;
+
     /// <summary>The largest physical-memory reading seen, in bytes.</summary>
     public long PeakMemoryBytes { get; private set; }
 
@@ -131,15 +133,27 @@ public sealed class PerformanceCounters
     /// <summary>Whether the peak memory is inside the conservative ceiling.</summary>
     public bool MemoryWithinBudget => PeakMemoryBytes <= PeakMemoryCeilingBytes;
 
+    /// <summary>The resource cache's counters, when the host attached one; null otherwise.</summary>
+    public CacheStats? ResourceCacheStats => _resourceCache?.Invoke();
+
+    /// <summary>
+    /// Attaches the resource cache's numbers to the line. Appended at the end so a reader of the older fields is unaffected.
+    /// </summary>
+    /// <param name="stats">Returns the cache's current counters; null detaches.</param>
+    public void AttachResourceCache(Func<CacheStats>? stats) => _resourceCache = stats;
+
     /// <summary>The one machine-readable line the log carries.</summary>
     public string Summary()
     {
         double memMb = PeakMemoryBytes / 1_000_000.0;
-        return $"mem_peak_mb={memMb:0.0} frame_p95_ms={FrameTimesMs.Percentile(95):0.###} "
-               + $"decode_p95_ms={DecodeTimesMs.Percentile(95):0.###} tex_p50_ms={TextureUploadMs.Percentile(50):0.###} "
-               + $"tex_p95_ms={TextureUploadMs.Percentile(95):0.###} "
-               + $"frames={FrameTimesMs.Count} decodes={DecodeTimesMs.Count} textures={TextureUploadMs.Count} "
-               + $"mem_budget_mb={PeakMemoryCeilingBytes / 1_000_000} {Verdict()}";
+        string line = $"mem_peak_mb={memMb:0.0} frame_p95_ms={FrameTimesMs.Percentile(95):0.###} "
+                      + $"decode_p95_ms={DecodeTimesMs.Percentile(95):0.###} tex_p50_ms={TextureUploadMs.Percentile(50):0.###} "
+                      + $"tex_p95_ms={TextureUploadMs.Percentile(95):0.###} "
+                      + $"frames={FrameTimesMs.Count} decodes={DecodeTimesMs.Count} textures={TextureUploadMs.Count} "
+                      + $"mem_budget_mb={PeakMemoryCeilingBytes / 1_000_000} {Verdict()}";
+        // New fields go last: the tokens above keep their positions for anything that already parses them.
+        if (_resourceCache?.Invoke() is { } cache) line += " " + cache.Fields("res");
+        return line;
     }
 
     /// <summary>The pass/fail part, naming every number that is over its budget.</summary>

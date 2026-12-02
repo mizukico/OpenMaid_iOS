@@ -22,6 +22,16 @@
     <InternalsVisibleTo Include="Ome.Platform.Ios.Tests" />
   </ItemGroup>
 
+  <!-- The frontend's ResourceProvider (W115) declares IResourceCache. When that file is in the tree, ResourceCache declares
+       that interface too and the compiler checks conformance; on this branch alone the interface does not exist yet, so the
+       declaration is skipped and the two methods (TryGet/Put) are still the contract. Nothing else changes with the merge. -->
+  <PropertyGroup>
+    <OmeHasResourceProvider Condition="Exists('$(MSBuildThisFileDirectory)Assets\ResourceProvider.cs')">true</OmeHasResourceProvider>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OmeHasResourceProvider)' == 'true'">
+    <DefineConstants>$(DefineConstants);OME_RESOURCE_PROVIDER_PRESENT</DefineConstants>
+  </PropertyGroup>
+
   <!-- The diagnostics build stamp (内部文档 DIAGNOSTICS-SCHEMA.md（本仓库不含文档） §2): the git commit, the build time in UTC and the
        channel, embedded as build-stamp.txt so the app can quote them without reflection (an AOT/trimmed build may drop
        attributes; a manifest resource cannot be dropped).

@@ -29,8 +29,15 @@ public static class PerformanceReporter
 
     private static DateTimeOffset _lastLogged = DateTimeOffset.MinValue;
 
-    /// <summary>The counters the whole app shares.</summary>
-    public static PerformanceCounters Counters { get; } = new();
+    /// <summary>The counters the whole app shares; the resource cache's numbers ride on its line.</summary>
+    public static PerformanceCounters Counters { get; } = CreateCounters();
+
+    private static PerformanceCounters CreateCounters()
+    {
+        var counters = new PerformanceCounters();
+        counters.AttachResourceCache(ResourceCache.Default.Stats);
+        return counters;
+    }
 
     /// <summary>Takes one memory reading into the peak.</summary>
     public static void SampleMemory() => Counters.ObserveMemory(ReadMemoryBytes());
