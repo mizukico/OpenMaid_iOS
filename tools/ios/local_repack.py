@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -88,7 +89,17 @@ def run_gates(ipa_path: str, allow_failures: bool) -> tuple[list[dict], int]:
                    or line.strip().startswith("VERDICT:")]
         text = summary[-1] if summary else f"{label}: no summary line (exit {proc.returncode})"
         print(text)
-        records.append({"tool": rel_path, "exitCode": proc.returncode, "summary": text})
+        # The audit's contract (ENGINE-v0.2.2-VERIFY §6): a record an auditor can reproduce - which
+        # tool (by hash), the exact command, the counts it printed, and the real exit code.
+        counts = {key: int(value) for value, key in re.findall(r"(\d+)\s+(PASS|FAIL|WARN|N/A)", text)}
+        records.append({
+            "tool": rel_path,
+            "toolSha256": sha256_file(script),
+            "command": " ".join(cmd),
+            "counts": counts,
+            "exitCode": proc.returncode,
+            "summary": text,
+        })
         if proc.returncode != 0:
             if waivable and allow_failures:
                 print(f"note: {label} reported FAIL and was allowed: see build-info.localRepack.verification")
