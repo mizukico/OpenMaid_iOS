@@ -103,8 +103,10 @@ class Smoke:
             arguments.append(f"--import-source={junk}")
 
         try:
+            # Godot writes UTF-8; decoding with the host locale (GBK on a Chinese Windows) would lose the run's
+            # Chinese messages — and with them the very lines this gate asserts on.
             completed = subprocess.run(arguments, cwd=str(SHELL), capture_output=True, text=True,
-                                       timeout=self.timeout)
+                                       encoding="utf-8", errors="replace", timeout=self.timeout)
         except subprocess.TimeoutExpired:
             self.check(f"{key} finished", False, f"timeout after {self.timeout}s")
             return
@@ -218,7 +220,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
-    parser.add_argument("--case", default="ABC", help="which cases to run, e.g. A or BC")
+    parser.add_argument("--case", default="ABCD", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
     arguments = parser.parse_args()

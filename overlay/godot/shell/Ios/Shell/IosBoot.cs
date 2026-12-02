@@ -229,7 +229,7 @@ public partial class IosBoot : Control
     /// </summary>
     private void SmokeImport()
     {
-        string? source = ArgumentValue(OS.GetCmdlineUserArgs(), "--import-source");
+        string? source = FlagValue("--import-source");
         if (source is null)
         {
             return;
@@ -346,6 +346,21 @@ public partial class IosBoot : Control
         {
             ShellUi.ShowFatal(this, "IosBoot.StartEngine", error);
         }
+    }
+
+    /// <summary>The value of a <c>--flag=value</c> argument (the form the smoke switches use), or null.</summary>
+    private static string? FlagValue(string flag)
+    {
+        foreach (string argument in OS.GetCmdlineUserArgs())
+        {
+            if (argument.StartsWith(flag + "=", StringComparison.Ordinal))
+            {
+                string value = argument[(flag.Length + 1)..];
+                return string.IsNullOrWhiteSpace(value) ? null : value;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The value of <c>--flag value</c>, as the engine's own argument reader takes it.</summary>

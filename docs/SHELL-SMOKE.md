@@ -39,8 +39,9 @@ Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.
 | case | command line | proves |
 |------|--------------|--------|
 | A | (default) | the boot page runs with whatever font the host has; empty `Documents` stops on the import guidance |
-| B | `--font-none` | the "no CJK font at all" state: the ASCII guidance is shown, `hint=font-missing-cjk`, nothing throws |
+| B | `--font-none` | the "no CJK font at all" state: the ASCII guidance is shown, `hint=font-missing-cjk`, `sys=none`, nothing throws |
 | C | `--font-file=<Noto Sans SC>` | an explicit font file resolves and is named in `font=` / `src=` |
+| D | `--import-source=<not game data>` | the import entry exists and refuses a folder that is not game data (`[smoke] import=rejected message=…`) |
 
 All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
 page instead of crashing.
