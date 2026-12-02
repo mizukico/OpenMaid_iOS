@@ -63,5 +63,16 @@ public sealed class IosDiagnosticsHost : IDiagnosticsHost
     /// <summary>The host for this process's session, or null when diagnostics are off.</summary>
     public static IosDiagnosticsHost? Create()
         => IosHost.Diagnostics is { } session ? new IosDiagnosticsHost(session) : null;
+
+    /// <summary>
+    /// Hands this process's host to the frontend's deferred seam (<c>IosDiagnosticsBootstrap.RegisterHost</c>).
+    /// </summary>
+    /// <remarks>
+    /// The frontend's <c>Main._Ready</c> only wires the triggers (<c>IosDiagnosticsBootstrap.TryEnable</c>), and a
+    /// capture asks for the host when a trigger fires, so this registration and <c>_Ready</c> need no ordering. Call it
+    /// once the diagnostics session exists — <see cref="IosHost.Start"/> does. With diagnostics disabled the
+    /// registration is null, which makes later captures refuse instead of writing into a guessed directory.
+    /// </remarks>
+    public static void Register() => IosDiagnosticsBootstrap.RegisterHost(Create());
 }
 #endif
