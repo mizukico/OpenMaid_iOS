@@ -118,6 +118,33 @@ public sealed class DiagnosticsSessionTests
     }
 
     [Fact]
+    public void ThePackageAndItsLogSitAtTheFilesAppVisiblePath()
+    {
+        using var fixture = new DiagnosticsFixture();
+        string[] logs;
+        string root;
+        using (DiagnosticsSession session = fixture.Session())
+        {
+            // The path is fixed rather than configurable per build, because a support request tells the user to drag
+            // exactly "Documents/OpenMaidLogs" out of the Files app: a rename would make that instruction false while
+            // every other assertion still passed.
+            string folder = Path.Combine(fixture.Layout.DocumentsRoot, "OpenMaidLogs");
+            Assert.Equal(Path.Combine(folder, "Diagnostics"), session.Root);
+            Assert.Equal(Path.Combine(folder, "exports"), session.ExportDirectory);
+
+            // The log a user is told to hand over is the one inside that folder, not the app-private copy under Library.
+            session.Log.Write(LogLevel.Info, "test", "visible-log-line");
+            root = session.Root;
+            logs = Directory.GetFiles(root, "log-*.txt");
+            Assert.Single(logs);
+        }
+
+        // The writer holds the file open (Windows refuses a second reader), so the content is checked after the session
+        // closed it; closing writes nothing away, which is the point.
+        Assert.Contains("visible-log-line", File.ReadAllText(logs[0]), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AttachingAGameRewritesTheDataLine()
     {
         using var fixture = new DiagnosticsFixture();
