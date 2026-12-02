@@ -221,6 +221,59 @@ public static class IosHost
     public static void RecordAssertion(string message) => Diagnostics?.RecordAssertion(message);
 
     /// <summary>
+    /// Resolves what startup should do: start the engine on the installed game, stay on a "no data" screen, or fail with a
+    /// reason. It never throws for missing data — an exception here used to abort the process before any UI existed
+    /// (audit #W152 H1).
+    /// </summary>
+    /// <param name="gameId">The game the caller wants, or null to use <c>--game</c> and then the only install.</param>
+    /// <param name="commandLine">Godot's user arguments, read for <c>--game &lt;id&gt;</c>.</param>
+    /// <returns>The decision, with its sentence and its log line; the log line is written before returning.</returns>
+    public static StartupDecision ResolveStartup(string? gameId, IReadOnlyList<string> commandLine)
+    {
+        ArgumentNullException.ThrowIfNull(commandLine);
+        IosPlatform platform = Platform ?? Start();
+
+        string gamesFolder = platform.Layout.Folder(SandboxFolder.Games);
+        bool gamesFolderExists = Directory.Exists(gamesFolder);
+        string[] installed = gamesFolderExists
+            ? Directory.EnumerateDirectories(gamesFolder).Select(Path.GetFileName).OfType<string>().ToArray()
+            : [];
+
+        string? requested = gameId is { Length: > 0 } named ? named : GameIdFrom(commandLine);
+        string? resolved = requested ?? (installed.Length == 1 ? installed[0] : null);
+        string gameRoot = resolved is null ? Path.Combine(gamesFolder, "arterial") : platform.Layout.GamePath(resolved);
+        string dataRoot = resolved is null ? "" : platform.Layout.ProfilePath(resolved);
+
+        bool catalogPresent = false;
+        string? failure = null;
+        string? failureType = null;
+        if (resolved is not null)
+        {
+            try
+            {
+                IosLaunchPlan.RequireGameRoot(platform.Layout, resolved, platform.Names);
+                catalogPresent = true;
+            }
+            catch (GameNotInstalledException)
+            {
+                catalogPresent = false;   // "the data is not imported yet", not a fault
+            }
+            catch (Exception error)
+            {
+                // Anything else is a real failure: report it, do not swallow it and do not start the engine on a guess.
+                failure = error.Message;
+                failureType = error.GetType().Name;
+            }
+        }
+
+        var facts = new StartupFacts(gamesFolder, gamesFolderExists, installed, requested, catalogPresent,
+                                     resolved, gameRoot, dataRoot, failure, failureType);
+        StartupDecision decision = StartupResolver.Decide(facts);
+        platform.Log.Write(decision.CanStart ? LogLevel.Info : LogLevel.Warning, "startup", decision.LogLine);
+        return decision;
+    }
+
+    /// <summary>
     /// The launch arguments for the single game this build plays: <c>--game-root</c> and <c>--data-root</c> from the
     /// sandbox, never a working-directory or executable-folder search.
     /// </summary>
