@@ -13,6 +13,7 @@
 | `link-manifest.py` | 从发布 tarball 里读出符号/组件/Mach-O 事实（LLVM 工具即可，任意平台），生成链接清单 |
 | `published-relink-check.sh` | 对**已发布**的 tarball 做一次重链接 + 5 条 grep 硬断言（macOS） |
 | `MEDIA-REQUIREMENTS.md` | 组件白名单的实测依据（游戏实际片源是什么编码，为什么不含 mpeg2video） |
+| `AGF-DECODE-NOTES.md` | 图片（ACGF）解码：复用上游纯托管解码器的约束 + 12 条 RGBA 哈希回归向量 |
 | `.github/workflows/ios-ffmpeg.yml` | 在 `xcode-27` runner 上跑上面三步并上传 artifact；`workflow_dispatch` 时另外对某个 release 的 tarball 产出符号清单并复跑发布态链接冒烟 |
 
 ## 工具链口径
