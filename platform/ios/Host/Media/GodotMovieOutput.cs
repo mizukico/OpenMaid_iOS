@@ -65,18 +65,21 @@ public sealed class GodotAudioSink : IAudioSink
     private AudioStreamGeneratorPlayback? _playback;
     private Vector2[] _scratch = [];
 
-    /// <summary>Prepares <paramref name="player"/> with a generator at the movie's sample rate.</summary>
+    /// <summary>Prepares <paramref name="player"/> with a generator at the movie's own sample rate.</summary>
     /// <param name="player">The host's audio player node; its stream is replaced.</param>
-    /// <param name="sampleRate">The movie's sample rate (44100 for the target data).</param>
+    /// <param name="sampleRate">
+    /// The rate <c>ome_movie_open</c> reported: 44,100 for 《创刻的脉动》, 48,000 for 《魔导巧壳》's tracks. It is used as the
+    /// generator's mix rate — a constant here would resample 48 kHz content and drift against the audio master clock.
+    /// </param>
     public GodotAudioSink(AudioStreamPlayer player, int sampleRate)
     {
         ArgumentNullException.ThrowIfNull(player);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
+        MovieAudioFormat format = MovieAudioFormat.ForMovie(sampleRate);
         _player = player;
-        _sampleRate = sampleRate;
+        _sampleRate = format.SampleRate;
         _player.Stream = new AudioStreamGenerator
         {
-            MixRate = sampleRate,
+            MixRate = format.MixRate,
             BufferLength = GeneratorBufferSeconds,
         };
     }

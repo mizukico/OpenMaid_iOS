@@ -98,6 +98,7 @@ public sealed class PerformanceCounters
     public const double TextureUploadP95Ms = 60.0;
 
     private Func<CacheStats>? _resourceCache;
+    private Func<ResourceSourceStats>? _resourceProvenance;
 
     /// <summary>The largest physical-memory reading seen, in bytes.</summary>
     public long PeakMemoryBytes { get; private set; }
@@ -142,6 +143,13 @@ public sealed class PerformanceCounters
     /// <param name="stats">Returns the cache's current counters; null detaches.</param>
     public void AttachResourceCache(Func<CacheStats>? stats) => _resourceCache = stats;
 
+    /// <summary>
+    /// Attaches the read-provenance counters (loose vs archive). Also appended at the end: this field set grew after the
+    /// cache's, and a reader of the older tokens keeps working.
+    /// </summary>
+    /// <param name="stats">Returns the provenance counters; null detaches.</param>
+    public void AttachResourceProvenance(Func<ResourceSourceStats>? stats) => _resourceProvenance = stats;
+
     /// <summary>The one machine-readable line the log carries.</summary>
     public string Summary()
     {
@@ -153,6 +161,7 @@ public sealed class PerformanceCounters
                       + $"mem_budget_mb={PeakMemoryCeilingBytes / 1_000_000} {Verdict()}";
         // New fields go last: the tokens above keep their positions for anything that already parses them.
         if (_resourceCache?.Invoke() is { } cache) line += " " + cache.Fields("res");
+        if (_resourceProvenance?.Invoke() is { } provenance) line += " " + provenance.Fields();
         return line;
     }
 
