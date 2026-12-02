@@ -165,6 +165,17 @@ public static class IosHost
     public static void ReportPrologueCheckpoint(PrologueCheckpoint checkpoint, bool ok, string? detail = null)
         => Prologue?.Checkpoint(checkpoint, ok, detail);
 
+    /// <summary>
+    /// Observes the prologue's <c>audio-start</c> beat and reports it: the movie sink's heard time or the mixer's master-bus
+    /// peak must prove sound, otherwise the beat is reported as unproven rather than as a pass.
+    /// </summary>
+    /// <param name="movieSink">The movie sink in use, when the prologue's sound is a movie's.</param>
+    /// <param name="busName">The mixer bus the game's sound goes through (default <c>Master</c>).</param>
+    /// <returns>Whether sound was observed, and the evidence line.</returns>
+    public static Ome.Platform.Ios.Diagnostics.AudioStartProbe.Evidence ProbeAudioStart(
+        Ome.Platform.Ios.Media.IAudioSink? movieSink = null, string busName = "Master")
+        => AudioStartProbeHost.Probe(movieSink, busName);
+
     /// <summary>Attaches the imported game's identity to <c>build.txt</c> (e.g. <c>SYS4438/v2.00/APPEND01-03</c>).</summary>
     public static void AttachGame(string dataVersion) => Diagnostics?.AttachGame(dataVersion);
 

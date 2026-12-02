@@ -118,7 +118,10 @@ public static class PrologueTraceHost
                 case TraceEventKind.CallScript when _armed && !_jumpLogged:
                     _jumpLogged = true;
                     _armed = false;
-                    trace.Jump(e.Name, e.Id);
+                    // A call-script dispatch is what this seam sees; that it read global 1481 is the audit's static
+                    // finding, not something this event proves (W135), so the attribution says so and the target stands
+                    // on its own.
+                    trace.Jump(e.Name, e.Id, from: "call-script");
                     break;
                 case TraceEventKind.FrameEnter when e.Cause == FrameCause.CallScript:
                     if (e.Name is { Length: > 0 } script)

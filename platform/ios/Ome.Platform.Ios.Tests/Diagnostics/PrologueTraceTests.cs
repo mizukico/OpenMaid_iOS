@@ -23,11 +23,36 @@ public sealed class PrologueTraceTests
     {
         PrologueTrace trace = Trace(out List<Line> lines);
 
-        Assert.True(trace.Jump("SC0000.BIN", 0x5));
+        Assert.True(trace.Jump("SC0000.BIN", 0x5, from: "global:1481"));
 
         Assert.Equal("session=S1 jump target=SC0000.BIN from=global:1481 id=0x5", lines[0].Text);
         Assert.Equal(LogLevel.Info, lines[0].Level);
         Assert.True(trace.JumpLogged);
+    }
+
+    [Fact]
+    public void AShellThatCannotAttributeTheJumpWritesTheTargetAlone()
+    {
+        // W135: Godot exposes the script entry (GodotTraceSink.LatestStep) but not the call-script id, so the line carries
+        // the target and nothing invented.
+        PrologueTrace trace = Trace(out List<Line> lines);
+
+        Assert.True(trace.Jump("SC0000.BIN"));
+
+        Assert.Equal("session=S1 jump target=SC0000.BIN", lines[0].Text);
+        Assert.DoesNotContain("from=", lines[0].Text);
+        Assert.DoesNotContain("id=", lines[0].Text);
+    }
+
+    [Fact]
+    public void AVMDispatchedCallScriptSaysSoInsteadOfClaimingGlobal1481()
+    {
+        PrologueTrace trace = Trace(out List<Line> lines);
+
+        trace.Jump("SC0000.BIN", 0x5, from: "call-script");
+
+        Assert.Contains("from=call-script id=0x5", lines[0].Text);
+        Assert.DoesNotContain("global:1481", lines[0].Text);
     }
 
     [Fact]
@@ -37,7 +62,7 @@ public sealed class PrologueTraceTests
 
         Assert.False(trace.Jump(null));
 
-        Assert.Equal("session=S1 jump target=unresolved from=global:1481", lines[0].Text);
+        Assert.Equal("session=S1 jump target=unresolved", lines[0].Text);
         Assert.Contains("target=unresolved", lines[0].Text);
     }
 

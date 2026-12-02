@@ -23,7 +23,10 @@
   <ItemGroup>
     <!-- The Godot-side glue is the host's file but the platform layer's source: it is linked into the game assembly so
          that whoever stages the Godot project adds one import line instead of maintaining a copy. -->
-    <Compile Include="$(OmePlatformIosDirectory)Host\*.cs" Link="Platform\%(Filename)%(Extension)" />
+    <!-- Recursive: Host/ has subfolders (Media/), and a flat glob silently left the Godot output sinks uncompiled
+         (found while wiring the audio-start probe, #W135). -->
+    <Compile Include="$(OmePlatformIosDirectory)Host\**\*.cs"
+             Link="Platform\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

@@ -82,15 +82,23 @@ public sealed class PrologueTrace
     /// Logs the jump's real target. <paramref name="targetScript"/> null means the engine reported an unresolved call-script
     /// id, which is itself the answer to "where does TITLE go".
     /// </summary>
+    /// <remarks>
+    /// <b>Optional attribution.</b> <c>from=</c> is only written when the observation knows where the jump came from: a
+    /// shell that can only see the script entry (Godot's <c>GodotTraceSink.LatestStep</c>) writes the target alone, and a
+    /// reader must not treat the missing field as a failure. When the caller does know — the VM dispatched a call-script
+    /// for global 1481 — it passes <c>from: "global:1481"</c>.
+    /// </remarks>
     /// <param name="targetScript">The script the VM actually entered, or null when it could not resolve one.</param>
     /// <param name="callId">The call-script id the VM dispatched, when known.</param>
+    /// <param name="from">The attribution, e.g. <c>global:1481</c>; null writes no <c>from=</c> field.</param>
     /// <returns>Whether a target was resolved.</returns>
-    public bool Jump(string? targetScript, long? callId = null)
+    public bool Jump(string? targetScript, long? callId = null, string? from = null)
     {
         JumpLogged = true;
         string id = callId is null ? "" : $" id=0x{callId.Value:x}";
+        string attribution = string.IsNullOrWhiteSpace(from) ? "" : $" from={from}";
         string target = string.IsNullOrWhiteSpace(targetScript) ? "unresolved" : targetScript;
-        Write(LogLevel.Info, $"session={Session} jump target={target} from=global:{JumpGlobal}{id}");
+        Write(LogLevel.Info, $"session={Session} jump target={target}{attribution}{id}");
         return !string.IsNullOrWhiteSpace(targetScript);
     }
 
