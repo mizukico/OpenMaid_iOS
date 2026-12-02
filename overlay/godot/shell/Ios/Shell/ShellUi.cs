@@ -154,6 +154,12 @@ internal static class ShellUi
         return label;
     }
 
+    /// <summary>How many pages have thrown since the process started; a smoke run counts them.</summary>
+    public static int FailureCount { get; private set; }
+
+    /// <summary>The page that threw last (<c>&lt;page&gt;._Ready</c>), for a report.</summary>
+    public static string LastFailureWhere { get; private set; } = "";
+
     /// <summary>
     /// Runs a page's setup; on failure, shows the ASCII error page instead of leaving the screen blank. A page that
     /// throws cannot take the rest of the shell down with it.
@@ -172,6 +178,8 @@ internal static class ShellUi
         }
         catch (Exception error)
         {
+            FailureCount++;
+            LastFailureWhere = where;
             ShowFatal(page, where, error);
             return false;
         }

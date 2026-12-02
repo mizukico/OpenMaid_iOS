@@ -37,6 +37,7 @@ public partial class IosBoot : Control
     private Label _status = null!;
     private RichTextLabel _detail = null!;
     private Label _selfCheck = null!;
+    private int _smokePages;
 
     public override void _Ready()
     {
@@ -93,6 +94,12 @@ public partial class IosBoot : Control
             return;
         }
 
+        if (IsSmoke())
+        {
+            RunSmoke(screen, engineShipped, dataReady);
+            return;
+        }
+
         var lines = new List<string>
         {
             $"壳：{ProjectSettings.GetSetting("application/config/name").AsString()}"
@@ -131,11 +138,80 @@ public partial class IosBoot : Control
     }
 
     /// <summary>
+    /// The headless smoke run (<c>--smoke</c>): prove the boot page built and every page can be instantiated and run its
+    /// <c>_Ready</c>, then quit with a code the driver reads. It runs the same code a device run does — nothing is
+    /// stubbed inside the pages — only the Documents directory is pointed at a throwaway path and the font may be named
+    /// with <c>--font-file=</c>, so a package with no fonts can be exercised too.
+    /// </summary>
+    /// <param name="screen">What the library scan found (empty in the no-data case).</param>
+    /// <param name="engineShipped">Whether <c>Main.tscn</c> is in the package.</param>
+    /// <param name="dataReady">Whether <c>--game-root</c> names an install.</param>
+    private void RunSmoke(LibraryScreenModel screen, bool engineShipped, bool dataReady)
+    {
+        _status.Text = Say("还没有游戏数据", "SHELL OK: no game data yet (this is normal)");
+        bool asciiGuidance = !ShellTheme.HasCjk;
+        _detail.Text = asciiGuidance ? ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory()) : screen.Guidance;
+        // The guidance lives in a RichTextLabel, which a headless log cannot see: print which form was chosen (and the
+        // ASCII form itself) so the smoke run can assert that a font-less package still explains what to do.
+        GD.Print(asciiGuidance
+            ? $"[smoke] guidance=ascii text={ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory()).Replace('\n', ' ')}"
+            : "[smoke] guidance=cjk");
+        GD.Print($"[smoke] boot-page ok engine={(engineShipped ? "yes" : "no")} "
+                 + $"data={(dataReady ? "root" : "none")} games={screen.Entries.Count}");
+
+        string[] pages = ["GameLibrary", "FontCoverage", "Preview", "Settings"];
+        foreach (string page in pages)
+        {
+            string path = $"res://{page}.tscn";
+            int failuresBefore = ShellUi.FailureCount;
+            try
+            {
+                if (!ResourceLoader.Exists(path))
+                {
+                    GD.Print($"[smoke] page={page} missing ({path})");
+                    continue;
+                }
+
+                PackedScene scene = GD.Load<PackedScene>(path);
+                Node instance = scene.Instantiate();
+                AddChild(instance);
+                RemoveChild(instance);
+                instance.QueueFree();
+
+                if (ShellUi.FailureCount != failuresBefore)
+                {
+                    GD.PrintErr($"[smoke] page={page} failed at {ShellUi.LastFailureWhere}");
+                    continue;
+                }
+
+                _smokePages++;
+                GD.Print($"[smoke] page={page} ok");
+            }
+            catch (Exception error)
+            {
+                GD.PrintErr($"[smoke] page={page} threw {error.GetType().Name}: {error.Message}");
+            }
+        }
+
+        GD.Print($"[smoke] pages={_smokePages}/{pages.Length}");
+        CallDeferred(nameof(FinishSmoke));
+    }
+
+    /// <summary>Ends the smoke run with 0 only when all four pages loaded; the driver also checks the log lines.</summary>
+    private void FinishSmoke()
+    {
+        GD.Print($"[smoke] done pages={_smokePages}/4");
+        GetTree().Quit(_smokePages == 4 ? 0 : 3);
+    }
+
+    /// <summary>Whether this process was started for the headless smoke run.</summary>
+    private static bool IsSmoke() => Array.IndexOf(OS.GetCmdlineUserArgs(), "--smoke") >= 0;
+
+    /// <summary>
     /// Four pages the first device build must carry, each with an ASCII token so the row is navigable even when no font
     /// can draw Chinese. The engine, when it starts, hides the whole shell UI, so these never overlap the game.
     /// </summary>
-    private HBoxContainer Navigation()
-    {
+    private HBoxContainer Navigation()    {
         var row = new HBoxContainer { Name = "Navigation" };
         row.AddThemeConstantOverride("separation", 8);
         row.AddChild(ShellUi.Button("[Games]", "游戏库", () => SwitchTo("res://GameLibrary.tscn")));

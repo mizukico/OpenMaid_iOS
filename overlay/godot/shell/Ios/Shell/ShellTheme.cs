@@ -190,13 +190,28 @@ internal static class ShellTheme
 
     private static Font Resolve()
     {
-        Font? bundled = FindBundled();
+        // A smoke switch, not a product path: on a development host the system font always resolves a hanzi, so the
+        // device's "no CJK anywhere" state can only be exercised by deciding it. The font object is still a working
+        // SystemFont (Latin draws), and only the decision is forced.
+        if (HasArgument("--font-none"))
+        {
+            _source = "none (simulated by --font-none)";
+            _hasCjk = false;
+            return NewSystemFont();
+        }
+
+        Font? bundled = FindBundled(out string bundledSource);
         Font? embedded = bundled is null ? TryEmbeddedEngineFont() : null;
         Font system = NewSystemFont();
         bool systemHasCjk = SafeHasCjk(system);
 
         FontChoice choice = FontSourcePolicy.Decide(bundled is not null, embedded is not null, systemHasCjk);
-        _source = choice.Detail;
+        _source = choice.Source switch
+        {
+            FontSource.Bundled => bundledSource,
+            FontSource.Embedded => "OME.Assets.NotoSansJP-Regular.otf",
+            _ => choice.Detail,
+        };
         _hasCjk = choice.HasCjk;
         return choice.Source switch
         {
@@ -206,18 +221,68 @@ internal static class ShellTheme
         };
     }
 
-    private static Font? FindBundled()
+    /// <summary>Finds the first usable bundled font; an explicit <c>--font-file=&lt;path&gt;</c> wins over the candidates.</summary>
+    private static Font? FindBundled(out string source)
     {
+        source = "bundled";
+        if (FontOverride() is { Length: > 0 } explicitPath)
+        {
+            Font? explicitFont = TryLoad(explicitPath);
+            if (explicitFont is not null && SafeHasCjk(explicitFont))
+            {
+                source = explicitPath;
+                return explicitFont;
+            }
+        }
+
         foreach (string path in BundledCandidates)
         {
             Font? bundled = TryLoad(path);
             if (bundled is not null && SafeHasCjk(bundled))
             {
+                source = path;
                 return bundled;
             }
         }
 
         return null;
+    }
+
+    /// <summary>The <c>--font-file=&lt;path&gt;</c> argument: a font a caller (a smoke run, a debug build) names directly.</summary>
+    private static string? FontOverride()
+    {
+        try
+        {
+            foreach (string argument in OS.GetCmdlineUserArgs())
+            {
+                if (argument.StartsWith("--font-file=", StringComparison.Ordinal))
+                {
+                    string path = argument["--font-file=".Length..];
+                    return string.IsNullOrWhiteSpace(path) ? null : path;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // A command line that cannot be read means no override.
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether a bare argument is present on the command line.</summary>
+    /// <param name="flag">The argument, e.g. <c>--font-none</c>.</param>
+    /// <returns>Whether it is there.</returns>
+    private static bool HasArgument(string flag)
+    {
+        try
+        {
+            return Array.IndexOf(OS.GetCmdlineUserArgs(), flag) >= 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static bool SafeHasCjk(Font font)
@@ -274,20 +339,38 @@ internal static class ShellTheme
                 }
             }
 
-            // A raw file inside the package (the export's include_filter) or a real file (user://, a loose res:// in a
-            // development run): read the bytes and hand them to a FontFile, which needs no import step.
-            Godot.FileAccess? packed = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read);
-            if (packed is not null)
+            bool virtualPath = path.StartsWith("res://", StringComparison.Ordinal)
+                               || path.StartsWith("user://", StringComparison.Ordinal);
+            if (virtualPath)
             {
-                byte[] bytes = packed.GetBuffer((long)packed.GetLength());
-                packed.Close();
-                return new FontFile { Data = bytes };
+                // FileExists answers without printing an engine error for a missing path, which keeps a package with no
+                // fonts from filling the log with ERROR lines that look like a failure.
+                if (!Godot.FileAccess.FileExists(path))
+                {
+                    return null;
+                }
+
+                Godot.FileAccess? packed = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read);
+                if (packed is not null)
+                {
+                    byte[] packedBytes = packed.GetBuffer((long)packed.GetLength());
+                    packed.Close();
+                    return new FontFile { Data = packedBytes };
+                }
+
+                return null;
             }
 
+            // A plain path (the --font-file= argument): the globalized form first, then the path as given.
             string global = ProjectSettings.GlobalizePath(path);
             if (File.Exists(global))
             {
                 return new FontFile { Data = File.ReadAllBytes(global) };
+            }
+
+            if (File.Exists(path))
+            {
+                return new FontFile { Data = File.ReadAllBytes(path) };
             }
         }
         catch (Exception error)

@@ -1,0 +1,82 @@
+# Shell headless smoke test
+
+`tools/shell/smoke-shell.py` proves the iOS shell **boots and draws its UI** before a package is built, without a
+device and without opening a window. It runs the shell's real main scene under Godot 4.7 `--headless`, so
+`IosBoot._Ready` executes for real; the boot page then instantiates the other four scenes, and each one prints its own
+ASCII self-check line.
+
+**Gate rule: a shell or game package is not produced unless this script exits 0.** Run it after any font injection and
+before exporting, and copy its last line (`smoke: PASS (n/m)`) into the build record.
+
+## Run
+
+```bash
+# on a development host with the pinned toolchain (dotnet 10.0.404, Godot 4.7 mono)
+py -3 tools/shell/smoke-shell.py                 # build + three cases
+py -3 tools/shell/smoke-shell.py --no-build      # reuse the current build
+py -3 tools/shell/smoke-shell.py --case B        # one case only
+OME_GODOT=/path/to/Godot_v4.7-stable_mono_* py -3 tools/shell/smoke-shell.py
+```
+
+The editor is found through `--godot`, `OME_GODOT`, `D:\Open-work\tools\godot\**`, `REPO/tools/godot`, or `PATH`. The
+Windows editor is `Godot_v4.7-stable_mono_win64_console.exe`; the version is pinned by `tools/ios/versions.lock.json`
+(the macOS asset is the one CI uses, the Windows asset is verified against the same `SHA512-SUMS.txt`).
+
+### Getting the editor on a development host
+
+```bash
+# release: https://github.com/godotengine/godot/releases/tag/4.7-stable
+# 1. fetch SHA512-SUMS.txt and check it against versions.lock.json -> sumsSha256
+#    (82cc4e8563f0e6edcbe1b79d1352afc441ce98e8b322b443c0e0d2717096c425)
+# 2. fetch Godot_v4.7-stable_mono_win64.zip and check its sha512 against that file
+#    (61b38d57e71ad03b43b71e47434f0ec141fd87e04a6021b50af31a03c28536d9c6bedbc7ec5ac14b6b4c73b44b3794093697d1e87dac9d87367ad258a56be932)
+# 3. unzip to D:\Open-work\tools\godot\ (or anywhere), then:
+Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.<hash>
+```
+
+## Cases
+
+| case | command line | proves |
+|------|--------------|--------|
+| A | (default) | the boot page runs with whatever font the host has; empty `Documents` stops on the import guidance |
+| B | `--font-none` | the "no CJK font at all" state: the ASCII guidance is shown, `hint=font-missing-cjk`, nothing throws |
+| C | `--font-file=<Noto Sans SC>` | an explicit font file resolves and is named in `font=` / `src=` |
+
+All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
+page instead of crashing.
+
+## Assertions (28 in the current run)
+
+1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
+2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.
+3. All four pages ran: `SHELL OK | page=library|fonts|preview|settings` plus `[smoke] pages=4/4`.
+4. Empty data stops on the guidance: `data=guidance` in the self-check; in case B the ASCII guidance text is printed
+   (`[smoke] guidance=ascii text=NO CJK FONT …`).
+5. Font state matches the case: `hint=ok` (A, C) or `hint=font-missing-cjk` (B); in case C `font=` names the family and
+   `src=` names the file.
+
+## What is stubbed (and what is not)
+
+Only three command-line switches exist for the smoke, and none of them changes what a device does:
+
+* `--documents=<dir>` — points the Documents directory at a throwaway path so the run never scans a real library;
+* `--font-file=<path>` — names a font directly (case C);
+* `--font-none` — forces the "no CJK" decision (case B), because a desktop host's system font always has hanzi.
+
+Nothing else is stubbed: the pages, the theme, the self-check and the guards all run their production code. **What this
+does not prove:** iOS-only behaviour — the real `Documents` path inside the app sandbox, the iOS system-font lookup, the
+LiveContainer layout, and anything visual (glyph shapes, layout on a phone screen). One real device run stays necessary
+for those; this test only guarantees the shell cannot arrive on a phone with a black screen and no explanation.
+
+## Example
+
+```
+--- B: no CJK available (simulated) ---
+[shell] boot begin
+[selfcheck] SHELL OK | page=boot | font=Noto Sans SC | src=none (simulated by --font-none) | glyphs=6/6 | theme=applied | sys=Noto Sans SC glyphs=6/6 | hint=font-missing-cjk
+[smoke] guidance=ascii text=NO CJK FONT (see SHELL OK line) - ASCII guidance: No game data yet. …
+[smoke] page=GameLibrary ok
+…
+[smoke] pages=4/4
+smoke: PASS (28/28)
+```

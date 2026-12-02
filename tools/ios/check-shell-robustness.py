@@ -152,6 +152,34 @@ class Checker:
             "ASCII page with the type, message and 3 frames",
         )
 
+        # 8. The headless smoke path exists and is fully disclosed (docs/SHELL-SMOKE.md lists every switch).
+        self.check(
+            "IosBoot has a --smoke mode that instantiates all four pages and quits with a code",
+            '--smoke' in boot and "RunSmoke" in boot and "FinishSmoke" in boot and "GetTree().Quit(" in boot,
+            "RunSmoke + FinishSmoke + Quit(code)",
+        )
+        paths = self.read(str(shell / "ShellPaths.cs"))
+        self.check(
+            "The Documents directory can be redirected for a smoke run",
+            "--documents=" in paths and "DocumentsFlag" in paths,
+            "--documents=<dir> override",
+        )
+        self.check(
+            "The font can be named or forced for a smoke run",
+            "--font-file=" in theme and "--font-none" in theme,
+            "--font-file= / --font-none switches",
+        )
+        try:
+            doc = self.read("docs/SHELL-SMOKE.md")
+            self.check(
+                "docs/SHELL-SMOKE.md documents the gate and the stubs",
+                "Gate rule" in doc and "--font-none" in doc and "--documents=" in doc
+                and "--font-file=" in doc and "does not prove" in doc,
+                "gate rule, three switches, and the device-only caveat",
+            )
+        except FileNotFoundError:
+            self.check("docs/SHELL-SMOKE.md documents the gate and the stubs", False, "missing docs/SHELL-SMOKE.md")
+
         return self.report()
 
     def report(self) -> int:
