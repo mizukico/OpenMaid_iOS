@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The iOS platform adapter (Phase 2). It depends on the base class library only, so that its path, case and
+       lifecycle rules can be built and tested on a development host, and so that the AOT analyzers of the engine's
+       own projects are satisfied here too: iOS ships a release through NativeAOT, where a call that needs run-time
+       code generation fails only on the device. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Ome.Platform.Ios</RootNamespace>
+    <AssemblyName>Ome.Platform.Ios</AssemblyName>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <IsAotCompatible>true</IsAotCompatible>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ome.Platform.Ios.Tests" />
+  </ItemGroup>
+
+  <!-- The diagnostics build stamp (内部文档 DIAGNOSTICS-SCHEMA.md（本仓库不含文档） §2): the git commit, the build time in UTC and the
+       channel, embedded as build-stamp.txt so the app can quote them without reflection (an AOT/trimmed build may drop
+       attributes; a manifest resource cannot be dropped).
+       CI should pass -p:OmeBuildUtc=<commit time> -p:OmeBuildChannel=ci -p:OmeBuildCommit=<sha>; otherwise the values
+       are this checkout's HEAD, "local", and the moment of the build, which is enough for a local build but makes the
+       stamp differ between two builds of the same code. -->
+  <Target Name="OmePlatformIosBuildStamp" BeforeTargets="PrepareForBuild">
+    <Exec Command="git rev-parse --short=7 HEAD" WorkingDirectory="$(MSBuildProjectDirectory)"
+          ConsoleToMSBuild="true" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" EchoOff="true"
+          StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_OmePlatformStampCommit" />
+    </Exec>
+    <PropertyGroup>
+      <OmeBuildCommit Condition="'$(OmeBuildCommit)' == '' and '$(_OmePlatformStampCommit)' != ''">$(_OmePlatformStampCommit.Trim())</OmeBuildCommit>
+      <OmeBuildCommit Condition="'$(OmeBuildCommit)' == ''">unknown</OmeBuildCommit>
+      <OmeBuildChannel Condition="'$(OmeBuildChannel)' == ''">local</OmeBuildChannel>
+      <OmeBuildUtc Condition="'$(OmeBuildUtc)' == ''">$([System.DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))</OmeBuildUtc>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)build-stamp.txt"
+                      Lines="commit=$(OmeBuildCommit);channel=$(OmeBuildChannel);built_utc=$(OmeBuildUtc)"
+                      Overwrite="true" WriteOnlyWhenDifferent="false" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)build-stamp.txt"
+                        LogicalName="Ome.Platform.Ios.build-stamp.txt" />
+    </ItemGroup>
+  </Target>
+
+</Project>

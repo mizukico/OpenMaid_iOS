@@ -1,0 +1,106 @@
+namespace Ome.Platform.Ios.Tests;
+
+public sealed class SandboxLayoutTests
+{
+    [Fact]
+    public void Layout_PlacesEveryFolderInTheiOSContainer()
+    {
+        using var container = new TestContainer();
+        IosSandboxLayout layout = container.Layout;
+
+        Assert.Equal(
+            Path.Combine(container.Home, "Library", "Application Support", IosSandboxLayout.AppFolderName),
+            layout.Root);
+        Assert.Equal(Path.Combine(container.Home, "Library", "Caches", IosSandboxLayout.AppFolderName),
+                     layout.CacheRoot);
+        Assert.Equal(Path.Combine(container.Temporary, IosSandboxLayout.AppFolderName), layout.TempRoot);
+
+        // Backed up, app-private: the folders a support report and a user's data live in.
+        foreach (SandboxFolder folder in new[]
+                 { SandboxFolder.Games, SandboxFolder.Profiles, SandboxFolder.Saves, SandboxFolder.Logs })
+            Assert.True(SandboxPathPolicy.IsWithin(layout.Folder(folder), layout.Root), folder.ToString());
+
+        // Lifetime owned by the system, not by the layout root.
+        Assert.True(SandboxPathPolicy.IsWithin(layout.Folder(SandboxFolder.Cache), layout.CacheRoot));
+        Assert.True(SandboxPathPolicy.IsWithin(layout.Folder(SandboxFolder.Temp), layout.TempRoot));
+
+        Assert.True(layout.IsWellFormed(out string reason), reason);
+    }
+
+    [Fact]
+    public void Layout_CreatesEveryFolderOnce()
+    {
+        using var container = new TestContainer();
+        IosSandboxLayout layout = container.Layout;
+
+        IReadOnlyList<string> created = layout.CreateAll();
+        Assert.Equal(Enum.GetValues<SandboxFolder>().Length, created.Count);
+        foreach (SandboxFolder folder in Enum.GetValues<SandboxFolder>())
+            Assert.True(Directory.Exists(layout.Folder(folder)), folder.ToString());
+
+        // A second launch creates nothing and still reports every folder.
+        Assert.Empty(layout.CreateAll());
+        foreach (SandboxFolder folder in Enum.GetValues<SandboxFolder>())
+            Assert.True(Directory.Exists(layout.Folder(folder)), folder.ToString());
+    }
+
+    [Fact]
+    public void Layout_GameAndProfilePathsAreSeparatePerGame()
+    {
+        using var container = new TestContainer();
+        IosSandboxLayout layout = container.Layout;
+
+        Assert.Equal(Path.Combine(layout.Folder(SandboxFolder.Games), "koukaku"), layout.GamePath("koukaku"));
+        Assert.Equal(Path.Combine(layout.Folder(SandboxFolder.Profiles), "koukaku"), layout.ProfilePath("koukaku"));
+        Assert.NotEqual(layout.GamePath("koukaku"), layout.GamePath("arterial"));
+    }
+
+    [Theory]
+    [InlineData("..")]
+    [InlineData(".")]
+    [InlineData("a/b")]
+    [InlineData("a\\b")]
+    [InlineData("")]
+    public void Layout_RefusesAGameIdThatIsNotASingleSegment(string gameId)
+    {
+        using var container = new TestContainer();
+        IosSandboxLayout layout = container.Layout;
+
+        Assert.ThrowsAny<ArgumentException>(() => layout.GamePath(gameId));
+        Assert.ThrowsAny<ArgumentException>(() => layout.ProfilePath(gameId));
+    }
+
+    [Fact]
+    public void Layout_ClearTempLeavesTheFolderInPlace()
+    {
+        using var container = new TestContainer();
+        IosSandboxLayout layout = container.Layout;
+        layout.CreateAll();
+        container.Write(Path.Combine(layout.Folder(SandboxFolder.Temp), "stale", "part.alf"));
+        container.Write(Path.Combine(layout.Folder(SandboxFolder.Temp), "one.tmp"));
+
+        Assert.Equal(2, layout.ClearTemp());
+        Assert.True(Directory.Exists(layout.Folder(SandboxFolder.Temp)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(layout.Folder(SandboxFolder.Temp)));
+        Assert.Equal(0, layout.ClearTemp());
+    }
+
+    [Fact]
+    public void Layout_DescribeNamesEveryFolder()
+    {
+        using var container = new TestContainer();
+        IosSandboxLayout layout = container.Layout;
+
+        string description = layout.Describe();
+        Assert.Contains(layout.Root, description, StringComparison.Ordinal);
+        foreach (SandboxFolder folder in Enum.GetValues<SandboxFolder>())
+            Assert.Contains($"{folder}: {layout.Folder(folder)}", description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Environment_RefusesARelativeContainer()
+    {
+        // An iOS app has no meaningful current directory, so a relative container is refused rather than resolved.
+        Assert.Throws<ArgumentException>(() => new PlatformEnvironment("relative/home", Path.GetTempPath()));
+    }
+}
