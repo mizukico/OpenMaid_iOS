@@ -1,0 +1,59 @@
+<Project>
+
+  <!-- The iOS native shim, linked into the engine's NativeAOT image.
+
+       Import from the game project in an iOS-only PropertyGroup:
+
+         <Import Project="..\..\platform\ios\Ome.Ios.Native.props"
+                 Condition="'$(GodotTargetPlatform)' == 'ios'" />
+
+       What it does: the FFmpeg shim (native/ios, built by .github/workflows/ios-ffmpeg.yml) ships as static archives,
+       and iOS has nowhere to load a third-party shared library from, so the archives are linked into the same image as
+       the engine. `DirectPInvoke` makes the nine `DllImport`s on `ome_movie_ffmpeg` link-time references, so
+       `FfmpegMovieNative` must not install a file-search resolver (the engine defines OME_IOS_STATIC_NATIVE for that)
+       and no dylib is produced, staged or signed.
+
+       The archives: `ome_movie_open`, `ome_movie_decode_video`, `ome_movie_seek`, `ome_movie_decode_audio`,
+       `ome_movie_last_error`, `ome_movie_close`, `ome_movie_abi_version`, `ome_sound_decode`, `ome_sound_free`.
+
+       Order is not cosmetic: ld64 resolves an archive's undefined symbols from the archives that follow it, so the
+       shim comes first and the five FFmpeg archives after it, each ahead of the one it depends on. -->
+
+  <PropertyGroup>
+    <!-- The extracted artifact of ios-ffmpeg.yml: `build/ios-ffmpeg-dist/lib/*.a`. Override on the command line when the
+         artifact is unpacked elsewhere. -->
+    <OmeIosNativeLibraryDir Condition="'$(OmeIosNativeLibraryDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\ios-ffmpeg-dist\lib\</OmeIosNativeLibraryDir>
+    <!-- The check below is a gate for a real export; a compile-only check (the C# side of this wiring) sets this to
+         false, and one job deliberately leaves it out to prove the gate still fires. -->
+    <OmeIosRequireNativeArchives Condition="'$(OmeIosRequireNativeArchives)' == ''">true</OmeIosRequireNativeArchives>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The name the engine's DllImports declare (FfmpegLibraryBindingPlan.LibraryName). -->
+    <DirectPInvoke Include="ome_movie_ffmpeg" />
+    <NativeLibrary Include="$(OmeIosNativeLibraryDir)libome_movie_ffmpeg.a" />
+    <NativeLibrary Include="$(OmeIosNativeLibraryDir)libavformat.a" />
+    <NativeLibrary Include="$(OmeIosNativeLibraryDir)libavcodec.a" />
+    <NativeLibrary Include="$(OmeIosNativeLibraryDir)libswscale.a" />
+    <NativeLibrary Include="$(OmeIosNativeLibraryDir)libswresample.a" />
+    <NativeLibrary Include="$(OmeIosNativeLibraryDir)libavutil.a" />
+  </ItemGroup>
+
+  <!-- Fail here, naming the artifact to download, instead of minutes later in the linker with "undefined symbol
+       _ome_movie_open". -->
+  <Target Name="OmeIosNativeArchivesMustExist" BeforeTargets="PrepareForBuild"
+          Condition="'$(GodotTargetPlatform)' == 'ios' and '$(DesignTimeBuild)' != 'true'
+                     and '$(OmeIosRequireNativeArchives)' != 'false'">
+    <ItemGroup>
+      <_OmeIosNativeArchive Include="$(OmeIosNativeLibraryDir)libome_movie_ffmpeg.a" />
+      <_OmeIosNativeArchive Include="$(OmeIosNativeLibraryDir)libavformat.a" />
+      <_OmeIosNativeArchive Include="$(OmeIosNativeLibraryDir)libavcodec.a" />
+      <_OmeIosNativeArchive Include="$(OmeIosNativeLibraryDir)libswscale.a" />
+      <_OmeIosNativeArchive Include="$(OmeIosNativeLibraryDir)libswresample.a" />
+      <_OmeIosNativeArchive Include="$(OmeIosNativeLibraryDir)libavutil.a" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(_OmeIosNativeArchive.Identity)')"
+           Text="iOS links the FFmpeg shim from static archives, and %(_OmeIosNativeArchive.Identity) is missing. Download the ios-ffmpeg-arm64 artifact of .github/workflows/ios-ffmpeg.yml, unpack its tarball, and point OmeIosNativeLibraryDir at its lib/ folder (currently $(OmeIosNativeLibraryDir))." />
+  </Target>
+
+</Project>

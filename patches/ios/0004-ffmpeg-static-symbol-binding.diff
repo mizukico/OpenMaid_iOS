@@ -1,0 +1,207 @@
+diff --git a/engine/Ome.Engine.Frontend/FfmpegLibraryBinding.cs b/engine/Ome.Engine.Frontend/FfmpegLibraryBinding.cs
+new file mode 100644
+index 0000000..8f8e0b9
+--- /dev/null
++++ b/engine/Ome.Engine.Frontend/FfmpegLibraryBinding.cs
+@@ -0,0 +1,80 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Runtime.InteropServices;
++
++/// <summary>Where this build finds the <c>ome_movie_ffmpeg</c> ABI.</summary>
++/// <remarks>
++/// OME-iOS-ENGINE-PATCH: added for the iOS port. Upstream only had the second case; naming both lets the iOS branch be
++/// a build-time fact instead of a runtime probe, and lets the file search be checked without a native library present.
++/// </remarks>
++internal enum FfmpegLibraryBinding
++{
++    /// <summary>
++    /// The shim's archive is linked into the app's own image (iOS): the entry points are resolved by the linker, so
++    /// nothing is opened at run time and a file-search resolver would only look for a library that must not exist.
++    /// </summary>
++    StaticInMainImage,
++
++    /// <summary>A separate shared library file, found on disk and opened when first used (Windows, Linux, macOS).</summary>
++    SeparateFile,
++}
++
++/// <summary>
++/// The decisions the FFmpeg binding makes: which case this build is, what the shared library is called, and where it is
++/// looked for. Pure, so every one of them can be checked on a development host.
++/// </summary>
++internal static class FfmpegLibraryBindingPlan
++{
++    /// <summary>The library name the DllImports declare; the linker's <c>DirectPInvoke</c> entry must match it.</summary>
++    internal const string LibraryName = "ome_movie_ffmpeg";
++
++    /// <summary>Chooses the binding from the build-time fact the project file sets.</summary>
++    internal static FfmpegLibraryBinding Choose(bool shimLinkedIntoMainImage)
++        => shimLinkedIntoMainImage ? FfmpegLibraryBinding.StaticInMainImage : FfmpegLibraryBinding.SeparateFile;
++
++    /// <summary>The file name the shared library has on this platform.</summary>
++    internal static string FileNameFor(bool isWindows, bool isMacOS)
++        => isWindows ? "ome_movie_ffmpeg.dll"
++           : isMacOS ? "libome_movie_ffmpeg.dylib"
++                     : "libome_movie_ffmpeg.so";
++
++    /// <summary>
++    /// The places a shared library is looked for, in order: the explicit override, the base directory (a JIT run's, which
++    /// is Godot's data folder), the folder of the AOT image, and the packaged <c>runtimes/&lt;rid&gt;/native</c> copy. A
++    /// directory that is unknown is left out rather than turned into a path with an empty segment.
++    /// </summary>
++    internal static IReadOnlyList<string> Candidates(string? configuredDirectory, string baseDirectory,
++                                                     string? ownLibraryDirectory, string runtimeIdentifier,
++                                                     string fileName)
++    {
++        ArgumentNullException.ThrowIfNull(baseDirectory);
++        ArgumentException.ThrowIfNullOrWhiteSpace(runtimeIdentifier);
++        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
++        var candidates = new List<string>(4);
++        if (!string.IsNullOrEmpty(configuredDirectory))
++            candidates.Add(Path.Combine(configuredDirectory, fileName));
++        if (!string.IsNullOrEmpty(baseDirectory))
++            candidates.Add(Path.Combine(baseDirectory, fileName));
++        if (!string.IsNullOrEmpty(ownLibraryDirectory))
++            candidates.Add(Path.Combine(ownLibraryDirectory, fileName));
++        candidates.Add(Path.Combine(baseDirectory, "runtimes", runtimeIdentifier, "native", fileName));
++        return candidates;
++    }
++
++    /// <summary>The runtime identifier a packaged native library is filed under; a combination without one is refused
++    /// rather than guessed.</summary>
++    internal static string RuntimeIdentifierFor(bool isWindows, bool isMacOS, Architecture architecture)
++        => (isWindows, isMacOS, architecture) switch
++        {
++            (true, _, Architecture.X64) => "win-x64",
++            (true, _, Architecture.Arm64) => "win-arm64",
++            (false, true, Architecture.X64) => "osx-x64",
++            (false, true, Architecture.Arm64) => "osx-arm64",
++            (false, false, Architecture.X64) => "linux-x64",
++            (false, false, Architecture.Arm64) => "linux-arm64",
++            _ => throw new PlatformNotSupportedException(
++                $"The FFmpeg movie backend has no reserved RID for " +
++                $"{(isWindows ? "Windows" : isMacOS ? "macOS" : "Linux")}/{architecture}."),
++        };
++}
+diff --git a/engine/Ome.Engine.Frontend/FfmpegMovieNative.cs b/engine/Ome.Engine.Frontend/FfmpegMovieNative.cs
+index 852efad..5cd5765 100644
+--- a/engine/Ome.Engine.Frontend/FfmpegMovieNative.cs
++++ b/engine/Ome.Engine.Frontend/FfmpegMovieNative.cs
+@@ -1,4 +1,5 @@
+ using System;
++using System.Collections.Generic;
+ using System.IO;
+ using System.Runtime.InteropServices;
+ using Ome.Engine.Model;
+@@ -181,7 +182,22 @@ internal static class FfmpegMovieNative
+     internal const int EndOfFile = 0;
+     internal const int Frame = 1;
+     internal const int BufferTooSmall = -3;
+-    private const string LibraryName = "ome_movie_ffmpeg";
++    private const string LibraryName = FfmpegLibraryBindingPlan.LibraryName;
++
++    /// <summary>
++    /// Whether this build links the shim's archive into the app's own image (iOS) instead of loading a shared library.
++    /// </summary>
++    /// <remarks>
++    /// OME-iOS-ENGINE-PATCH: a build-time fact, set by <c>Ome.Engine.Frontend.csproj</c> from <c>GodotTargetPlatform</c>.
++    /// On iOS the shim is linked in (<c>platform/ios/Ome.Ios.Native.props</c>: <c>DirectPInvoke</c> and
++    /// <c>NativeLibrary</c>), so the DllImports resolve at link time and no file exists to open — the resolver below must
++    /// not be installed, or the first movie would search for a library that is deliberately not there.
++    /// </remarks>
++#if OME_IOS_STATIC_NATIVE
++    private const bool ShimLinkedIntoMainImage = true;
++#else
++    private const bool ShimLinkedIntoMainImage = false;
++#endif
+ 
+     [StructLayout(LayoutKind.Sequential)]
+     internal struct NativeInfo
+@@ -199,53 +215,42 @@ internal static class FfmpegMovieNative
+ 
+     static FfmpegMovieNative()
+     {
++        // A shim linked into the image has nothing to look for: the linker already resolved these entry points, and a
++        // resolver here would only report the absence of a file iOS must not carry.
++        if (FfmpegLibraryBindingPlan.Choose(ShimLinkedIntoMainImage) == FfmpegLibraryBinding.StaticInMainImage) return;
+         NativeLibrary.SetDllImportResolver(typeof(FfmpegMovieNative).Assembly, ResolveLibrary);
+     }
+ 
+     private static IntPtr ResolveLibrary(string libraryName, System.Reflection.Assembly assembly,
+                                          DllImportSearchPath? searchPath)
+     {
+-        if (!string.Equals(libraryName, LibraryName, StringComparison.Ordinal)) return IntPtr.Zero;
+-        string fileName = OperatingSystem.IsWindows()
+-            ? "ome_movie_ffmpeg.dll"
+-            : OperatingSystem.IsMacOS() ? "libome_movie_ffmpeg.dylib" : "libome_movie_ffmpeg.so";
+-        string? configured = Environment.GetEnvironmentVariable("OME_FFMPEG_NATIVE_DIR");
++        if (!string.Equals(libraryName, FfmpegLibraryBindingPlan.LibraryName, StringComparison.Ordinal)) return IntPtr.Zero;
++        string fileName = FfmpegLibraryBindingPlan.FileNameFor(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS());
+         string rid = RuntimeIdentifierFor(
+             OperatingSystem.IsWindows(),
+             OperatingSystem.IsMacOS(),
+             RuntimeInformation.ProcessArchitecture);
+         // A JIT runtime's base directory is Godot's data folder; a NativeAOT engine's is the executable's, and the
+         // data folder is the engine library's own (OwnLibrary).
+-        string[] candidates =
+-        {
+-            configured == null ? "" : Path.Combine(configured, fileName),
+-            Path.Combine(AppContext.BaseDirectory, fileName),
+-            OwnLibrary.Directory is { } library ? Path.Combine(library, fileName) : "",
+-            Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", fileName),
+-        };
++        IReadOnlyList<string> candidates = FfmpegLibraryBindingPlan.Candidates(
++            Environment.GetEnvironmentVariable("OME_FFMPEG_NATIVE_DIR"),
++            AppContext.BaseDirectory,
++            OwnLibrary.Directory,
++            rid,
++            fileName);
+         foreach (string candidate in candidates)
+-            if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
++            if (File.Exists(candidate))
+                 return NativeLibrary.Load(candidate);
+         throw new DllNotFoundException(
+-            $"{fileName} was not found; set OME_FFMPEG_NATIVE_DIR or package runtimes/{rid}/native");
++            $"{fileName} was not found; set OME_FFMPEG_NATIVE_DIR or package runtimes/{rid}/native. " +
++            $"Looked in: {string.Join(", ", candidates)}");
+     }
+ 
+     internal static string RuntimeIdentifierFor(
+         bool isWindows,
+         bool isMacOS,
+         Architecture architecture)
+-        => (isWindows, isMacOS, architecture) switch
+-        {
+-            (true, _, Architecture.X64) => "win-x64",
+-            (true, _, Architecture.Arm64) => "win-arm64",
+-            (false, true, Architecture.X64) => "osx-x64",
+-            (false, true, Architecture.Arm64) => "osx-arm64",
+-            (false, false, Architecture.X64) => "linux-x64",
+-            (false, false, Architecture.Arm64) => "linux-arm64",
+-            _ => throw new PlatformNotSupportedException(
+-                $"The FFmpeg movie backend has no reserved RID for " +
+-                $"{(isWindows ? "Windows" : isMacOS ? "macOS" : "Linux")}/{architecture}."),
+-        };
++        => FfmpegLibraryBindingPlan.RuntimeIdentifierFor(isWindows, isMacOS, architecture);
+ 
+     internal static string DecodeUtf8(byte[] buffer)
+     {
+diff --git a/engine/Ome.Engine.Frontend/Ome.Engine.Frontend.csproj b/engine/Ome.Engine.Frontend/Ome.Engine.Frontend.csproj
+index 2f0ef47..3753bcc 100644
+--- a/engine/Ome.Engine.Frontend/Ome.Engine.Frontend.csproj
++++ b/engine/Ome.Engine.Frontend/Ome.Engine.Frontend.csproj
+@@ -8,6 +8,13 @@
+     <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+ 
++  <!-- OME-iOS-ENGINE-PATCH: on iOS the port links the FFmpeg shim's static archive into the app's own image
++       (platform/ios/Ome.Ios.Native.props), so the binding is a build-time fact rather than a runtime file search.
++       Godot passes GodotTargetPlatform=ios to the publish, and a global property reaches the referenced projects. -->
++  <PropertyGroup Condition="'$(GodotTargetPlatform)' == 'ios'">
++    <DefineConstants>$(DefineConstants);OME_IOS_STATIC_NATIVE</DefineConstants>
++  </PropertyGroup>
++
+   <ItemGroup>
+     <ProjectReference Include="..\Ome.Engine\Ome.Engine.csproj" />
+     <ProjectReference Include="..\Ome.Engine.Devices\Ome.Engine.Devices.csproj" />

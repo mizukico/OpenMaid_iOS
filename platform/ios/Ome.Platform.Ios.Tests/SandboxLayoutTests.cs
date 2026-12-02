@@ -103,4 +103,25 @@ public sealed class SandboxLayoutTests
         // An iOS app has no meaningful current directory, so a relative container is refused rather than resolved.
         Assert.Throws<ArgumentException>(() => new PlatformEnvironment("relative/home", Path.GetTempPath()));
     }
+
+    [Fact]
+    public void Environment_RefusesAnEmptyBundleDirectoryInsteadOfUsingIt()
+    {
+        // The spike of 2026-12-02 hit this shape from the other side: Godot answered'' for res:// on iOS, and the bundle
+        // probes then numbered files in the current directory. The platform layer refuses the empty answer, so no path
+        // in the engine can be built from it by accident.
+        Assert.ThrowsAny<ArgumentException>(() => new PlatformEnvironment(
+            Path.GetTempPath(), Path.GetTempPath(), bundleDirectory: ""));
+        Assert.ThrowsAny<ArgumentException>(() => new PlatformEnvironment(
+            Path.GetTempPath(), Path.GetTempPath(), bundleDirectory: "   "));
+    }
+
+    [Fact]
+    public void Environment_KeepsAnAbsoluteBundleDirectoryAsTheHostNamedIt()
+    {
+        string bundle = Path.Combine(Path.GetTempPath(), "OpenMaidSpike.app");
+        var environment = new PlatformEnvironment(Path.GetTempPath(), Path.GetTempPath(), bundle);
+
+        Assert.Equal(SandboxPathPolicy.Normalize(bundle), environment.BundleDirectory);
+    }
 }

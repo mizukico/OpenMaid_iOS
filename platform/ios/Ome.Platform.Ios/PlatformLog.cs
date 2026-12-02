@@ -63,8 +63,10 @@ public sealed class PlatformLog
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(channel);
         ArgumentNullException.ThrowIfNull(message);
+        // "[LEVEL] [channel] message": the channel in brackets so a reader (the audit's launch-log checker, our own
+        // tools/ios/check-engine-launch-log.py) can split it from the message without guessing at a colon.
         string line = $"{DateTimeOffset.UtcNow:yyyy-MM-dd'T'HH:mm:ss.fff'Z'} [{level.ToString().ToUpperInvariant()}] "
-                      + $"{channel}: {message}";
+                      + $"[{channel}] {message}";
         lock (_gate)
         {
             try

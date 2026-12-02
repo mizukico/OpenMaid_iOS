@@ -1,0 +1,23 @@
+diff --git a/godot/OME.csproj b/godot/OME.csproj
+index 7f4cef8..3ebc759 100644
+--- a/godot/OME.csproj
++++ b/godot/OME.csproj
+@@ -81,4 +81,18 @@
+           CopyToOutputDirectory="PreserveNewest"
+           CopyToPublishDirectory="PreserveNewest" />
+   </ItemGroup>
++
++  <!-- OME-iOS-ENGINE-PATCH: iOS does not load third-party shared libraries, so the FFmpeg shim's static archives are
++       linked into this project's NativeAOT image instead. The platform layer owns that wiring (the archives' names and
++       order, and the DirectPInvoke that makes the nine entry points link-time references); these two lines are the only
++       thing the game project has to say about it. `..\..\platform\ios\` is the port's repository root, beside `upstream/`.
++       The platform layer's own props is imported here as well, because the host files it compiles into this assembly
++       (Main's iOS entry points, patches 0001 and 0002) need `OME_IOS_PLATFORM` defined. -->
++  <PropertyGroup>
++    <OmePlatformIosDir Condition="'$(OmePlatformIosDir)' == ''">$(MSBuildThisFileDirectory)..\..\platform\ios\</OmePlatformIosDir>
++  </PropertyGroup>
++  <Import Project="$(OmePlatformIosDir)Ome.Platform.Ios.props"
++          Condition="'$(GodotTargetPlatform)' == 'ios'" />
++  <Import Project="$(OmePlatformIosDir)Ome.Ios.Native.props"
++          Condition="'$(GodotTargetPlatform)' == 'ios'" />
+ </Project>
