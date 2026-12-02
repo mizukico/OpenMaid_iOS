@@ -71,6 +71,11 @@ jobs:
           dotnet test spike/tests/SpikeCore.Tests/SpikeCore.Tests.csproj \
             -c Debug --logger "console;verbosity=normal"
 
+      # The shell verifier reads Mach-O/IPA bytes itself, so its own tests need no macOS either: it is the tool
+      # every later build is judged by, and a verifier that silently always fails would be worse than no verifier.
+      - name: Test the engine-shell verifier
+        run: python3 tools/ios/tests/test_verify_engine_shell.py
+
       - name: Build the Godot assembly with the trim and AOT analyzers
         run: |
           dotnet build spike/godot/Spike.csproj -c Release -v minimal

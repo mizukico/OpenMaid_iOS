@@ -41,3 +41,7 @@ secrets/
 !docs/**/*.log
 tmp/
 .tmp/
+
+# Python 工具的本地产物
+__pycache__/
+*.pyc
