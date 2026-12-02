@@ -43,13 +43,22 @@ FATAL = ("SCRIPT ERROR:", "Unhandled exception", "System.InvalidOperationExcepti
 ERROR_PREFIX = "ERROR:"
 
 #: The lines the gate may waive — each only when the same run's probe reproduced **that** pattern. Both are symptoms of
-#: the same thing on a runner whose rotation has no font: Godot's default theme starts with an empty font path, the font
-#: fails to load, and the glyph cache then complains. A FreeType error naming a real file, or any other ERROR line, is
-#: never waivable.
+#: the same thing on a runner with no usable font: Godot's default theme starts with an empty font path, the font fails
+#: to load, and the glyph cache then complains. Patterns are structural, not literal: the cache condition prints its
+#: arguments differently per call site (`fd, size, ffsd`, or other values) and may append `Returning: false`, so the
+#: function name is what identifies it. A FreeType error naming a real file, or any other ERROR line, is never waivable.
 WAIVABLE = {
-    "freetype-empty-path": "FreeType: Error loading font: ''",
-    "ensure-cache-for-size": 'Condition "!_ensure_cache_for_size(fd, size, ffsd)" is true',
+    "freetype-empty-path": re.compile(r"FreeType: Error loading font: ''"),
+    "ensure-cache-for-size": re.compile(r'Condition "!_ensure_cache_for_size\('),
 }
+
+#: The companion's identifying pattern, for its own check.
+COMPANION = WAIVABLE["ensure-cache-for-size"]
+
+
+def classify(line: str) -> str | None:
+    """The waivable kind a line belongs to, or None."""
+    return next((name for name, pattern in WAIVABLE.items() if pattern.search(line)), None)
 
 
 def judge_waivable(lines: list[str], reproduced: set[str], require_freetype_sibling: bool = True) -> tuple[list[str], dict[str, list[str]]]:
@@ -66,10 +75,10 @@ def judge_waivable(lines: list[str], reproduced: set[str], require_freetype_sibl
     """
     waived: dict[str, list[str]] = {name: [] for name in WAIVABLE}
     unwaived: list[str] = []
-    has_empty_path_sibling = any(WAIVABLE["freetype-empty-path"] in line for line in lines)
+    has_empty_path_sibling = any(WAIVABLE["freetype-empty-path"].search(line) for line in lines)
 
     for line in lines:
-        kind = next((name for name, pattern in WAIVABLE.items() if pattern in line), None)
+        kind = classify(line)
         if kind is None:
             # Any other font error (a real path, a different message) is never waivable, and must not slip through just
             # because it does not match a waivable pattern.
@@ -88,6 +97,36 @@ def judge_waivable(lines: list[str], reproduced: set[str], require_freetype_sibl
         waived[kind].append(line)
 
     return unwaived, waived
+
+
+@dataclass
+class Verdict:
+    """One run's judgement: the generic ERROR check and the two dedicated ones share one waived set."""
+
+    fatal: list[str]
+    generic_errors: list[str]
+    unwaived_freetype: list[str]
+    unwaived_companion: list[str]
+    waived: dict[str, list[str]]
+    waived_lines: set[str]
+
+    @property
+    def generic_ok(self) -> bool:
+        return not self.fatal and not self.generic_errors
+
+
+def judge_run(lines: list[str], reproduced: set[str]) -> Verdict:
+    """Classifies a run once, so every check — including the generic `ERROR:` one — subtracts the same waived set."""
+    _unwaived, waived = judge_waivable(lines, reproduced)
+    waived_lines = {line for group in waived.values() for line in group}
+    fatal = [line for line in lines if any(token in line for token in FATAL)]
+    # The generic check is "every ERROR line except the waived ones": the same set the dedicated checks use.
+    generic_errors = [line for line in lines
+                      if line.lstrip().startswith(ERROR_PREFIX) and line not in waived_lines]
+    unwaived_freetype = [line for line in lines if "FreeType" in line and line not in waived_lines]
+    companion_lines = [line for line in lines if COMPANION.search(line)]
+    unwaived_companion = [line for line in companion_lines if line not in waived_lines]
+    return Verdict(fatal, generic_errors, unwaived_freetype, unwaived_companion, waived, waived_lines)
 
 #: Fonts that cover the game's characters, used by case C; the first one that exists wins.
 DEFAULT_FONTS = (
@@ -169,38 +208,34 @@ class Smoke:
         lines = [line for line in output.splitlines() if line.strip()]
         self.evidence = output
 
-        # 1. No exception / engine error / script error, and a clean exit code. A waivable line is waived only when this
-        # run's probe reproduced that same pattern; every other FreeType or font-cache line fails.
-        unwaived, waived = judge_waivable(lines, self.probe_patterns)
-        for name, group in waived.items():
+        # 1. No exception / engine error / script error, and a clean exit code. The generic ERROR check and the two
+        # dedicated ones share one classification of this run, so the waived set is subtracted everywhere at once.
+        verdict = judge_run(lines, self.probe_patterns)
+        for name, group in verdict.waived.items():
             self.waived_counts[name] += len(group)
-        waived_lines = [line for group in waived.values() for line in group]
-        fatal = [line for line in lines if any(token in line for token in FATAL)]
-        errors = [line for line in lines if line.lstrip().startswith(ERROR_PREFIX) and line not in waived_lines]
-        self.check(f"{key} no exceptions or script errors", not fatal and not errors,
-                   (fatal + errors)[0][:180] if (fatal or errors) else "no SCRIPT ERROR / ERROR / unhandled exception")
+        failures = verdict.fatal + verdict.generic_errors
+        self.check(f"{key} no exceptions or script errors", verdict.generic_ok,
+                   failures[0][:180] if failures else "no SCRIPT ERROR / ERROR / unhandled exception")
         self.check(f"{key} exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
         # A font that cannot load is an engine error line, and the shell must not create one: this is the failure the
         # v0.3.0 gate hit (SystemFont with an empty path), so it gets its own check rather than being filtered out.
-        unwaived_freetype = [line for line in lines if "FreeType" in line and line not in waived_lines]
-        if unwaived_freetype:
-            detail = unwaived_freetype[0][:180]
-        elif waived["freetype-empty-path"]:
-            detail = f"waived {len(waived['freetype-empty-path'])} empty-path line(s) (probe reproduced)"
+        if verdict.unwaived_freetype:
+            detail = verdict.unwaived_freetype[0][:180]
+        elif verdict.waived["freetype-empty-path"]:
+            detail = f"waived {len(verdict.waived['freetype-empty-path'])} empty-path line(s) (probe reproduced)"
         else:
             detail = "no FreeType lines"
-        self.check(f"{key} no unwaived FreeType errors", not unwaived_freetype, detail)
+        self.check(f"{key} no unwaived FreeType errors", not verdict.unwaived_freetype, detail)
 
         # The font-cache companion line is waived only with its cause in the same output and the probe's evidence.
-        companion = [line for line in lines if WAIVABLE["ensure-cache-for-size"] in line]
-        unwaived_companion = [line for line in companion if line not in waived_lines]
-        if unwaived_companion:
-            detail = unwaived_companion[0][:180]
-        elif companion:
-            detail = f"waived {len(companion)} companion line(s) (same load as the empty-path line, probe reproduced)"
+        if verdict.unwaived_companion:
+            detail = verdict.unwaived_companion[0][:180]
+        elif verdict.waived["ensure-cache-for-size"]:
+            detail = (f"waived {len(verdict.waived['ensure-cache-for-size'])} companion line(s) "
+                      "(same load as the empty-path line, probe reproduced)")
         else:
             detail = "no font-cache lines"
-        self.check(f"{key} no unwaived font-cache errors", not unwaived_companion, detail)
+        self.check(f"{key} no unwaived font-cache errors", not verdict.unwaived_companion, detail)
         self.check(f"{key} boot completed", "[shell] boot ok" in output,
                    "found '[shell] boot ok'" if "[shell] boot ok" in output else "no boot ok marker")
 
@@ -276,7 +311,7 @@ class Smoke:
         lines = [line for line in output.splitlines() if line.strip()]
         self.evidence = output
         # Per pattern, not one flag: a waiver of the font-cache companion needs the probe to have shown *that* line.
-        self.probe_patterns = {name for name, pattern in WAIVABLE.items() if pattern in output}
+        self.probe_patterns = {name for name, pattern in WAIVABLE.items() if pattern.search(output)}
         self.check("probe exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
         self.check("probe: system font paths printed",
                    any(line.startswith("path '") for line in lines),
@@ -306,31 +341,39 @@ class Smoke:
         return 0 if verdict == "PASS" else 1
 
     def self_test(self) -> int:
-        """Proves the waiver is conditional and per pattern, not a standing allow-list: synthetic runs, same rule."""
+        """Proves the waiver is conditional and per pattern, not a standing allow-list — including that the generic
+        `ERROR:` check shares the same waived set (a waived line passes it, and the same line fails without a waiver)."""
         empty = "ERROR: FreeType: Error loading font: '' (face_index=0)."
         named = "ERROR: FreeType: Error loading font: 'Noto.ttf' (face_index=0)."
-        companion = 'ERROR: Condition "!_ensure_cache_for_size(fd, size, ffsd)" is true.'
+        # The CI's companion: the arguments and the trailing sentence differ from the first sighting, which is exactly
+        # why the pattern is structural (the function name) rather than a literal line.
+        companion = 'ERROR: Condition "!_ensure_cache_for_size(fd, 0, 0)" is true. Returning: false'
         both = {"freetype-empty-path", "ensure-cache-for-size"}
         empty_only = {"freetype-empty-path"}
 
         cases = [
-            ("empty path + probe reproduced -> waived", [empty], empty_only, True),
-            ("empty path + probe clean -> FAIL", [empty], set(), False),
-            ("named path + probe reproduced -> FAIL", [named], both, False),
-            ("no waivable line -> pass", [], set(), True),
-            ("companion + its cause + probe reproduced -> waived", [empty, companion], both, True),
-            ("companion + probe reproduced it, empty path clean -> FAIL", [companion], both, False),
-            ("companion + probe did not reproduce it -> FAIL", [empty, companion], empty_only, False),
+            ("empty path + probe reproduced -> waived", [empty], empty_only, True, True),
+            ("empty path + probe clean -> FAIL", [empty], set(), False, False),
+            ("named path + probe reproduced -> FAIL", [named], both, False, False),
+            ("no waivable line -> pass", [], set(), True, True),
+            ("companion + its cause + probe reproduced -> waived", [empty, companion], both, True, True),
+            ("companion + probe reproduced it, empty path clean -> FAIL", [companion], both, False, False),
+            ("companion + probe did not reproduce it -> FAIL", [empty, companion], empty_only, False, False),
+            # The generic ERROR check itself: waived lines are subtracted from it, and it still fails without evidence.
+            ("generic check passes when the waived set covers the lines", [empty, companion], both, True, True),
+            ("generic check fails when the waived set is empty", [empty, companion], set(), False, False),
         ]
 
         passed = 0
-        for name, lines, reproduced, expected_clean in cases:
-            unwaived, waived = judge_waivable(lines, reproduced)
-            ok = (not unwaived) == expected_clean
+        for name, lines, reproduced, expected_clean, expected_generic in cases:
+            verdict = judge_run(lines, reproduced)
+            ok = (not verdict.unwaived_freetype and not verdict.unwaived_companion) == expected_clean \
+                and verdict.generic_ok == expected_generic
             passed += 1 if ok else 0
-            waived_names = [kind for kind, group in waived.items() if group]
-            detail = ("waived " + "+".join(waived_names)) if waived_names and not unwaived else (
-                "unwaived" if unwaived else "clean")
+            waived_names = [kind for kind, group in verdict.waived.items() if group]
+            detail = ("waived " + "+".join(waived_names)) if waived_names else "clean"
+            if not verdict.generic_ok:
+                detail += " / generic FAIL"
             print(f"{'PASS' if ok else 'FAIL'}  {name}  [{detail}]")
 
         # The summary's waiver field, in the shapes it can take (the one with both counts is what a CI run with the

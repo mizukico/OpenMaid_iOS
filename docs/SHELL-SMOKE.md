@@ -77,14 +77,18 @@ Neither can come from our code (the shell constructs no `SystemFont`, and every 
 bytes), so the gate waives them — under four conditions, all checked in the same run:
 
 1. **Only these two patterns** are waivable: the empty-path FreeType line and the `_ensure_cache_for_size` companion.
-   A FreeType line naming a file (`… font: 'Noto.ttf'`), or any other `ERROR:` line, is **always a failure**.
+   The companion is matched **structurally** (the condition's function name), because Godot prints its arguments
+   differently per call site and may append `Returning: false`. A FreeType line naming a file (`… font: 'Noto.ttf'`),
+   or any other `ERROR:` line, is **always a failure**.
 2. **The same run's probe must reproduce that pattern.** The probe runs *before* the cases and records each waivable
    pattern it printed; only those may be waived. If the probe is clean, the same case line stays a failure.
 3. **The companion needs its cause in the same output**: a `_ensure_cache_for_size` line is waived only in a run that
    also printed an empty-path FreeType line — "same load" is evidence, not an assumption. A companion on its own fails.
-4. **The waiver is reported per pattern, never silent.** The summary line ends with
-   `waived: freetype-empty-path=N, ensure-cache-for-size=M (probe reproduced: <patterns>)`; with nothing waived it says
-   `…=0 … (probe clean)` or `(probe not run)` for `--no-probe`.
+4. **One waived set, shared by every check.** The run is classified once (`judge_run`), and the generic
+   `no exceptions or script errors` check subtracts exactly the same set as the two dedicated checks — otherwise a
+   waived line would pass its own check and still fail the generic one. Reported per pattern, never silent: the summary
+   ends with `waived: freetype-empty-path=N, ensure-cache-for-size=M (probe reproduced: <patterns>)`; with nothing
+   waived it says `…=0 … (probe clean)` or `(probe not run)` for `--no-probe`.
 
 `--no-probe` exists to show the rule is conditional: with the probe disabled there is no evidence, so a waivable line in
 a case fails. `--self-test` proves the rule without Godot:

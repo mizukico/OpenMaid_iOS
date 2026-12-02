@@ -260,6 +260,12 @@ class Checker:
             'f"{name}={self.waived_counts[name]}"' in smoke,
             "waived: freetype-empty-path=N, ensure-cache-for-size=M",
         )
+        self.check(
+            "The generic ERROR check subtracts the same waived set as the dedicated ones",
+            "def judge_run(" in smoke and "verdict.generic_ok" in smoke
+            and re.search(r"generic_errors = \[line for line in lines\s*\n\s*if line\.lstrip\(\)\.startswith\(ERROR_PREFIX\) and line not in waived_lines\]", smoke) is not None,
+            "one Verdict, one waived set, used by all three checks",
+        )
 
         return self.report()
 
