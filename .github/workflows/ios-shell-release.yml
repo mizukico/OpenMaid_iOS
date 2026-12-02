@@ -1,4 +1,4 @@
-﻿name: iOS shell preview (release)
+name: iOS shell preview (release)
 
 # 预览壳包（**没有引擎**）：overlay/godot/shell 是一个独立的 Godot 工程，四页（游戏库、字体全集、正文预览、
 # 设置）都由 IosBoot.cs 引导，不引用引擎。它的用途是让「装上就能看到中文正文」先可用，不等引擎完成。
@@ -87,6 +87,15 @@ jobs:
 
       - name: Repository hygiene
         run: bash tools/ios/check_hygiene.sh
+
+      # 真机不该是第一个跑壳的地方：先用 Godot --headless 真跑 IosBoot._Ready 与四页实例化
+      # （无窗口、无游戏、不渲染图片）。此步失败就不出包。
+      - name: Headless shell smoke (boot page + four pages, no window)
+        env:
+          GODOT_BIN: ${{ env.GODOT_BIN }}
+        run: |
+          python3 tools/shell/smoke-shell.py --godot "${GODOT_BIN:-godot}" --no-build || \
+          python3 tools/shell/smoke-shell.py --godot "${GODOT_BIN:-godot}"
 
       # 组壳工程 → dotnet build → Godot 导出 → 无签名归档 → 打包 IPA → build-info / ARTIFACTS / SHA256SUMS。
       # HANZI_LIST 故意不传：汉字集来自游戏数据，不进 CI；本地用 tools/ios/local_repack.py 注入。
