@@ -1,0 +1,17 @@
+diff --git a/godot/Main.cs b/godot/Main.cs
+index 8560ff5..12aebbf 100644
+--- a/godot/Main.cs
++++ b/godot/Main.cs
+@@ -892,6 +892,12 @@ public override void _Ready()
+                     await Task.Delay(1);
+                 }
+             });
++#if OME_IOS_PLATFORM
++        // iOS diagnostics: the platform layer (platform/ios) owns the frame directory and the build stamp;
++        // the capture itself is the overlay's (overlay/godot/Ios/Diagnostics). The host registers separately,
++        // so this only wires the triggers.
++        Ome.Ios.Diagnostics.IosDiagnosticsBootstrap.TryEnable(this);
++#endif
+     }
+ 
+     public override void _Process(double delta)
