@@ -149,7 +149,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          shasum -a 256 artifacts/*.ipa > artifacts/SHA256SUMS.txt
+          # 在 artifacts/ 内部生成，校验文件里只留文件名，用户下载后可直接
+          # `shasum -a 256 -c SHA256SUMS.txt`，不会因为多出一层 artifacts/ 前缀而失败。
+          ( cd artifacts && shasum -a 256 ./*.ipa > SHA256SUMS.txt )
           cat artifacts/SHA256SUMS.txt
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" \
