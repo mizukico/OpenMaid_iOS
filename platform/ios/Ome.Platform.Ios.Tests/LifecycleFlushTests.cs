@@ -213,14 +213,16 @@ public sealed class NativeLifecycleBridgeTests
         NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.DidBecomeActive);
         Assert.Equal(AppActivationState.Foreground, activation.State);
 
-        // willResignActive (4) alone can end in a kill, so it flushes too.
+        // willResignActive (4) alone can end in a kill, so it flushes too — within the same suspension window as the
+        // background entry above, so it joins that pass instead of writing the same state again.
         NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.WillResignActive);
         Assert.Equal(AppActivationState.Inactive, activation.State);
-        Assert.Equal(2, passes);
+        Assert.Equal(1, passes);
 
         NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.WillTerminate);
         Assert.Equal(AppActivationState.Terminated, activation.State);
-        Assert.Equal(3, passes);
+        Assert.Equal(1, passes);
+        Assert.True(flush.FoldedRequests >= 2);
     }
 
     [Fact]
@@ -236,9 +238,10 @@ public sealed class NativeLifecycleBridgeTests
         NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.DidEnterBackground);
         NativeLifecycleBridge.Handle((int)NativeLifecycleEvent.DidEnterBackground);
 
-        // iOS may report the same event more than once (Godot does too); each request is a pass, and the save is
-        // idempotent, so this is safe rather than suppressed.
-        Assert.Equal(3, passes);
+        // iOS may report the same event more than once (Godot does too). The state is written once per suspension window:
+        // the extra events join the pass instead of writing the same files three times, and are counted as folded.
+        Assert.Equal(1, passes);
         Assert.Equal(3, flush.Requests);
+        Assert.Equal(2, flush.FoldedRequests);
     }
 }

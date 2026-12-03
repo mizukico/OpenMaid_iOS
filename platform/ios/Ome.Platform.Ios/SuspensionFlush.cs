@@ -34,7 +34,28 @@ public sealed class SuspensionFlush
     private string? _pendingReason;
 
     /// <param name="log">Told about every pass and every failed step; null keeps it silent (tests).</param>
-    public SuspensionFlush(Action<LogLevel, string>? log = null) => _log = log;
+    /// <param name="coalesceWindow">
+    /// Requests that arrive within this window after a pass are folded into it rather than writing the same state three or
+    /// four times: a single background switch reaches the app as Godot's paused notification, a native
+    /// <c>willResignActive</c> and a native <c>didEnterBackground</c>, all within a fraction of a second.
+    /// </param>
+    public SuspensionFlush(Action<LogLevel, string>? log = null, TimeSpan? coalesceWindow = null)
+    {
+        _log = log;
+        CoalesceWindow = coalesceWindow ?? TimeSpan.FromMilliseconds(500);
+    }
+
+    /// <summary>How long after a pass further requests are folded into it.</summary>
+    public TimeSpan CoalesceWindow { get; }
+
+    /// <summary>Requests folded into an earlier pass instead of running their own.</summary>
+    public long FoldedRequests { get; private set; }
+
+    /// <summary>Fold requests that arrived after the pass; says which sources one suspension produced.</summary>
+    private readonly List<string> _foldedSources = [];
+
+    /// <summary>How many steps threw in the last pass; a failure disables folding so the next request retries.</summary>
+    private long _lastPassFailedSteps;
 
     /// <summary>How many times a flush was requested.</summary>
     public long Requests { get; private set; }
@@ -96,6 +117,14 @@ public sealed class SuspensionFlush
                 Coalesced++;
                 return false;
             }
+
+            // Same suspension window: one pass already wrote the state, so this source only joins the pass's log line.
+            if (LastPassUtc is { } last && DateTimeOffset.UtcNow - last < CoalesceWindow && _lastPassFailedSteps == 0)
+            {
+                FoldedRequests++;
+                _foldedSources.Add(reason);
+                return false;
+            }
             // Claim the run inside the same lock that checked it. Setting the flag after releasing the lock left a
             // window where two callers both saw "not running" and ran their steps at the same time.
             _running = true;
@@ -108,6 +137,19 @@ public sealed class SuspensionFlush
     {
         try
         {
+            string? folded = null;
+            lock (_gate)
+            {
+                if (_foldedSources.Count > 0)
+                {
+                    folded = string.Join(",", _foldedSources);
+                    _foldedSources.Clear();
+                }
+            }
+            if (folded is not null)
+                _log?.Invoke(LogLevel.Info, $"flush folded sources={folded} (one pass already wrote the state)");
+
+            lock (_gate) _lastPassFailedSteps = 0;
             int pass = 0;
             while (true)
             {
@@ -119,7 +161,7 @@ public sealed class SuspensionFlush
                     LastPassUtc = DateTimeOffset.UtcNow;
                     steps = _steps.ToArray();
                 }
-                _log?.Invoke(LogLevel.Info, $"flush pass {pass} ({reason}): {steps.Length} step(s)");
+                _log?.Invoke(LogLevel.Info, $"flush pass {pass} (sources={reason}): {steps.Length} step(s)");
                 foreach (FlushStep step in steps)
                 {
                     try
@@ -128,7 +170,11 @@ public sealed class SuspensionFlush
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                     {
-                        lock (_gate) FailedSteps++;
+                        lock (_gate)
+                        {
+                            FailedSteps++;
+                            _lastPassFailedSteps++;
+                        }
                         _log?.Invoke(LogLevel.Warning, $"flush step '{step.Name}' failed: {error.GetType().Name}: "
                                                        + error.Message);
                     }
