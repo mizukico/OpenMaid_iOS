@@ -24,6 +24,9 @@ Cases:
   E. layout at 1280x720 with a 24-unit bottom inset
   F. layout at 844x390 with a 24-unit bottom inset
   G. a triggered failure leaves a crash record
+  H. an arbitrary folder name in Games/ is listed (never skipped for its name)
+  I. the phone's geometry (1565x720, insets 111/111/35.8) with one usable entry: the card fills its column,
+     the wrapped title keeps the row's width, [Enter] intersects no label, nothing is clipped
 
 Usage:
     py -3 tools/shell/smoke-shell.py                 # build + every case
@@ -176,6 +179,7 @@ class Case:
     expect_guidance: bool = True
     logical_size: str | None = None
     safe_area: str | None = None
+    card_geometry: bool = False
 
 
 CASES = {
@@ -190,8 +194,12 @@ CASES = {
     "F": Case("F: layout at 844x390 with a 24-unit bottom inset", logical_size="844x390", safe_area="0,0,0,24"),
     # The crash path: the ASCII error page must appear, the facts and stack must reach the run log, and the path shown.
     "G": Case("G: a triggered failure leaves a crash record", ["--smoke-fail=smoke.fail"], expect_fatal="smoke.fail"),
-    # An arbitrarily named game folder already in Games/ (no header inside): the scan must count it, not skip it.
+    #  An arbitrarily named game folder already in Games/ (no header inside): the scan must count it, not skip it.
     "H": Case("H: an arbitrary folder name in Games/ is listed", expect_unknown_folder=True, expect_guidance=False),
+    # The device geometry (#W213): iPhone 17 in landscape through LiveContainer — 1565x720 logical, notch and Home
+    # indicator insets — with one usable entry in Games/, which is where the library card collapsed on the phone.
+    "I": Case("I: device geometry 1565x720, one usable library card", logical_size="1565x720",
+              safe_area="111,0,111,35.8", expect_guidance=False, card_geometry=True),
 }
 
 
@@ -285,9 +293,43 @@ class Smoke:
         self.waived_counts: dict[str, int] = {name: 0 for name in WAIVABLE}
         #: The raw output of each case, for the failure diagnostics.
         self.case_outputs: dict[str, list[str]] = {}
+        #: What the card case put in Games/, printed with the run's evidence.
+        self.card_fixture = ""
 
     def check(self, name: str, ok: bool, evidence: str) -> None:
         self.results.append((name, bool(ok), evidence))
+
+    def prepare_card_fixture(self, documents: Path) -> None:
+        """Puts one game under ``Games/`` for the card case (#W213).
+
+        The real data directory is linked, not copied and not modified (read-only usage, exactly as a device would read
+        it), so the card is a *usable* entry with the real fingerprint. Without the data on this host the case still runs:
+        an arbitrary folder builds a card too — the geometry under test is the card's, not the validator's.
+        """
+        games = documents / "Games"
+        games.mkdir(parents=True, exist_ok=True)
+        link = games / "真机几何"
+        source = Path(os.environ.get("OME_GAME_DATA", r"F:\download\CKDDM"))
+        made = False
+        if source.is_dir():
+            try:
+                if os.name == "nt":
+                    completed = subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(link), str(source)],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace")
+                    made = completed.returncode == 0 and link.exists()
+                else:
+                    os.symlink(source, link, target_is_directory=True)
+                    made = True
+            except OSError:
+                made = False
+
+        if not made:
+            link.mkdir(parents=True, exist_ok=True)
+            (link / "foo.exe").write_text("not a game header", encoding="utf-8")
+
+        self.card_fixture = f"{link} -> {source if made else 'synthetic (no game data on this host)'}"
+        print(f"  card fixture: {self.card_fixture}")
 
     def run_case(self, key: str) -> None:
         case = CASES[key]
@@ -309,6 +351,9 @@ class Smoke:
             unknown = documents / 'Games' / '創刻のテスト'
             unknown.mkdir(parents=True, exist_ok=True)
             (unknown / 'foo.exe').write_text('not a game header', encoding='utf-8')
+
+        if case.card_geometry:
+            self.prepare_card_fixture(documents)
 
         if case.expect_import:
             junk = self.run.junk(key)
@@ -469,6 +514,10 @@ class Smoke:
         if case.logical_size:
             self.check_layout(key, output, lines, case)
 
+        # 6b. The library card at the device geometry (#W213).
+        if case.card_geometry:
+            self.check_cards(key, lines)
+
         # 7. The status page's evidence: the summary shape, the log file on disk, and the field count.
         self.check_status(key, lines)
 
@@ -524,6 +573,33 @@ class Smoke:
         fields = int(fields_line.split("=", 1)[1]) if fields_line else 0
         self.check(f"{key} status page is ready and lists its fields", fields >= 10,
                    f"[status] ready fields={fields}" if fields_line else "no [status] ready line")
+
+    def check_cards(self, key: str, lines: list[str]) -> None:
+        """Asserts the library card's geometry (#W213): it fills the column, its text is not clipped, [Enter] is off it."""
+        count_line = next((line for line in lines if line.startswith("[smoke] cards page=GameLibrary")), "")
+        self.check(f"{key} the library shows one entry card", "count=1" in count_line,
+                   count_line or "no [smoke] cards line")
+
+        card = next((line for line in lines if line.startswith("[smoke] card page=GameLibrary")), "")
+        if not card:
+            for name in ("the card fills the content column", "[Enter] never covers the card's text",
+                         "the card's text is not clipped"):
+                self.check(f"{key} {name}", False, "no [smoke] card line")
+            return
+
+        def number(field: str) -> float:
+            match = re.search(rf"{field}=(-?[\d.]+)", card)
+            return float(match.group(1)) if match else -1.0
+
+        ratio, title_ratio = number("width_ratio"), number("title_ratio")
+        overlaps, clipped = number("overlaps"), number("clipped")
+        self.check(f"{key} the card fills the content column", ratio >= 0.6, card[:220])
+        # The wrapped title must be given the row's width: an HBox hands an autowrapped label its ~0 minimum width, and
+        # the text then wraps one character per line while the button stretches beside it (the phone's report).
+        self.check(f"{key} the card's title is given the row's width", title_ratio >= 0.5, card[:220])
+        self.check(f"{key} [Enter] never covers the card's text", overlaps == 0, card[:220])
+        self.check(f"{key} the card's text is not clipped", clipped == 0, card[:220])
+        self.check(f"{key} the card stays inside the safe area", "inside=1" in card and "ok=true" in card, card[:220])
 
     def check_layout(self, key: str, output: str, lines: list[str], case: Case) -> None:
         """Asserts the smoke's layout lines: fixed chrome inside the safe area, the nav above the inset."""
@@ -709,7 +785,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
-    parser.add_argument("--case", default="ABCDEFGH", help="which cases to run, e.g. A or BC")
+    parser.add_argument("--case", default="ABCDEFGHI", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--no-probe", action="store_true",
