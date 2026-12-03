@@ -116,7 +116,7 @@ def main(argv: list[str]) -> int:
             print(installed.stderr.strip(), file=sys.stderr)
             print("warning: install_name_tool could not set the framework id", file=sys.stderr)
         with open(os.path.join(framework_dir, "Info.plist"), "w", encoding="utf-8", newline="\n") as plist:
-            plist.write(FRAMEWORK_INFO_PLIST % NAME)
+            plist.write(FRAMEWORK_INFO_PLIST % (NAME, NAME))
         result = subprocess.run(["xcodebuild", "-create-xcframework", "-framework", framework_dir,
                                  "-output", xcframework], capture_output=True, text=True)
         print((result.stdout or result.stderr).strip())
