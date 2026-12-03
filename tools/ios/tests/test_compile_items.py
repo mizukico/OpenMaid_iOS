@@ -36,6 +36,7 @@ PLATFORM_REQUIRED = [
     "Assets/ResourceCache.cs",
     "Diagnostics/AudioStartProbe.cs",
     "Diagnostics/PerformanceCounters.cs",
+    "Diagnostics/GameLog.cs",
     "Diagnostics/PrologueTrace.cs",
     "GameLibrary/EngineBootMarks.cs",
     "GameLibrary/EngineEvidence.cs",
