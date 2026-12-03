@@ -10,6 +10,7 @@ namespace Ome.Platform.Ios;
 /// <param name="UserMessage">The message to show for this entry; empty when it is usable.</param>
 /// <param name="TitleKey">The recognised work's key, empty when the identity bytes matched no registered work.</param>
 /// <param name="SubPath">For a game one level below the scanned folder, the folder that holds it; empty otherwise.</param>
+/// <param name="Notes">Warnings worth showing, e.g. a file found through the case-insensitive fallback.</param>
 public sealed record GameLibraryEntry(
     string Id,
     string Directory,
@@ -18,7 +19,8 @@ public sealed record GameLibraryEntry(
     IReadOnlyList<string> FailedChecks,
     string UserMessage,
     string TitleKey = "",
-    string SubPath = "");
+    string SubPath = "",
+    IReadOnlyList<string>? Notes = null);
 
 /// <summary>
 /// The minimal game library: it scans <c>&lt;Documents&gt;/Games/&lt;anything&gt;/</c>, resolves each entry to the folder that
@@ -120,7 +122,8 @@ public static class GameLibrary
                 result.Failed.Select(c => c.Id).ToList(),
                 result.UserMessage,
                 title,
-                location.SubPath));
+                location.SubPath,
+                result.Notes));
         }
 
         return entries;

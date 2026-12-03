@@ -64,7 +64,9 @@ public static class GameLibraryLayout
                 return null;
             }
 
-            if (File.Exists(Path.Combine(root, IdentityFile)))
+            // Exact name first, then a unique case-insensitive one: a package whose header is `system4.bin` is still a game.
+            GameFileMatch direct = GameFileLookup.FindIn(root, IdentityFile);
+            if (direct.Found || direct.IsAmbiguous)
             {
                 return new GameRootLocation(root, string.Empty, 1);
             }
@@ -73,7 +75,8 @@ public static class GameLibraryLayout
             foreach (string child in Directory.EnumerateDirectories(root)
                          .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
             {
-                if (File.Exists(Path.Combine(child, IdentityFile)))
+                GameFileMatch nested = GameFileLookup.FindIn(child, IdentityFile);
+                if (nested.Found || nested.IsAmbiguous)
                 {
                     return new GameRootLocation(child, Path.GetFileName(child), 2);
                 }

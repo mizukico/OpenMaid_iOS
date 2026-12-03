@@ -116,6 +116,15 @@ public partial class GameLibraryScreen : Control
             box.AddChild(ShellUi.Label($"子目录：{entry.SubPath}", ShellUi.Muted));
         }
 
+        // Any note the import produced, e.g. a file found through the case-insensitive fallback. Nothing is renamed.
+        foreach (string note in entry.Notes ?? [])
+        {
+            if (note.Length > 0)
+            {
+                box.AddChild(ShellUi.Label($"提示：{note}", ShellUi.Muted));
+            }
+        }
+
         if (!entry.Ok)
         {
             string reason = string.IsNullOrWhiteSpace(entry.UserMessage) ? "数据不完整" : entry.UserMessage;

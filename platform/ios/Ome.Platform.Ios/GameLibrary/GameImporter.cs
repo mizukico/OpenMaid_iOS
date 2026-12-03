@@ -37,7 +37,7 @@ public static class GameImportPlanner
     /// <param name="sourceDirectory">The folder the user picked (read-only).</param>
     /// <param name="gamesRoot">The app's <c>Documents/Games</c>.</param>
     /// <param name="fileSystem">Where the checks read; a test injects a fake.</param>
-    /// <param name="validate">The data validator; defaults to <see cref="GameDataValidator.Validate(string, bool)"/>.</param>
+    /// <param name="validate">The data validator; defaults to <see cref="GameDataValidator.Validate(string, bool, IGameFileSystem?)"/>.</param>
     /// <returns>Ready with a plan, or Rejected with the sentence to show.</returns>
     public static GameImportResult Plan(
         string sourceDirectory,

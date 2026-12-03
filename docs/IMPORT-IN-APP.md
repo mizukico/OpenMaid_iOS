@@ -10,6 +10,23 @@ removed from the first screen and from Settings when the product decision change
 in". What remains is the code: [`GameImportPlanner`/`GameImporter`](../platform/ios/Ome.Platform.Ios/GameLibrary/GameImporter.cs)
 and the panel (`ImportPanel.cs`), which the headless smoke still exercises through `--import-source`.
 
+## File names: matched without renaming anything
+
+The player copies the package on a Windows machine, so a name can arrive as `data1.alf` instead of `DATA1.ALF`. iOS file
+systems are case-sensitive, so a name typed by the port would simply fail there. The read layer therefore resolves names
+in this order (`GameFileLookup`, platform layer):
+
+1. **exact** — the name as the format writes it (`DATA1.ALF`, `$1$SC0000.BIN`); a correct install is untouched;
+2. **unique case-insensitive match** — the directory listing is indexed by lowercase name, and the file is opened under
+   the **real** name the listing reported, never the name we asked for;
+3. **ambiguity** — two files that differ only by case (`DATA1.ALF` and `data1.alf`) are reported, not chosen; the message
+   lists both real names.
+
+Nothing is renamed, copied or modified: this is a read-side mapping. When the fallback was used, the library entry and
+the status page say so (`提示：case-insensitive match used: data1.alf`). The validator, the library layout and the
+resource provider all resolve through it; the tests use a **case-sensitive fake** file system (iOS semantics) so they
+cannot pass on a Windows host for the wrong reason.
+
 ## Flow (of the library, as it stands)
 
 1. **Pick a folder.** `[Import]` asks for the native bridge (`Engine.GetSingleton("OpenMaidDocuments")`, see

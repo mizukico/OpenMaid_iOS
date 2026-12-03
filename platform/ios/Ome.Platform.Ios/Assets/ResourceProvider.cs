@@ -143,6 +143,9 @@ public sealed class ResourceProvider
     private readonly Dictionary<string, ResourceHandle> _byName;
     private readonly Dictionary<int, Sys4Catalog> _appendPacks = new();
     private readonly Dictionary<string, long> _rootFiles;
+    /// <summary>lowercase name → the real name on disk, for a loose file the disk wrote in another case (read side only).</summary>
+    private readonly Dictionary<string, string> _rootFilesByLower = new(StringComparer.Ordinal);
+    private readonly List<string> _ambiguousLowerNames = [];
     private readonly IResourceCache? _cache;
 
     private ResourceProvider(string root, Sys4Catalog index, IResourceCache? cache, ReadStatistics? statistics)
@@ -151,11 +154,26 @@ public sealed class ResourceProvider
         _index = index;
         _cache = cache;
         Statistics = statistics;
-        _rootFiles = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        // Case-sensitive on purpose: the exact-name probe must match what iOS sees, and the real name is chosen by the
+        // lowercase index below, never by a case-insensitive dictionary hit.
+        _rootFiles = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (string file in Directory.EnumerateFiles(root))
         {
             string name = Path.GetFileName(file);
             _rootFiles[name] = new FileInfo(file).Length;
+            // Two files that differ only by case cannot both be chosen: remember the collision and never guess.
+            string key = name.ToLowerInvariant();
+            if (_rootFilesByLower.TryGetValue(key, out string? existing))
+            {
+                if (!_ambiguousLowerNames.Contains(key))
+                {
+                    _ambiguousLowerNames.Add(key);
+                }
+            }
+            else
+            {
+                _rootFilesByLower[key] = name;
+            }
         }
 
         _byName = new Dictionary<string, ResourceHandle>(StringComparer.OrdinalIgnoreCase);
@@ -166,12 +184,31 @@ public sealed class ResourceProvider
             {
                 continue;
             }
-            // A loose file with the same name shadows the archive copy (the engine loads loose first).
-            _byName[record.Name] = _rootFiles.TryGetValue(record.Name, out long looseSize)
-                ? Handle(record.Name, null, i, 0, looseSize, Sys4TextLayer.Loose)
+            // A loose file with the same name shadows the archive copy (the engine loads loose first). The exact name
+            // wins; a unique case-insensitive match is used under its real name, so a lower-case copy still loads on iOS.
+            string? loose = FindRootFile(record.Name);
+            _byName[record.Name] = loose is not null && _rootFiles.TryGetValue(loose, out long looseSize)
+                ? Handle(loose, null, i, 0, looseSize, Sys4TextLayer.Loose)
                 : Handle(record.Name, index.Archives[record.ArchiveId], i, record.Offset, record.Size,
                     Sys4TextLayer.Archive);
         }
+    }
+
+    /// <summary>The real loose-file name for a catalog name: exact first, then a unique case-insensitive match.</summary>
+    private string? FindRootFile(string name)
+    {
+        if (_rootFiles.ContainsKey(name))
+        {
+            return name;
+        }
+
+        string key = name.ToLowerInvariant();
+        if (_ambiguousLowerNames.Contains(key))
+        {
+            return null;                     // two case variants: refuse to pick one, fall back to the archive copy
+        }
+
+        return _rootFilesByLower.TryGetValue(key, out string? real) ? real : null;
     }
 
     /// <summary>Read counters, when the caller asked for them (a test uses them to prove streaming).</summary>
@@ -187,8 +224,18 @@ public sealed class ResourceProvider
     public static ResourceProvider Open(string gameRoot, IResourceCache? cache = null, ReadStatistics? statistics = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameRoot);
-        return new ResourceProvider(Path.GetFullPath(gameRoot), Sys4Catalog.Load(Path.Combine(gameRoot, "SYS4INI.BIN")),
-            cache, statistics);
+        string root = Path.GetFullPath(gameRoot);
+        // Exact name first; a unique case-insensitive match opens under its real name (iOS file systems match case).
+        GameFileMatch catalog = GameFileLookup.FindIn(root, "SYS4INI.BIN");
+        if (!catalog.Found)
+        {
+            throw new FileNotFoundException(
+                catalog.IsAmbiguous ? "SYS4INI.BIN: " + catalog.Note
+                                    : $"SYS4INI.BIN was not found under {root}",
+                Path.Combine(root, "SYS4INI.BIN"));
+        }
+
+        return new ResourceProvider(root, Sys4Catalog.Load(catalog.Path!), cache, statistics);
     }
 
     /// <summary>Resolves a packed id: high byte selects the catalog, low 24 bits index it.</summary>
@@ -231,11 +278,13 @@ public sealed class ResourceProvider
         string archive = record.ArchiveId >= 0 && record.ArchiveId < catalog.Archives.Count
             ? catalog.Archives[record.ArchiveId]
             : string.Empty;
-        // Loose-first, exactly as the engine loads: a loose file with the record's name shadows the archive copy.
-        if (_rootFiles.TryGetValue(record.Name, out long looseSize))
+        // Loose-first, exactly as the engine loads: a loose file with the record's name shadows the archive copy. The
+        // exact name wins; a unique case-insensitive match is used under its real name (iOS matches case).
+        string? looseRecord = FindRootFile(record.Name);
+        if (looseRecord is not null && _rootFiles.TryGetValue(looseRecord, out long looseSize))
         {
             return ResourceResult<ResourceHandle>.Success(
-                Handle(record.Name, null, packedId, 0, looseSize, Sys4TextLayer.Loose));
+                Handle(looseRecord, null, packedId, 0, looseSize, Sys4TextLayer.Loose));
         }
         return ResourceResult<ResourceHandle>.Success(
             Handle(record.Name, archive.Length == 0 ? null : archive, packedId, record.Offset, record.Size,
@@ -252,10 +301,11 @@ public sealed class ResourceProvider
         {
             return ResourceResult<ResourceHandle>.Success(known);
         }
-        if (_rootFiles.TryGetValue(name, out long rootSize))
+        string? looseName = FindRootFile(name);
+        if (looseName is not null && _rootFiles.TryGetValue(looseName, out long rootSize))
         {
             return ResourceResult<ResourceHandle>.Success(
-                Handle(name, null, null, 0, rootSize, Sys4TextLayer.Loose));
+                Handle(looseName, null, null, 0, rootSize, Sys4TextLayer.Loose));
         }
         return ResourceResult<ResourceHandle>.Failure(ResourceError.NotFound, $"resource '{name}' is not in the catalog or the root");
     }

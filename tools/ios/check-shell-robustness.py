@@ -393,6 +393,27 @@ class Checker:
             "Guidance() mentions the Games folder and the two magic values, not 'arterial'",
         )
 
+        # 15. File names are matched case-insensitively on the read side only (#W207): exact first, real name opened.
+        lookup = self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameFileLookup.cs")
+        self.check(
+            "A file name is resolved exactly first, then by a unique lowercase match",
+            "if (_files.FileExists(exact))" in lookup and "ToLowerInvariant()" in lookup
+            and "names.Count > 1" in lookup,
+            "exact probe -> lowercase index -> ambiguity (never a choice)",
+        )
+        self.check(
+            "The fallback opens the real name, never the constructed one, and never changes anything",
+            "match.UsedFallback" in lookup or "UsedFallback: true" in lookup,
+            "GameFileMatch carries the disk name; the lookup only maps",
+        )
+        self.check(
+            "The validator and the provider both go through the lookup",
+            "GameFileLookup(root, files)" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameDataValidator.cs")
+            and "GameFileLookup.FindIn(root, \"SYS4INI.BIN\")" in
+                self.read("platform/ios/Ome.Platform.Ios/Assets/ResourceProvider.cs"),
+            "validator + provider resolve names through GameFileLookup",
+        )
+
         # 14. The status evidence must not depend on the page's chrome or on a writable Documents (#W200 determinism).
         self.check(
             "The status evidence is printed before the page's UI is built",

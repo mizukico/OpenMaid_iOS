@@ -292,7 +292,8 @@ internal static class ShellStatus
         string state = entry.Ok
             ? "可用"
             : "不可用：" + (string.IsNullOrWhiteSpace(entry.UserMessage) ? "数据不完整" : entry.UserMessage);
-        return $"{entry.Id} · {state}";
+        string notes = entry.Notes is { Count: > 0 } list ? "；" + string.Join("；", list) : string.Empty;
+        return $"{entry.Id} · {state}{notes}";
     }
 
     private static string SafeText(Func<string> read)
