@@ -519,6 +519,25 @@ xcodebuild clean -project "$PROJECT_PATH" -scheme "$SCHEME" -configuration "$XCO
 echo "== xcodebuild archive (unsigned, arm64) =="
 ARCHIVE_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "archive started: $ARCHIVE_STARTED_UTC"
+# Engine linking is done with build settings on the command line, not through the project file (#W221).
+# A build file in a Frameworks phase only becomes `-framework X` when Xcode can resolve the reference,
+# and the failure is silent - run 47072384258 archived with no `-framework OME` at all while the phase
+# looked right. xcodebuild takes these three settings directly, so no project parsing is involved.
+ENGINE_LINK_SETTINGS=()
+if [[ ( "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ) && -d "$XCODE_DIR/OME.framework" ]]; then
+  ENGINE_FRAMEWORK_DIR="$(cd "$XCODE_DIR" && pwd)"
+  ENGINE_LINK_SETTINGS=(
+    "FRAMEWORK_SEARCH_PATHS=\$(inherited) $ENGINE_FRAMEWORK_DIR"
+    "OTHER_LDFLAGS=\$(inherited) -framework OME -Wl,-u,_godotsharp_game_main_init"
+    "LD_RUNPATH_SEARCH_PATHS=\$(inherited) @executable_path/Frameworks"
+  )
+  echo "engine link settings:"
+  printf '  %s\n' "${ENGINE_LINK_SETTINGS[@]}"
+  if [[ ! -f "$ENGINE_FRAMEWORK_DIR/OME.framework/OME" ]]; then
+    echo "error: $ENGINE_FRAMEWORK_DIR/OME.framework/OME is missing before the archive" >&2
+    exit 1
+  fi
+fi
 set -o pipefail
 xcodebuild archive \
   -project "$PROJECT_PATH" \
@@ -527,6 +546,7 @@ xcodebuild archive \
   -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE_PATH" \
   -derivedDataPath "$OUT_DIR/DerivedData-$MODE" \
+  ${ENGINE_LINK_SETTINGS[@]+"${ENGINE_LINK_SETTINGS[@]}"} \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   PROVISIONING_PROFILE_SPECIFIER="" EXPANDED_CODE_SIGN_IDENTITY="" \
@@ -619,18 +639,20 @@ if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
   # project (run 47057014227: the app had no Frameworks directory), so the build places it itself and
   # then proves both halves of that contract (#W214).
   if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
-    APP_FRAMEWORKS="$APP_PATH/Frameworks"
-    DEVICE_SLICE="$(find "$XCODE_DIR" -path '*_aot.xcframework/ios-arm64/OME.framework' -type d -print -quit 2>/dev/null || true)"
-    if [[ -n "$DEVICE_SLICE" && ! -d "$APP_FRAMEWORKS/OME.framework" ]]; then
-      mkdir -p "$APP_FRAMEWORKS"
-      cp -R "$DEVICE_SLICE" "$APP_FRAMEWORKS/" && echo "embedded engine manually: $APP_FRAMEWORKS/OME.framework"
-    fi
+    # Order matters (#W221): the link is proven first (a load command in the app binary), and only then
+    # is the copy checked and its hash compared with the library this run published.
     LOAD_COMMAND="$(otool -L "$APP_BIN" 2>/dev/null | grep -c 'OME.framework/OME' || true)"
     echo "app binary load commands naming OME.framework: ${LOAD_COMMAND:-0}"
     if [[ "${LOAD_COMMAND:-0}" == "0" ]]; then
       echo "error: the app binary has no @rpath/OME.framework/OME load command; the framework was linked but not used." >&2
       otool -L "$APP_BIN" 2>/dev/null | head -n 20 >&2 || true
       exit 1
+    fi
+    APP_FRAMEWORKS="$APP_PATH/Frameworks"
+    DEVICE_SLICE="$(find "$XCODE_DIR" -path '*_aot.xcframework/ios-arm64/OME.framework' -type d -print -quit 2>/dev/null || true)"
+    if [[ -n "$DEVICE_SLICE" && ! -d "$APP_FRAMEWORKS/OME.framework" ]]; then
+      mkdir -p "$APP_FRAMEWORKS"
+      cp -R "$DEVICE_SLICE" "$APP_FRAMEWORKS/" && echo "embedded engine manually: $APP_FRAMEWORKS/OME.framework"
     fi
   fi
 
