@@ -780,6 +780,19 @@ if [[ -d "$ROOT/platform/ios/native/DocumentPicker" ]]; then
   export NATIVE_BRIDGE_STATE
 fi
 
+# The font goes into the app before it is zipped: Godot's exporter only packs files it has imported,
+# and a font the game loads by path is not always among them (app-v0.3.0/.2/.3 shipped a pack with the
+# scenes but no font). ShellTheme looks in the bundle after the pack, so this makes Chinese render
+# either way.
+if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
+  FONT_SOURCE="$ROOT/overlay/godot/shell/Assets/fonts/NotoSansSC-Regular.otf"
+  if [[ -f "$FONT_SOURCE" ]]; then
+    mkdir -p "$APP_PATH/Assets/fonts"
+    cp "$FONT_SOURCE" "$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf"
+    echo "font beside the executable: $(wc -c <"$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf" | tr -d ' ') bytes"
+  fi
+fi
+
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
 IPA_PATH="$OUT_DIR/$(basename "$APP_PATH" .app)-${MODE}.ipa"
 IPA_DIR="$OUT_DIR/ipa-$MODE"
@@ -810,16 +823,6 @@ fi
 # Chinese label renders as boxes (the reported device defect) even though the build "succeeded".
 # Checked in the shipped .pck, and in the executable too because an export may embed the pack.
 if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
-  # Ship the font beside the executable as well as in the pack. Godot's exporter only packs files it
-  # has imported, and a font the game loads by path is not always among them (app-v0.3.0/.2/.3 shipped
-  # a pack with the scenes but no font). ShellTheme now looks in the bundle after the pack, so copying
-  # it here makes Chinese render either way.
-  FONT_SOURCE="$ROOT/overlay/godot/shell/Assets/fonts/NotoSansSC-Regular.otf"
-  if [[ -f "$FONT_SOURCE" ]]; then
-    mkdir -p "$APP_PATH/Assets/fonts"
-    cp "$FONT_SOURCE" "$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf"
-    echo "font beside the executable: $(wc -c <"$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf" | tr -d ' ') bytes"
-  fi
   FONT_IN_PACK="$(unzip -p "$IPA_PATH" "Payload/$(basename "$APP_PATH")/*.pck" 2>/dev/null \
     | LC_ALL=C grep -a -c 'Assets/fonts/NotoSansSC-Regular.otf' || true)"
   FONT_IN_BUNDLE="$( [[ -f "$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf" ]] && echo 1 || echo 0 )"
