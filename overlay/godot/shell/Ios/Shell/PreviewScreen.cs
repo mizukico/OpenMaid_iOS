@@ -41,7 +41,7 @@ public partial class PreviewScreen : Control
             ShellSelfCheck.Add(this, "preview");
             ShellUi.StyleAll(this);
             _root = ShellPaths.GameDataRoot();
-        string firstAvailable = ScriptPreviewBuilder.KnownFiles.FirstOrDefault(Exists) ?? _currentFile;
+            string firstAvailable = ScriptPreviewBuilder.KnownFiles.FirstOrDefault(Exists) ?? _currentFile;
             _currentFile = firstAvailable;
             SelectInDropdown(firstAvailable);
             Load(0);
@@ -50,7 +50,11 @@ public partial class PreviewScreen : Control
 
     private void BuildLayout()
     {
-        VBoxContainer layout = ShellUi.AddLayout(this);
+        // The page scrolls as a whole, exactly like the library and settings pages: with the real font metrics the
+        // column is taller than a 390-unit screen (the 844x390 gate caught the Layout at 371 units, 17 past the
+        // inset), and a container is never allowed to shrink below its children's combined minimum. One scroll for the
+        // page, no nested scroll: the body text below grows the column instead of owning a second scroll view.
+        VBoxContainer layout = ShellUi.AddScrollingLayout(this);
         layout.AddThemeConstantOverride("separation", 8);
 
         var bar = new HBoxContainer();
@@ -88,16 +92,16 @@ public partial class PreviewScreen : Control
         locate.Pressed += LocateKnownSample;
         pager.AddChild(locate);
 
-        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        layout.AddChild(scroll);
+        // FitContent: the label is exactly as tall as its lines, so the page's scroll (not a second one) reaches them.
         _body = new RichTextLabel
         {
             BbcodeEnabled = true,
             FitContent = true,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SelectionEnabled = true,
         };
-        scroll.AddChild(_body);
+        layout.AddChild(_body);
     }
 
     private void SelectInDropdown(string name)
@@ -112,6 +116,9 @@ public partial class PreviewScreen : Control
     private void Load(int skip)
     {
         _root = ShellPaths.GameDataRoot();
+        // One line, so a run proves the page reads through the same Documents resolution as everything else (and never
+        // the .app bundle, which was the v0.2.3 device bug).
+        GD.Print($"[preview] root={_root} file={_currentFile}");
         string path = Path.Combine(_root, _currentFile);
         if (!File.Exists(path))
         {

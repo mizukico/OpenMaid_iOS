@@ -320,7 +320,11 @@ class Smoke:
             arguments.append(f"--logical-size={case.logical_size}")
             # When the build injected the font, the layout cases run with it: its metrics are what pushed the nav past
             # the inset on the device, so the gate must measure that font when it is there (and still pass without it).
-            available_font = next((candidate for candidate in DEFAULT_FONTS if candidate.is_file()), None)
+            # ``OME_SMOKE_FONT`` wins, so the same gate can be re-measured with another face (e.g. Noto Sans JP) without
+            # touching the repository: the metrics question must be answered, not assumed.
+            chosen = Path(os.environ["OME_SMOKE_FONT"]) if os.environ.get("OME_SMOKE_FONT") else None
+            available_font = chosen if chosen is not None and chosen.is_file() else next(
+                (candidate for candidate in DEFAULT_FONTS if candidate.is_file()), None)
             if available_font is not None:
                 arguments.append(f"--font-file={available_font}")
         if case.safe_area:
@@ -420,6 +424,16 @@ class Smoke:
                        f"source={source} documents={documents}")
             self.check(f"{key} the guidance names the same Documents directory", guidance_documents == documents,
                        f"guidance-documents={guidance_documents or '<none>'}")
+
+        # 4e. The preview page reads through the same resolution: its root is under Documents and never inside an .app
+        # bundle (the preview page is the one screen that reads files by path, so it is the one that can leak the bug).
+        preview_line = next((line for line in lines if line.startswith("[preview] root=")), "")
+        preview_root = preview_line.split("root=", 1)[1].split(" file=", 1)[0] if " root=" in preview_line else ""
+        preview_in_bundle = re.search(r"[\\/][^\\/]*\.app([\\/]|$)", preview_root, re.IGNORECASE) is not None
+        preview_under_documents = documents_match is not None and preview_root.startswith(documents_match.group(1))
+        self.check(f"{key} the preview reads from the resolved Documents root",
+                   bool(preview_root) and not preview_in_bundle and preview_under_documents,
+                   preview_line or "no [preview] root= line")
 
         if case.expect_import:
             rejected = "[smoke] import=rejected message=" in output

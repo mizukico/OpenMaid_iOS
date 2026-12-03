@@ -311,6 +311,13 @@ class Checker:
             "HFlowContainer for the five actions",
         )
         self.check(
+            "The preview page scrolls as a whole (no nested scroll)",
+            "ShellUi.AddScrollingLayout(this)" in self.read(str(shell / "PreviewScreen.cs"))
+            and "new ScrollContainer" not in self.read(str(shell / "PreviewScreen.cs"))
+            and "FitContent = true" in self.read(str(shell / "PreviewScreen.cs")),
+            "PreviewScreen: AddScrollingLayout, the body label grows the column instead of owning a second scroll",
+        )
+        self.check(
             "The gate runs the layout cases at two logical sizes",
             'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
             and "def check_layout(" in smoke and "every page's layout is inside the safe area" in smoke,
