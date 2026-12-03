@@ -696,7 +696,7 @@ def main() -> int:
             print(f"build: {detail}")
 
         # Copies, after the build: each run gets its own .godot cache and its own user:// directory.
-        copy_project(SHELL_SRC, run.shell, run_id, "Open Maid iOS Shell")
+        copy_project(SHELL_SRC, run.shell, run_id, "OpenMaid")
         copy_project(PROBE_SRC, run.probe, run_id, "FontProbe")
 
         smoke = Smoke(godot, run, arguments.frames, arguments.timeout)
