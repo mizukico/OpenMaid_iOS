@@ -365,6 +365,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           未签名 IPA，需自行重签（SideStore / LiveContainer）。iOS 27 / arm64 / `org.openmaid.ome`。
 
+          **本版起，App 信息里的版本号与 tag 一致**：设置 → 通用 → iPhone 储存 里显示的就是这个 tag 的版本
+          （`app-v0.3.9` → `0.3.9`）。此前各版都是导出模板的 `0.2.0`，装完无法据此判断版本（#W244）。
+
           **本包形态**：`project_kind=engine-ui` 时是**单包**——壳的四页（游戏库 / 字体全集 / 正文预览 / 设置）
           + 状态/诊断页 + OME 引擎（NativeAOT，`OME.framework` 内嵌）在同一个 app 里，装上点库页的「进入」即可。
           `project_kind=engine` 时只有一个引擎壳，没有那四页。两者都**不含任何游戏数据**。
