@@ -186,11 +186,25 @@ public partial class IosBoot : Control
             MouseFilter = MouseFilterEnum.Ignore,
         };
         _detail.AddThemeFontSizeOverride("normal_font_size", 14);
-        layout.AddChild(_detail);
+
+        // The detail and the import panel live in a scrolling column, while the navigation row stays pinned to the
+        // bottom of the safe area. Without the split, a taller content (a longer guidance, a bigger font metric) pushes
+        // the nav past the layout's bottom — the 3 px overflow the 844x390 gate run caught.
+        var content = new ScrollContainer
+        {
+            Name = "Content",
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        layout.AddChild(content);
+        var column = new VBoxContainer { Name = "Column", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        column.AddThemeConstantOverride("separation", 8);
+        content.AddChild(column);
+        column.AddChild(_detail);
 
         // The guidance has to be actionable, not just text: this is where the player imports the 5 GiB through the
         // app's own document picker instead of fighting LiveContainer's container from a computer.
-        layout.AddChild(new ImportPanel(AfterImport));
+        column.AddChild(new ImportPanel(AfterImport));
         layout.AddChild(Navigation());
     }
 
