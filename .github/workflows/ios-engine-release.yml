@@ -356,15 +356,31 @@ jobs:
           for f in release-stage/*; do UPLOAD+=("$f"); done
           ls -l release-stage
           cat > release-notes.md <<'EOF'
-          未签名 IPA，需自行重签（SideStore / LiveContainer）。本包是**引擎壳**：Godot 外壳 + OME 引擎
-          （NativeAOT，`OME.dylib` 经 `OME_aot.xcframework` 内嵌），不含任何游戏数据（D-017）。
-          数据按 D-017 放进 app 沙盒的 Documents/Games/arterial/。
+          未签名 IPA，需自行重签（SideStore / LiveContainer）。iOS 27 / arm64 / `org.openmaid.ome`。
+
+          **本包形态**：`project_kind=engine-ui` 时是**单包**——壳的四页（游戏库 / 字体全集 / 正文预览 / 设置）
+          + 状态/诊断页 + OME 引擎（NativeAOT，`OME.framework` 内嵌）在同一个 app 里，装上点库页的「进入」即可。
+          `project_kind=engine` 时只有一个引擎壳，没有那四页。两者都**不含任何游戏数据**。
+
+          **数据怎么放**：整包放进 `Documents/Games/<任意目录名>/`（库页会显示真机绝对路径，形如
+          `…/Data/Application/<UUID>/Documents/Games/…`）。目录名不限；最多下探 2 层取最浅的安装；
+          多余 exe/dll/备份目录只忽略不报错；文件名大小写兼容（先精确匹配，再盲索引，打开用磁盘真名）。
+
+          **中文渲染**：随包 Noto Sans SC（OFL，见 `NOTICE`），同时位于 `.app/Assets/fonts/` 与（导出打通时）pck 内，
+          壳按「pck → 可执行文件旁」的顺序查找。若界面出现方块，请把 `Documents/OpenMaidLogs/shell-*.log`
+          里 `font=` 那一行发来。
+
+          **出问题怎么反馈**：进「设置 → 状态/诊断」整屏截图（版本/OS/尺寸/安全区/bundle id/Documents 与 Games
+          路径/字体与缺字/页数/日志完整路径与最近 40 行都在那一页）。引擎起不动时看 `Documents/OpenMaidLogs/game-*.log`，
+          其中 `[scan] source=` 会说明是壳没传根还是目录不对。
+
+          **本包已知**：未链入 FFmpeg（语音/影片不可用，会报「媒体不可用」而不是崩）；原生文件夹选择器未生效，
+          导入入口已撤（数据由用户整包放入）；headless 冒烟会豁免 1 类环境噪声（空路径字体 + 其同源伴随行），
+          判据见 `docs/SHELL-SMOKE.md`。
 
           引擎入口符号：`godotsharp_game_main_init`，见 `ARTIFACTS.txt` 与同批上传的 `nm-*.txt`。
-          `SHA256SUMS.txt` 覆盖本 Release 的**全部**资产（IPA、build-info.json、ARTIFACTS.txt、symbols/*.txt），
-          在下载目录执行 `shasum -a 256 -c SHA256SUMS.txt` 即可逐条复算。
-          哈希是每轮不同的（`.a`/`.dylib` 内含时间戳），请以本 run 的 `ARTIFACTS.txt` 为准，不要把哈希当恒定量。
-          本次未链入 FFmpeg（媒体线尚未接入 iOS），因此不含 LGPL 重链接材料；接入后按 v0.1.6 的方式同批发布。
+          `SHA256SUMS.txt` 覆盖本 Release 的**全部**资产，下载后在目录内执行 `shasum -a 256 -c SHA256SUMS.txt` 即可复算。
+          哈希每轮不同（`.dylib`/`.a` 含时间戳），以本 run 的 `ARTIFACTS.txt` 为准。
           EOF
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "OpenMaid iOS 引擎壳 $TAG" --notes-file release-notes.md --verify-tag
