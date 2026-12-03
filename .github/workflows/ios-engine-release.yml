@@ -311,6 +311,23 @@ jobs:
       # 资产：未签名 IPA + SHA256SUMS.txt + build-info.json + ARTIFACTS.txt + 符号清单。
       # SHA256SUMS.txt 由 build_ios.sh 在本地算好（覆盖全部发布资产，除它自己），这里只做三件事：
       # 复算校验、与 build-info.json 声明的 releaseAssets 对齐、原样上传。集合不再在 CI 里重新猜测。
+      # The package is uploaded before anything is published (#W227). A release that fails for its own
+      # reasons (a tag already has a Release, a network blip) must not cost a macOS build: with the IPA
+      # and its checksums in an artifact, tools/ios/publish_from_artifact.sh republishes in seconds.
+      - name: Keep the package before publishing it
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmaid-ios-package-${{ github.run_number }}-${{ github.sha }}
+          path: |
+            artifacts/*.ipa
+            artifacts/SHA256SUMS.txt
+            artifacts/build-info.json
+            artifacts/ARTIFACTS.txt
+            artifacts/nm-*.txt
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish the unsigned engine shell to GitHub Releases
         if: startsWith(github.ref, 'refs/tags/')
         env:
