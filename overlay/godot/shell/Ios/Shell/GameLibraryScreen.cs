@@ -21,6 +21,8 @@ public partial class GameLibraryScreen : Control
     private Label _status = null!;
     private Label _launch = null!;
     private Label _selfCheck = null!;
+    //: The last scan, so the smoke can run the [Enter] path without a pointer.
+    private LibraryScreenModel? _screen;
 
     public override void _Ready()
     {
@@ -73,19 +75,30 @@ public partial class GameLibraryScreen : Control
         }
 
         LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
+        _screen = screen;
+        // "Can I play?" is "did the engine get packed into this app", not "did something register a launcher": in the
+        // single package the engine is instantiated on [Enter], long after this page is drawn (#W228, app-v0.3.5).
+        // Printed before the branch below: it is a fact about the package, so it is there with or without game data.
+        bool packaged = EngineHandover.EngineShipped;
+        string availability = packaged ? "packaged" : EngineLaunchBridge.Current is null ? "missing" : "registered";
+        GD.Print($"[library] engine-availability={availability} scene={EngineHandover.EngineScenePath}");
         if (screen.State == LibraryScreenState.Guidance)
         {
             _status.Text = ShellTheme.HasCjk ? "还没有游戏数据" : "SHELL OK: no game data yet (this is normal)";
             _launch.Text = ShellTheme.HasCjk ? screen.Guidance : ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory());
-            ShellSelfCheck.Refresh(_selfCheck, "library", "data=guidance games=0");
+            ShellSelfCheck.Refresh(_selfCheck, "library", $"data=guidance games=0 engine={availability}");
             return;
         }
 
         int usable = screen.Entries.Count(e => e.Ok);
-        string engine = EngineLaunchBridge.Current is null ? "引擎：未接入" : "引擎：已注册";
+        string engine = packaged
+            ? "引擎：已打进本包（进入时启动）"
+            : EngineLaunchBridge.Current is null
+                ? "引擎：未接入"
+                : "引擎：已注册（外部入口）";
         _status.Text = $"扫描到 {screen.Entries.Count} 个目录，其中 {usable} 个可用 · {engine}";
         ShellSelfCheck.Refresh(_selfCheck, "library",
-            $"data=library games={screen.Entries.Count} usable={usable} engine={(EngineLaunchBridge.Current is null ? "none" : "registered")}");
+            $"data=library games={screen.Entries.Count} usable={usable} engine={availability}");
         foreach (GameLibraryEntry entry in screen.Entries)
         {
             _entries.AddChild(EntryRow(entry));
@@ -168,7 +181,12 @@ public partial class GameLibraryScreen : Control
         ImageProfile profile = GameTitleProfile.Apply(entry);
         GD.Print($"[library] picture-profile={profile.Name} title={GameTitleProfile.DisplayName(entry)}");
 
-        EngineLaunchResult result = GameLibraryFlow.Launch(entry, EngineLaunchBridge.Current);
+        // The launcher: in the single package the engine is instantiated right here, on the tap; the bridge only serves a
+        // build whose engine is an external entry point (it registers when an engine is already running).
+        IEngineLauncher? launcher = EngineHandover.EngineShipped
+            ? EngineHandover.Launcher(this)
+            : EngineLaunchBridge.Current;
+        EngineLaunchResult result = GameLibraryFlow.Launch(entry, launcher);
         _launch.Text = EngineLaunchText.Display(result);
         _launch.Modulate = result.Status switch
         {
@@ -177,15 +195,25 @@ public partial class GameLibraryScreen : Control
             _ => new Color(1.0f, 0.45f, 0.45f),
         };
         GD.Print($"[library] launch id={entry.Id} status={result.Status} message={result.Message} detail={result.Detail}");
+    }
 
-        // A started engine is handed the root the library resolved — the layer that carries SYSTEM4.BIN, not the folder
-        // the player copied — so the engine's startup uses it instead of scanning (#W225).
-        if (result.Status == EngineLaunchStatus.Started
-            && EngineHandover.Plan(entry.Directory, GameLaunchSource.Library, out _)
-            && EngineHandover.Attach(this, entry.Directory))
+    /// <summary>
+    /// Runs the <c>[Enter]</c> path for the first usable entry. Headless runs have no finger to tap, so the smoke calls
+    /// this and asserts the same log lines the button produces (#W228).
+    /// </summary>
+    /// <returns>Whether an entry was activated.</returns>
+    public bool EnterFirstUsable()
+    {
+        GameLibraryEntry? entry = _screen?.Entries.FirstOrDefault(e => e.Ok);
+        if (entry is null)
         {
-            GD.Print($"[library] engine-attached id={entry.Id} root={entry.Directory}");
+            GD.Print("[smoke] enter=none");
+            return false;
         }
+
+        GD.Print($"[smoke] enter=activated id={entry.Id} root={entry.Directory}");
+        OnEntryActivated(entry);
+        return true;
     }
 
     private static string Prefix(string value) => value.Length <= 8 ? value : value[..8];
