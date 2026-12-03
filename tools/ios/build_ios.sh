@@ -408,7 +408,7 @@ fi
 #         script re-runs on every export (the same file is rewritten for DEVELOPMENT_TEAM anyway). ----
 BRIDGE_SRC="$ROOT/platform/ios/native/DocumentPicker"
 if [[ -d "$BRIDGE_SRC" ]]; then
-  python3 "$ROOT/tools/ios/inject_document_picker.py" "$BRIDGE_SRC" "$XCODE_DIR/$(basename "$PROJECT_PATH")" "${GODOT_TEMPLATES_DIR:-}" \
+  python3 "$ROOT/tools/ios/inject_document_picker.py" "$BRIDGE_SRC" "$XCODE_DIR/$(basename "$PROJECT_PATH")" "${GODOT_TEMPLATES_DIR:-}" "$APP_NAME" \
     || { echo "error: the folder-picker bridge could not be added to the exported project" >&2; exit 1; }
 else
   echo "error: $BRIDGE_SRC is missing; the import panel would fall back to a path field" >&2
@@ -559,11 +559,16 @@ done < <(find "$APP_PATH/Frameworks" -maxdepth 2 -name 'Info.plist' -print 2>/de
 # --- 5e. The folder-picker bridge must really be in the app: the singleton name and the entry point
 #         are strings the compiled .mm carries (#W167), so the binary is the evidence. --------------
 if [[ -d "$ROOT/platform/ios/native/DocumentPicker" ]]; then
+  # The class symbol is stronger evidence than a string: it survives as a Mach-O symbol when the
+  # object is linked, and its absence is unambiguous (run 46999401950: injection logged success but
+  # xcodebuild never compiled the file, and the string check could not tell the two apart).
+  BRIDGE_SYMBOLS="$(nm -gU "$APP_BIN" 2>/dev/null | grep -c '_OBJC_CLASS_\$_OpenMaidDocuments' || true)"
   BRIDGE_HITS="$(LC_ALL=C grep -a -c -E 'OpenMaidDocuments|pick_folder' "$APP_BIN" 2>/dev/null || true)"
-  echo "folder-picker bridge strings in the app binary: ${BRIDGE_HITS:-0}"
-  if [[ "${BRIDGE_HITS:-0}" == "0" ]]; then
-    echo "error: the app binary carries no OpenMaidDocuments/pick_folder string; the bridge was not compiled in." >&2
-    echo "note: its absence is the [Import] fallback to a path field, so the package is refused here." >&2
+  echo "folder-picker bridge: ObjC class symbol=${BRIDGE_SYMBOLS:-0}, string hits=${BRIDGE_HITS:-0}"
+  if [[ "${BRIDGE_SYMBOLS:-0}" == "0" ]]; then
+    echo "error: the app binary exports no _OBJC_CLASS_\$_OpenMaidDocuments; the bridge object was not linked in." >&2
+    echo "note: check the archive log for a 'CompileC ... OpenMaidDocuments.mm' line - without it the file" >&2
+    echo "      never entered the app target's Sources phase." >&2
     exit 1
   fi
 fi

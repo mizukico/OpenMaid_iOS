@@ -44,10 +44,13 @@ def unique_id(existing: set[str], seed: str) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
+    if len(argv) != 4:
         print(__doc__.splitlines()[0])
         return 2
-    src_dir, xcodeproj, templates = (os.path.abspath(p) for p in argv)
+    src_dir = os.path.abspath(argv[0])
+    xcodeproj = os.path.abspath(argv[1])
+    templates = os.path.abspath(argv[2])
+    target_name = argv[3]
     pbxproj = os.path.join(xcodeproj, "project.pbxproj")
     if not os.path.isfile(pbxproj):
         print(f"error: no project.pbxproj under {xcodeproj}", file=sys.stderr)
@@ -90,20 +93,40 @@ def main(argv: list[str]) -> int:
                   f"fileRef = {file_ref} /* OpenMaidDocuments.mm */; }};")
     text = text[:anchor.start(1)] + text[anchor.start(1):].replace(anchor.group(1), anchor.group(1) + build_line, 1)
 
-    # 3. the app target's Sources phase: the longest files list is the app's
-    phases = list(re.finditer(r"(\n\t\t[0-9A-F]{24} /\* Sources \*/ = \{\n\t\t\tisa = PBXSourcesBuildPhase;(.*?)\n\t\t\};)",
+    # 3. Append to the app target's Sources phase. The project has several native targets (Godot's
+    #    template ships more than the app), so the phase is found through the target, not by picking
+    #    whichever list is longest - a file added to the wrong target is never compiled (measured in
+    #    run 46999401950: xcodebuild's log contained no OpenMaidDocuments at all).
+    targets = list(re.finditer(r"\n\t\t([0-9A-F]{24}) /\* ([^*]+) \*/ = \{\n\t\t\tisa = PBXNativeTarget;(.*?)\n\t\t\};",
+                              text, re.DOTALL))
+    if not targets:
+        print("error: no PBXNativeTarget in the project", file=sys.stderr)
+        return 1
+    wanted = [t for t in targets if t.group(2).strip() == target_name]
+    if not wanted:
+        print(f"error: no native target named {target_name!r}; targets: "
+              f"{[t.group(2).strip() for t in targets]}", file=sys.stderr)
+        return 1
+    target = wanted[0]
+    phase_match = re.search(r"([0-9A-F]{24}) /\* Sources \*/,", target.group(3))
+    if not phase_match:
+        print(f"error: target {target_name!r} has no Sources build phase", file=sys.stderr)
+        return 1
+    phase_id = phase_match.group(1)
+    phases = list(re.finditer(r"\n\t\t" + phase_id + r" /\* Sources \*/ = \{\n\t\t\tisa = PBXSourcesBuildPhase;(.*?)\n\t\t\};",
                               text, re.DOTALL))
     if not phases:
-        print("error: no PBXSourcesBuildPhase", file=sys.stderr)
+        print(f"error: PBXSourcesBuildPhase {phase_id} not found", file=sys.stderr)
         return 1
-    phase = max(phases, key=lambda m: len(m.group(2)))
+    phase = phases[0]
     entry = f"\n\t\t\t\t{build_ref} /* OpenMaidDocuments.mm in Sources */,"
-    body = phase.group(2)
+    body = phase.group(1)
     if "files = (" in body:
         new_body = body.replace("files = (", "files = (" + entry, 1)
     else:
         new_body = body + "\n\t\t\tfiles = (" + entry + "\n\t\t\t);"
-    text = text[:phase.start(2)] + new_body + text[phase.end(2):]
+    text = text[:phase.start(1)] + new_body + text[phase.end(1):]
+    print(f"project.pbxproj: appended to target {target_name!r} (phase {phase_id})")
 
     # 4. HEADER_SEARCH_PATHS: the bridge includes Godot's plugin header from the templates.
     header_dir = None
