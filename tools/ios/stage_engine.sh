@@ -63,7 +63,7 @@ fi
 # glob the engine already uses - the platform layer they need is imported by patches/ios/0006.
 if [[ "${OME_STAGE_WITH_SHELL:-0}" == "1" ]]; then
   echo "-- single package: shell into the engine stage --"
-  for scene in IosBoot.tscn GameLibrary.tscn FontCoverage.tscn Preview.tscn Settings.tscn; do
+  for scene in IosBoot.tscn GameLibrary.tscn FontCoverage.tscn Preview.tscn Settings.tscn Status.tscn; do
     cp "$ROOT/overlay/godot/shell/$scene" "$STAGE/upstream/godot/$scene"
     echo "  scene $scene"
   done

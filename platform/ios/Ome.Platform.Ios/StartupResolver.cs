@@ -46,6 +46,7 @@ public readonly record struct StartupDecision(
 /// <param name="GameId">The game id that was resolved, when one was.</param>
 /// <param name="GameRoot">That game's install folder.</param>
 /// <param name="DataRoot">That game's profile root (the layout's <c>Saves/&lt;id&gt;</c> path).</param>
+/// <param name="Work">The work read off <c>SYSTEM4.BIN</c>'s magic (<c>arterial</c>/<c>madou</c>), when one was detected.</param>
 /// <param name="Failure">An unexpected exception's message, when the host hit one while gathering the facts.</param>
 /// <param name="FailureType">That exception's type name.</param>
 public readonly record struct StartupFacts(
@@ -57,6 +58,7 @@ public readonly record struct StartupFacts(
     string? GameId,
     string GameRoot,
     string DataRoot,
+    string? Work = null,
     string? Failure = null,
     string? FailureType = null);
 
@@ -144,6 +146,6 @@ public static class StartupResolver
             StartupOutcome.Start, arguments,
             $"引擎已启动：{facts.GameId}",
             "start",
-            $"start game={facts.GameId} root={facts.GameRoot}");
+            $"start game={facts.GameId} work={facts.Work ?? "unknown"} root={facts.GameRoot}");
     }
 }

@@ -170,7 +170,7 @@ ENGINE_PUBLISH_DIR=""
 # fails with "Failed to build project" (run 46969507576: two publishes, the second one failed). Engine
 # builds therefore skip 2b and let Godot do the one publish that ships; its log lands in
 # .godot/mono/** and is uploaded by the workflow.
-if [[ "$PROJECT_KIND" == "engine" && "${OME_SKIP_PREPUBLISH:-0}" != "1" ]]; then
+if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]] && [[ "${OME_SKIP_PREPUBLISH:-0}" != "1" ]]; then
   echo "== dotnet publish (NativeAOT through Godot.NET.Sdk, ios-arm64) =="
   # Arguments deliberately identical to the exporter's own publish (ExportPlugin.cs -> BuildManager:
   # -c ExportRelease -r ios-arm64 --self-contained true -p:GodotTargetPlatform=ios, no -o, no extra
@@ -261,11 +261,14 @@ if grep -q 'Error opening file\|Failed to build project' "$LOG_DIR/godot-export.
   # with its exit code and stderr, so the failure is answerable from this log alone.
   echo "== export reported a .NET publish failure; reproducing it with the exporter's own arguments =="
   EXPORT_PUBLISH_LOG="$LOG_DIR/godot-like-publish.log"
+  set +e
   ( cd "$PROJECT_DIR" && mkdir -p .godot/mono/godot-publish-dotnet/ios-arm64 \
       && dotnet publish OME.sln -c ExportRelease -r ios-arm64 --self-contained true \
            -p:GodotTargetPlatform=ios -o .godot/mono/godot-publish-dotnet/ios-arm64 ) \
-    >"$EXPORT_PUBLISH_LOG" 2>&1 || true
-  echo "reproduced publish exit code: $?" | tee -a "$EXPORT_PUBLISH_LOG"
+    >"$EXPORT_PUBLISH_LOG" 2>&1
+  REPRODUCED_PUBLISH_EXIT=$?
+  set -e
+  echo "reproduced publish exit code: $REPRODUCED_PUBLISH_EXIT" | tee -a "$EXPORT_PUBLISH_LOG"
   echo "--- reproduced publish tail (40) ---"
   tail -n 40 "$EXPORT_PUBLISH_LOG" || true
   GODOT_EXPORT_PUBLISH_FAILED=1
@@ -285,7 +288,7 @@ echo "project=$PROJECT_PATH"
 #          for the engine, yet `dotnet publish` with the same arguments exits 0 and emits OME.dylib
 #          (runs 47024221525, 47036946720). The product is fine; only the exporter's invocation is not, so
 #          the framework it would have built is built and registered here instead. ------------------
-if [[ "$PROJECT_KIND" == "engine" && "${GODOT_EXPORT_PUBLISH_FAILED:-0}" == "1" ]]; then
+if [[ ( "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ) && "${GODOT_EXPORT_PUBLISH_FAILED:-0}" == "1" ]]; then
   PUBLISH_DIR="$PROJECT_DIR/.godot/mono/godot-publish-dotnet/ios-arm64"
   if [[ ! -f "$PUBLISH_DIR/OME.dylib" ]]; then
     echo "error: the exporter's publish failed and the reproduced publish produced no OME.dylib in $PUBLISH_DIR" >&2
@@ -395,7 +398,7 @@ ENGINE_DYLIB=""
 ENGINE_SYMBOL=""
 EMBEDDED_OME=""
 EMBEDDED_SYMBOL=""
-if [[ "$PROJECT_KIND" == "engine" ]]; then
+if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
   mkdir -p "$SYMBOLS_DIR"
   # The exporter publishes the project itself and turns the AOT library into <Assembly>_aot.xcframework
   # (ExportPlugin.cs:295-456). The xcframework holds a device slice and a simulator slice
@@ -516,6 +519,25 @@ xcodebuild clean -project "$PROJECT_PATH" -scheme "$SCHEME" -configuration "$XCO
 echo "== xcodebuild archive (unsigned, arm64) =="
 ARCHIVE_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "archive started: $ARCHIVE_STARTED_UTC"
+# Engine linking is done with build settings on the command line, not through the project file (#W221).
+# A build file in a Frameworks phase only becomes `-framework X` when Xcode can resolve the reference,
+# and the failure is silent - run 47072384258 archived with no `-framework OME` at all while the phase
+# looked right. xcodebuild takes these three settings directly, so no project parsing is involved.
+ENGINE_LINK_SETTINGS=()
+if [[ ( "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ) && -d "$XCODE_DIR/OME.framework" ]]; then
+  ENGINE_FRAMEWORK_DIR="$(cd "$XCODE_DIR" && pwd)"
+  ENGINE_LINK_SETTINGS=(
+    "FRAMEWORK_SEARCH_PATHS=\$(inherited) $ENGINE_FRAMEWORK_DIR"
+    "OTHER_LDFLAGS=\$(inherited) -framework OME -Wl,-u,_godotsharp_game_main_init"
+    "LD_RUNPATH_SEARCH_PATHS=\$(inherited) @executable_path/Frameworks"
+  )
+  echo "engine link settings:"
+  printf '  %s\n' "${ENGINE_LINK_SETTINGS[@]}"
+  if [[ ! -f "$ENGINE_FRAMEWORK_DIR/OME.framework/OME" ]]; then
+    echo "error: $ENGINE_FRAMEWORK_DIR/OME.framework/OME is missing before the archive" >&2
+    exit 1
+  fi
+fi
 set -o pipefail
 xcodebuild archive \
   -project "$PROJECT_PATH" \
@@ -524,6 +546,7 @@ xcodebuild archive \
   -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE_PATH" \
   -derivedDataPath "$OUT_DIR/DerivedData-$MODE" \
+  ${ENGINE_LINK_SETTINGS[@]+"${ENGINE_LINK_SETTINGS[@]}"} \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   PROVISIONING_PROFILE_SPECIFIER="" EXPANDED_CODE_SIGN_IDENTITY="" \
@@ -609,25 +632,27 @@ echo "orientation keys asserted: landscape only, UIRequiresFullScreen=true"
 # --- 5c. The engine has to be inside the app, not only beside it: Frameworks/OME.framework/OME,
 #         arm64, exporting the same entry point. A missing embed is exactly the "starts and quits
 #         with no .NET line" failure of ENGINE-INTEGRATION §4.2. ---------------------------------
-if [[ "$PROJECT_KIND" == "engine" ]]; then
+if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
   # The exporter has two shapes for the same thing (Frameworks/OME.framework/OME or Frameworks/OME.dylib),
   # The runtime contract is simple: the load command names @rpath/OME.framework/OME and the framework
   # sits at that path inside the bundle. Xcode's Embed Frameworks phase did not copy it on the injected
   # project (run 47057014227: the app had no Frameworks directory), so the build places it itself and
   # then proves both halves of that contract (#W214).
-  if [[ "$PROJECT_KIND" == "engine" ]]; then
-    APP_FRAMEWORKS="$APP_PATH/Frameworks"
-    DEVICE_SLICE="$(find "$XCODE_DIR" -path '*_aot.xcframework/ios-arm64/OME.framework' -type d -print -quit 2>/dev/null || true)"
-    if [[ -n "$DEVICE_SLICE" && ! -d "$APP_FRAMEWORKS/OME.framework" ]]; then
-      mkdir -p "$APP_FRAMEWORKS"
-      cp -R "$DEVICE_SLICE" "$APP_FRAMEWORKS/" && echo "embedded engine manually: $APP_FRAMEWORKS/OME.framework"
-    fi
+  if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
+    # Order matters (#W221): the link is proven first (a load command in the app binary), and only then
+    # is the copy checked and its hash compared with the library this run published.
     LOAD_COMMAND="$(otool -L "$APP_BIN" 2>/dev/null | grep -c 'OME.framework/OME' || true)"
     echo "app binary load commands naming OME.framework: ${LOAD_COMMAND:-0}"
     if [[ "${LOAD_COMMAND:-0}" == "0" ]]; then
       echo "error: the app binary has no @rpath/OME.framework/OME load command; the framework was linked but not used." >&2
       otool -L "$APP_BIN" 2>/dev/null | head -n 20 >&2 || true
       exit 1
+    fi
+    APP_FRAMEWORKS="$APP_PATH/Frameworks"
+    DEVICE_SLICE="$(find "$XCODE_DIR" -path '*_aot.xcframework/ios-arm64/OME.framework' -type d -print -quit 2>/dev/null || true)"
+    if [[ -n "$DEVICE_SLICE" && ! -d "$APP_FRAMEWORKS/OME.framework" ]]; then
+      mkdir -p "$APP_FRAMEWORKS"
+      cp -R "$DEVICE_SLICE" "$APP_FRAMEWORKS/" && echo "embedded engine manually: $APP_FRAMEWORKS/OME.framework"
     fi
   fi
 
@@ -725,7 +750,7 @@ if ! unzip -l "$IPA_PATH" | grep -q "Payload/$(basename "$APP_PATH")/Info.plist"
 fi
 # An engine shell whose IPA lacks the embedded framework installs and starts, then exits with no
 # .NET line (ENGINE-INTEGRATION §4.2): check the shipped archive, not the build directory.
-if [[ "$PROJECT_KIND" == "engine" ]]; then
+if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
   APP_BUNDLE_NAME="$(basename "$APP_PATH")"
   if ! unzip -l "$IPA_PATH" | grep -qE "Payload/${APP_BUNDLE_NAME}/Frameworks/([^/]+/)*OME(\.dylib)?$"; then
     echo "error: $IPA_PATH carries no Payload/${APP_BUNDLE_NAME}/Frameworks/.../OME: the engine is not in the package." >&2
@@ -740,9 +765,13 @@ fi
 # list and the symbol listings. Listed in build-info.json so an audit can recount the release without
 # trusting the release page, and so SHA256SUMS.txt can be checked against a declared set.
 RELEASE_ASSETS=("$(basename "$IPA_PATH")" "build-info.json" "ARTIFACTS.txt")
+# The symbols are published flat (GitHub Releases have no directories), so they are copied next to the
+# IPA and listed by bare name: then `cd artifacts && shasum -a 256 -c SHA256SUMS.txt` and the same check
+# against a downloaded release both pass. Keeping them only under symbols/ left two entries unverifiable.
 for release_symbol_file in "$SYMBOLS_DIR"/nm-*.txt; do
   if [[ -f "$release_symbol_file" ]]; then
-    RELEASE_ASSETS+=("symbols/$(basename "$release_symbol_file")")
+    cp "$release_symbol_file" "$OUT_DIR/$(basename "$release_symbol_file")"
+    RELEASE_ASSETS+=("$(basename "$release_symbol_file")")
   fi
 done
 BUILD_INFO="$OUT_DIR/build-info.json"

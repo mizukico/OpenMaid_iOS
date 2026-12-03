@@ -48,7 +48,9 @@ PLATFORM_REQUIRED = [
     "Media/ImageProfile.cs",
     "Media/MoviePlayer.cs",
     "Media/NativeMovieShim.cs",
+    "Media/MovieFallback.cs",
     "StartupResolver.cs",
+    "GameInstallScanner.cs",
 ]
 
 HOST_REQUIRED = [

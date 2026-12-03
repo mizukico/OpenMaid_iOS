@@ -20,7 +20,8 @@ public sealed class StartupResolverTests
         string? failure = null,
         string? failureType = null) =>
         new(Games, gamesFolderExists, installed ?? (gameId is null ? [] : [gameId]), requested, catalogPresent,
-            gameId, $"{Games}/{gameId}", $"/data/Documents/Saves/{gameId}", failure, failureType);
+            gameId, $"{Games}/{gameId}", $"/data/Documents/Saves/{gameId}",
+            Work: gameId is null ? null : "arterial", Failure: failure, FailureType: failureType);
 
     [Fact]
     public void NoGamesFolderIsANoGameScreenRatherThanAThrow()
@@ -59,7 +60,7 @@ public sealed class StartupResolverTests
         Assert.True(decision.CanStart);
         Assert.Equal(["--game-root", "/data/Documents/Games/arterial",
                       "--data-root", "/data/Documents/Saves/arterial"], decision.Arguments);
-        Assert.Equal("start game=arterial root=/data/Documents/Games/arterial", decision.LogLine);
+        Assert.Equal("start game=arterial work=arterial root=/data/Documents/Games/arterial", decision.LogLine);
     }
 
     [Fact]

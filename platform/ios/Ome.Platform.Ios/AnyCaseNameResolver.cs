@@ -30,6 +30,10 @@ public sealed class AnyCaseNameResolver(bool namesMatchExactly = true)
 
     internal Func<string, bool> DirectoryProbe { get; set; } = Directory.Exists;
 
+    // The listing is a seam for the same reason: a host whose file system matches names whatever their case cannot hold two
+    // entries that differ only in case, so the ambiguity rule can only be exercised through an injected listing.
+    internal Func<string, IEnumerable<string>> ListProbe { get; set; } = Directory.EnumerateFileSystemEntries;
+
     /// <summary>
     /// The path of <paramref name="name"/> in <paramref name="directory"/>: as written when that file exists, else the
     /// one file whose name differs from it only in case, else null. Two such files and none as written are refused,
@@ -50,7 +54,7 @@ public sealed class AnyCaseNameResolver(bool namesMatchExactly = true)
         string[] matches;
         try
         {
-            matches = Directory.EnumerateFileSystemEntries(directory)
+            matches = ListProbe(directory)
                 .Select(entry => System.IO.Path.GetFileName(entry))
                 .Where(other => string.Equals(other, name, StringComparison.OrdinalIgnoreCase))
                 .Order(StringComparer.Ordinal)

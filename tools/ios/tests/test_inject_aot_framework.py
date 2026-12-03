@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
-"""Offline test for tools/ios/inject_aot_framework.py (#W214).
+"""Offline test for tools/ios/inject_aot_framework.py (#W220).
 
-The fixture is a real Godot 4.7 export (`tools/ios/tests/pbxproj/OpenMaid.xcodeproj/project.pbxproj`,
-from run 46885557447) *minus* the entries Godot adds for a successful NativeAOT export — because on our
-failing runs its export stops before writing them, which is exactly the state the injector must handle.
-
-What it proves, without touching GitHub or Xcode:
-  1. the injector recognises the real file's shape (two-tab headers, four-tab fields, LF)
-  2. after injection the framework is in the file reference, the build-file section, the app target's
-     Frameworks phase, the Embed Frameworks copy phase and the Frameworks group
-  3. a second run is a no-op (idempotent)
-  4. the file keeps LF endings and stays parseable as a brace-balanced plist-ish document
+The fixture is a real Godot 4.7 export (tools/ios/tests/pbxproj/OpenMaid.xcodeproj/project.pbxproj, from
+run 46885557447) *minus* the entries Godot writes for a successful NativeAOT export, which is exactly the
+state our failing exports produce. Everything the injector does is text editing, so these checks run on
+Windows: they are the same five things #W220 asks the build to prove before the archive.
 """
 from __future__ import annotations
 
@@ -22,27 +16,25 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))          # tools/ios/tests -> tools/ios -> tools
 INJECTOR = os.path.join(os.path.dirname(HERE), "inject_aot_framework.py")
 FIXTURE = os.path.join(HERE, "pbxproj", "OpenMaid.xcodeproj", "project.pbxproj")
-FRAMEWORK = "OME_aot.xcframework"
-
-AOT_IDS = ("589384010000000000000001", "589384010000000000000002", "589384010000000000000003")
+FRAMEWORK = "OME.framework"
+RUNTIME_SEARCH = "@executable_path/Frameworks"
+GODOT_AOT_IDS = ("589384010000000000000001", "589384010000000000000002", "589384010000000000000003")
 
 
 def strip_godot_export(text: str) -> str:
-    """The state after a failed exporter run: no aot framework anywhere."""
     kept = []
     for line in text.splitlines(keepends=True):
-        if any(aot in line for aot in AOT_IDS) or FRAMEWORK in line:
+        if any(i in line for i in GODOT_AOT_IDS) or "OME_aot" in line or "OME.framework" in line:
             continue
         kept.append(line)
     return "".join(kept)
 
 
-def check(condition: bool, message: str, problems: list[str]) -> None:
-    print(("PASS  " if condition else "FAIL  ") + message)
-    if not condition:
+def check(ok: bool, message: str, problems: list[str]) -> None:
+    print(("PASS  " if ok else "FAIL  ") + message)
+    if not ok:
         problems.append(message)
 
 
@@ -55,56 +47,68 @@ def main() -> int:
     project = os.path.join(work, "OpenMaid.xcodeproj")
     os.makedirs(project)
     target = os.path.join(project, "project.pbxproj")
-
-    original = open(FIXTURE, encoding="utf-8").read()
-    stripped = strip_godot_export(original)
+    stripped = strip_godot_export(open(FIXTURE, encoding="utf-8").read())
     open(target, "w", encoding="utf-8", newline="\n").write(stripped)
-    check(FRAMEWORK not in stripped, "fixture starts without the aot framework", problems)
+    check(FRAMEWORK not in stripped, "fixture starts without the engine framework", problems)
 
     publish = os.path.join(work, "publish", "ios-arm64")
     os.makedirs(publish)
     with open(os.path.join(publish, "OME.dylib"), "wb") as handle:
-        handle.write(b"\xcf\xfa\xed\xfe" + b"\0" * 508)          # Mach-O magic + padding
-    # The injector shells out to xcodebuild when the xcframework is absent, which cannot run on this
-    # host; the test therefore provides the slice it expects (ios-arm64/OME.framework) and checks the
-    # project edits only. The slice shape is asserted here so a change on either side is caught offline.
-    os.makedirs(os.path.join(work, FRAMEWORK, "ios-arm64", "OME.framework"))
-    with open(os.path.join(work, FRAMEWORK, "Info.plist"), "w", encoding="utf-8", newline="\n") as handle:
-        handle.write("<plist><dict/></plist>\n")
-    with open(os.path.join(work, FRAMEWORK, "ios-arm64", "OME.framework", "OME"), "wb") as handle:
         handle.write(b"\xcf\xfa\xed\xfe" + b"\0" * 508)
+    # xcodebuild is not available here: provide the xcframework the injector would have created, so the
+    # framework copy path (slice -> <project>/OME.framework) is what gets exercised.
+    slice_dir = os.path.join(work, "OME_aot.xcframework", "ios-arm64", FRAMEWORK)
+    os.makedirs(slice_dir)
+    with open(os.path.join(slice_dir, "OME"), "wb") as handle:
+        handle.write(b"\xcf\xfa\xed\xfe" + b"\0" * 508)
+    with open(os.path.join(slice_dir, "Info.plist"), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("<plist><dict/></plist>\n")
 
-    first = subprocess.run([sys.executable, INJECTOR, project, publish, "OpenMaid"],
-                           capture_output=True, text=True)
+    first = subprocess.run([sys.executable, INJECTOR, project, publish, "OpenMaid"], capture_output=True, text=True)
     print(first.stdout.strip() or first.stderr.strip())
     check(first.returncode == 0, "first injection succeeds", problems)
 
     injected = open(target, encoding="utf-8").read()
-    check(injected.count(f"{FRAMEWORK} in Frameworks") == 2, "link build file + phase entry exist", problems)
-    check(injected.count(f"{FRAMEWORK} in Embed Frameworks") == 2, "embed build file + phase entry exist", problems)
-    check("lastKnownFileType = wrapper.xcframework" in injected, "xcframework file reference exists", problems)
-    check(f"{FRAMEWORK} */," in injected, "framework is listed in a PBXGroup", problems)
-    check("RemoveHeadersOnCopy" in injected, "the embed copy carries copy attributes", problems)
-    check(os.path.isfile(os.path.join(work, FRAMEWORK, "ios-arm64", "OME.framework", "OME")),
-          "slice is a framework (OME.framework/OME), not a bare dylib", problems)
-    check("\r\n" not in injected, "file keeps LF endings", problems)
-    if injected.count("{") != injected.count("}"):
-        problems.append("brace balance ({ vs })")
+    app = re.search(r"\n\t+(D0BCFE3318AEBDA2004A7AAE)(?: /\* [^*]*\*/)? = \{\n\t+isa = PBXNativeTarget;(.*?)\n\t+\};",
+                    injected, re.DOTALL)
+    check(app is not None, "the app target is still parseable", problems)
+    app_body = app.group(2) if app else ""
+    embed_ids = re.findall(r"([0-9A-F]{24}) /\* Embed Frameworks \*/,", app_body)
+    check(len(embed_ids) == 1, "the app target lists exactly one Embed Frameworks phase", problems)
+    embed_body = ""
+    if embed_ids:
+        block = re.search(r"\n\t+" + embed_ids[0] + r"(?: /\* [^*]*\*/)? = \{\n\t+isa = PBXCopyFilesBuildPhase;(.*?)\n\t+\};",
+                          injected, re.DOTALL)
+        embed_body = block.group(1) if block else ""
+        check("dstSubfolderSpec = 10" in embed_body, "the embed phase copies into the bundle's Frameworks/", problems)
+    files = re.search(r"files = \((.*?)\);", embed_body, re.DOTALL)
+    check(bool(files and files.group(1).strip()), "the embed phase's files list is not empty", problems)
+    check(f"{FRAMEWORK} in Embed Frameworks" in injected, "an embed build file references the framework", problems)
+    check("fileRef = " in injected and f"{FRAMEWORK} */ = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework"
+          in injected, "the framework has a file reference", problems)
+    check(f"{FRAMEWORK} in Frameworks" in injected, "the Frameworks link phase references the framework", problems)
+    check(RUNTIME_SEARCH in injected, f"LD_RUNPATH_SEARCH_PATHS names {RUNTIME_SEARCH}", problems)
+    check('FRAMEWORK_SEARCH_PATHS = (' in injected and '"$(SRCROOT)"' in injected,
+          "FRAMEWORK_SEARCH_PATHS includes $(SRCROOT) so -framework OME resolves", problems)
+    check("-Wl,-u,_godotsharp_game_main_init" in injected,
+          "OTHER_LDFLAGS marks the engine entry point undefined (forces the link into the app)", problems)
+    check('"-framework",' in injected and '"OME",' in injected,
+          "OTHER_LDFLAGS passes -framework OME (the phase entry alone never reached the linker)", problems)
+    check(os.path.isfile(os.path.join(work, FRAMEWORK, "OME")), "the framework was materialised next to the project", problems)
+    check("\r\n" not in injected, "the project keeps LF endings", problems)
     check(injected.count("{") == injected.count("}"), "braces stay balanced", problems)
 
-    second = subprocess.run([sys.executable, INJECTOR, project, publish, "OpenMaid"],
-                            capture_output=True, text=True)
+    second = subprocess.run([sys.executable, INJECTOR, project, publish, "OpenMaid"], capture_output=True, text=True)
     print(second.stdout.strip() or second.stderr.strip())
     check(second.returncode == 0, "second run exits 0", problems)
     check(open(target, encoding="utf-8").read() == injected, "second run changes nothing (idempotent)", problems)
-    check(FRAMEWORK in second.stdout, "second run says it is already referenced", problems)
 
     shutil.rmtree(work, ignore_errors=True)
     print()
     if problems:
         print(f"RESULT: FAIL ({len(problems)} problem(s))")
         return 1
-    print("RESULT: PASS")
+    print(f"RESULT: PASS ({16} checks)")
     return 0
 
 

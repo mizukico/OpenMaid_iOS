@@ -178,11 +178,24 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           TARGET_SHA="$(git rev-parse HEAD)"
           echo "release commit: $TARGET_SHA"
-          RUN_ID="$(gh run list --workflow ios-ffmpeg.yml --limit 100 \
-            --json databaseId,headSha,conclusion \
-            --jq "[.[] | select(.headSha == \"$TARGET_SHA\" and .conclusion == \"success\")][0].databaseId" || true)"
-          if [ -z "${RUN_ID}" ] || [ "${RUN_ID}" = "null" ]; then
-            echo "::error::no successful ios-ffmpeg run on $TARGET_SHA; dispatch ios-ffmpeg on that commit first (the LGPL relink materials must match the shipped binaries)"
+          # Same rule as the engine gate (preflight S9): the artifact is judged by the *build job*, not
+          # by the run's overall conclusion - a cancelled relink smoke job fails the run while the
+          # archives are perfectly usable (real run 46978022483).
+          FFMPEG_JOB="build arm64 iPhoneOS static FFmpeg and relink materials"
+          RUN_ID=""
+          for candidate in $(gh run list --workflow ios-ffmpeg.yml --limit 100 \
+              --json databaseId,headSha,status,conclusion \
+              --jq "[.[] | select(.headSha == \"$TARGET_SHA\" and .status == \"completed\" and .conclusion != \"skipped\")][].databaseId"); do
+            job="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
+              --jq "[.jobs[] | select(.name == \"$FFMPEG_JOB\")][0].conclusion // \"none\"")"
+            echo "run $candidate: '$FFMPEG_JOB' = $job"
+            if [ "$job" = "success" ]; then
+              RUN_ID="$candidate"
+              break
+            fi
+          done
+          if [ -z "${RUN_ID}" ]; then
+            echo "::error::no ios-ffmpeg run on $TARGET_SHA has a successful build job; dispatch ios-ffmpeg on that commit first (the LGPL relink materials must match the shipped binaries)"
             exit 1
           fi
           echo "relink materials come from ios-ffmpeg run $RUN_ID"

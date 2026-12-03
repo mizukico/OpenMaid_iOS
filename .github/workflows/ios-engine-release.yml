@@ -30,6 +30,14 @@ on:
         description: "Bundle identifier（自签重签后需唯一）"
         required: true
         default: "org.openmaid.ome"
+      project_kind:
+        description: "engine = 仅引擎；engine-ui = 单包（壳页面 + 引擎，v0.3.0 形态）"
+        required: true
+        default: "engine"
+        type: choice
+        options:
+          - engine
+          - engine-ui
 
 permissions:
   contents: write
@@ -110,31 +118,75 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          set -uo pipefail
           TARGET_SHA="$(git rev-parse HEAD)"
           echo "commit: $TARGET_SHA"
-          # Several ios-ffmpeg runs can exist for one commit (a tag push skips, a dispatch builds).
-          # Walk them newest first and take the first whose *build* job succeeded.
-          RUN_IDS="$(gh run list --workflow ios-ffmpeg.yml --limit 100 \
-            --json databaseId,headSha \
-            --jq "[.[] | select(.headSha == \"$TARGET_SHA\")][].databaseId" || true)"
-          if [ -z "${RUN_IDS}" ]; then
-            echo "::error::no ios-ffmpeg run on $TARGET_SHA; dispatch ios-ffmpeg on that commit first"
-            exit 1
-          fi
+          # Which ios-ffmpeg run supplies the archive this build links. Two traps, both real:
+          #  * a job that is still running reports `conclusion: null`, and `gh --jq` prints null as 0
+          #    bytes - indistinguishable from "no such job" (preflight P0-1: at 07:12:57 the gate read
+          #    "none" while the job finished at 07:14:13);
+          #  * the run's own conclusion is not the artifact's verdict - a cancelled relink smoke job makes
+          #    the run fail while the build job and its archive are fine.
+          # So: wait for the runs on this commit to finish, then judge the *build job* by its constant
+          # name and its own status, and let `gh run download` be the judge of the artifacts.
+          FFMPEG_JOB="build arm64 iPhoneOS static FFmpeg and relink materials"
+          attempt=0
+          delay=10
+          while :; do
+            RUNS="$(gh run list --workflow ios-ffmpeg.yml --limit 100 \
+              --json databaseId,headSha,status \
+              --jq "[.[] | select(.headSha == \"$TARGET_SHA\")] | .[] | \"\(.databaseId) \(.status)\"" )" || {
+              echo "::error::gh run list failed for ios-ffmpeg.yml"; exit 1; }
+            if [ -z "${RUNS}" ]; then
+              echo "::error::no ios-ffmpeg run on $TARGET_SHA; dispatch ios-ffmpeg on that commit first"
+              exit 1
+            fi
+            if ! printf '%s\n' "$RUNS" | awk '$2 != "completed" {found=1} END {exit !found}'; then
+              break
+            fi
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 8 ]; then
+              echo "::error::the ios-ffmpeg runs on $TARGET_SHA are still running after 5 minutes:"
+              printf '%s\n' "$RUNS" | awk '$2 != "completed"'
+              echo "::error::refusing to decide before the build job has finished"
+              exit 1
+            fi
+            echo "still waiting on $TARGET_SHA (attempt $attempt): $(printf '%s\n' "$RUNS" | awk '$2 != "completed" {printf "%s=%s ", $1, $2}')"
+            sleep "$delay"
+            delay=$(( delay < 60 ? delay * 2 : 60 ))
+          done
           RUN_ID=""
-          BUILD_JOB_CONCLUSION=""
-          for candidate in $RUN_IDS; do
-            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
-              --jq '[.jobs[] | select(.name | startswith("build arm64 iPhoneOS static FFmpeg"))][0].conclusion' || true)"
-            echo "run $candidate: build job = ${result:-none}"
-            if [ "$result" = "success" ]; then
+          SAW_RUNNING=""
+          for candidate in $(printf '%s\n' "$RUNS" | awk '{print $1}'); do
+            job="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
+              --jq "[.jobs[] | select(.name == \"$FFMPEG_JOB\")][0] | \"\(.status) \(.conclusion // \"none\")\"" )" || {
+              echo "::error::gh api failed while reading the jobs of run $candidate"; exit 1; }
+            if [ -z "$job" ]; then
+              names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
+                --jq '[.jobs[].name] | join(" | ")')"
+              echo "run $candidate: job name changed? expected '$FFMPEG_JOB', saw: $names"
+              continue
+            fi
+            job_status="${job%% *}"
+            job_conclusion="${job##* }"
+            echo "run $candidate: '$FFMPEG_JOB' status=$job_status conclusion=$job_conclusion"
+            if [ "$job_status" != "completed" ]; then
+              echo "run $candidate: the build job is still running ($job_status); not treating it as missing"
+              SAW_RUNNING="$candidate"
+              continue
+            fi
+            if [ "$job_conclusion" = "success" ]; then
               RUN_ID="$candidate"
-              BUILD_JOB_CONCLUSION="$result"
+              BUILD_JOB_CONCLUSION="$job_conclusion"
               break
             fi
           done
           if [ -z "${RUN_ID}" ]; then
-            echo "::error::no ios-ffmpeg run on $TARGET_SHA has a successful build job"
+            if [ -n "${SAW_RUNNING}" ]; then
+              echo "::error::the ios-ffmpeg build job on $TARGET_SHA is still running (run $SAW_RUNNING); it is not missing, it just has not finished"
+            else
+              echo "::error::no ios-ffmpeg run on $TARGET_SHA has a successful build job; see the per-run lines above"
+            fi
             exit 1
           fi
           echo "ffmpeg archives: run $RUN_ID (build job $BUILD_JOB_CONCLUSION)"
@@ -192,8 +244,9 @@ jobs:
         env:
           TEAM_ID: ${{ inputs.team_id || 'ABCDE12XYZ' }}
           BUNDLE_ID: ${{ inputs.bundle_id || 'org.openmaid.ome' }}
+          PROJECT_KIND: ${{ inputs.project_kind || 'engine' }}
         run: |
-          bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts" engine
+          bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts" "$PROJECT_KIND"
 
       - name: Summarise the build
         if: always()
@@ -270,11 +323,21 @@ jobs:
           echo "== recompute every published asset from SHA256SUMS.txt =="
           shasum -a 256 -c SHA256SUMS.txt
           python3 -c 'import json;info=json.load(open("build-info.json"));declared=sorted(info.get("releaseAssets") or []);actual=sorted(l.split(None,1)[1].strip().lstrip("./") for l in open("SHA256SUMS.txt") if l.strip());print("declared=%d actual=%d count_field=%s"%(len(declared),len(actual),info.get("releaseAssetCount")));assert declared==actual,("release asset mismatch",sorted(set(declared)^set(actual)))'
-          UPLOAD=()
+          # Stage every listed asset into one flat directory: the release is flat (`gh release upload`
+          # uses basenames), so this is what makes the published names equal the names SHA256SUMS.txt
+          # lists - otherwise two symbol files sit under symbols/ locally and at the top level online,
+          # and `sha256sum -c` reports them missing.
+          rm -rf release-stage && mkdir -p release-stage
           while IFS= read -r f; do
             [ -n "$f" ] || continue
-            UPLOAD+=("$f")
+            src="$f"
+            [ -f "$src" ] || src="symbols/$(basename "$f")"
+            test -f "$src" || { echo "::error::SHA256SUMS.txt lists $f but no such file exists ($src)"; exit 1; }
+            cp "$src" "release-stage/$(basename "$f")"
           done < <(awk '{print $2}' SHA256SUMS.txt)
+          UPLOAD=()
+          for f in release-stage/*; do UPLOAD+=("$f"); done
+          ls -l release-stage
           cat > release-notes.md <<'EOF'
           未签名 IPA，需自行重签（SideStore / LiveContainer）。本包是**引擎壳**：Godot 外壳 + OME 引擎
           （NativeAOT，`OME.dylib` 经 `OME_aot.xcframework` 内嵌），不含任何游戏数据（D-017）。

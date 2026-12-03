@@ -154,6 +154,8 @@ def triage(directory: Path, verbose: bool) -> tuple[Report, str, str, int]:
     perf = [line for line in lines if line.channel == "perf" and "mem_peak_mb=" in line.text]
     diag_started = [line for line in lines if line.channel == "diag" and "diagnostics started" in line.text]
     checkpoints = [line for line in lines if line.channel == "prologue" and "checkpoint=" in line.text]
+    first_text = [line for line in lines if line.channel == "prologue" and "first-text " in line.text]
+    no_game = [line for line in lines if line.channel == "startup" and "no-game" in line.text]
     jump = [line for line in lines if line.channel == "prologue" and "jump target=" in line.text]
     texture = [line for line in lines if line.channel == "prologue" and "texture-global value=" in line.text]
     boot_lines = [line for line in lines if line.channel == "boot"]
@@ -241,6 +243,17 @@ def triage(directory: Path, verbose: bool) -> tuple[Report, str, str, int]:
             else:
                 report.check(f"prologue.{name}", "PASS", result[1])
 
+    # 7b. the first sentence: proof that the AGE script ran, not just that the engine started
+    if first_text:
+        match = re.search(r"chars=(\d+)", first_text[-1].text)
+        chars = int(match.group(1)) if match else 0
+        report.check("prologue.first-text", "PASS" if chars > 0 else "FAIL",
+                     f"chars={chars} ({first_text[-1].where})")
+    elif verdicts_started(report):
+        report.check("prologue.first-text", "FAIL", "engine started but no first-text line")
+    else:
+        report.check("prologue.first-text", "N/A", "engine not started")
+
     # 8. the three budget numbers of the newest perf line
     if not perf:
         report.check("perf.line", "N/A", "no [perf] line")
@@ -281,16 +294,24 @@ def triage(directory: Path, verbose: bool) -> tuple[Report, str, str, int]:
     last_launch_text = last_launch[0].text if last_launch is not None else ""
     conclusion, next_step = conclude(report, extras, bool(aot and "False" in aot[-1].text),
                                      naive_started, last_launch is not None, first_failed_checkpoint,
-                                     perf_verdicts if perf else [], bool(diag_started), last_launch_text)
+                                     perf_verdicts if perf else [], bool(diag_started), last_launch_text,
+                                     bool(no_game))
     if verbose:
         print(f"# parsed {len(lines)} line(s) from {len({line.file for line in lines})} file(s)")
     return report, conclusion, next_step, (0 if not report.failed() else 1)
 
 
+def verdicts_started(report: Report) -> bool:
+    for verdict, item, _ in report.rows:
+        if item == "launch.newest":
+            return verdict == "PASS"
+    return False
+
+
 def conclude(report: Report, extras: dict[str, str], is_managed: bool, naive_started: bool,
              has_launch: bool, first_failed_checkpoint: str | None,
              perf_verdicts: list[tuple[str, bool]], diag_started: bool,
-             last_launch_text: str = "") -> tuple[str, str]:
+             last_launch_text: str = "", no_game: bool = False) -> tuple[str, str]:
     verdicts = {item: verdict for verdict, item, _ in report.rows}
     observed = {item: text for _, item, text in report.rows}
 
@@ -305,6 +326,10 @@ def conclude(report: Report, extras: dict[str, str], is_managed: bool, naive_sta
     if verdicts.get("launch.newest") == "FAIL" and "入口符号" in last_launch_text:
         return ("假绿：aot=True 但镜像里没有 godotsharp_game_main_init，这个包里的不是可用引擎。",
                 "构建侧：订正导出链（D-023 的 publish 命令），不要以 aot=True 判过。")
+
+    if no_game:
+        return ("没有游戏数据：停在引导页（这是正常首启，不是崩溃）。",
+                "把数据平铺放到日志里 expected= 指出的目录；放好后重开应用即可。")
 
     if not has_launch:
         return ("日志里没有 launch= 行：玩家还没点过游戏，或启动桥没注册。",
