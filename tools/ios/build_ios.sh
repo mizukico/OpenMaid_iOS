@@ -765,9 +765,13 @@ fi
 # list and the symbol listings. Listed in build-info.json so an audit can recount the release without
 # trusting the release page, and so SHA256SUMS.txt can be checked against a declared set.
 RELEASE_ASSETS=("$(basename "$IPA_PATH")" "build-info.json" "ARTIFACTS.txt")
+# The symbols are published flat (GitHub Releases have no directories), so they are copied next to the
+# IPA and listed by bare name: then `cd artifacts && shasum -a 256 -c SHA256SUMS.txt` and the same check
+# against a downloaded release both pass. Keeping them only under symbols/ left two entries unverifiable.
 for release_symbol_file in "$SYMBOLS_DIR"/nm-*.txt; do
   if [[ -f "$release_symbol_file" ]]; then
-    RELEASE_ASSETS+=("symbols/$(basename "$release_symbol_file")")
+    cp "$release_symbol_file" "$OUT_DIR/$(basename "$release_symbol_file")"
+    RELEASE_ASSETS+=("$(basename "$release_symbol_file")")
   fi
 done
 BUILD_INFO="$OUT_DIR/build-info.json"

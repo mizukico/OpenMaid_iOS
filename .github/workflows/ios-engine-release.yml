@@ -323,11 +323,21 @@ jobs:
           echo "== recompute every published asset from SHA256SUMS.txt =="
           shasum -a 256 -c SHA256SUMS.txt
           python3 -c 'import json;info=json.load(open("build-info.json"));declared=sorted(info.get("releaseAssets") or []);actual=sorted(l.split(None,1)[1].strip().lstrip("./") for l in open("SHA256SUMS.txt") if l.strip());print("declared=%d actual=%d count_field=%s"%(len(declared),len(actual),info.get("releaseAssetCount")));assert declared==actual,("release asset mismatch",sorted(set(declared)^set(actual)))'
-          UPLOAD=()
+          # Stage every listed asset into one flat directory: the release is flat (`gh release upload`
+          # uses basenames), so this is what makes the published names equal the names SHA256SUMS.txt
+          # lists - otherwise two symbol files sit under symbols/ locally and at the top level online,
+          # and `sha256sum -c` reports them missing.
+          rm -rf release-stage && mkdir -p release-stage
           while IFS= read -r f; do
             [ -n "$f" ] || continue
-            UPLOAD+=("$f")
+            src="$f"
+            [ -f "$src" ] || src="symbols/$(basename "$f")"
+            test -f "$src" || { echo "::error::SHA256SUMS.txt lists $f but no such file exists ($src)"; exit 1; }
+            cp "$src" "release-stage/$(basename "$f")"
           done < <(awk '{print $2}' SHA256SUMS.txt)
+          UPLOAD=()
+          for f in release-stage/*; do UPLOAD+=("$f"); done
+          ls -l release-stage
           cat > release-notes.md <<'EOF'
           未签名 IPA，需自行重签（SideStore / LiveContainer）。本包是**引擎壳**：Godot 外壳 + OME 引擎
           （NativeAOT，`OME.dylib` 经 `OME_aot.xcframework` 内嵌），不含任何游戏数据（D-017）。
