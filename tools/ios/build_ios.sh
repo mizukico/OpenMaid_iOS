@@ -246,7 +246,8 @@ fi
 
 # --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
 #        project into the *parent* directory of the export path (dest_dir = p_path.get_base_dir())
-#        and names the .xcodeproj after the file's base name, so only the base name matters. ------XCODE_DIR="$OUT_DIR/xcode-$MODE"
+#        and names the .xcodeproj after the file's base name, so only the base name matters. ------
+XCODE_DIR="$OUT_DIR/xcode-$MODE"
 rm -rf "$XCODE_DIR"
 mkdir -p "$XCODE_DIR"
 EXPORT_PATH="$XCODE_DIR/$APP_NAME.ipa"
