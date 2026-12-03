@@ -140,6 +140,26 @@ def ensure_force_link(text: str, symbol: str) -> str:
     return text
 
 
+def ensure_framework_search(text: str) -> str:
+    """Adds $(SRCROOT) to FRAMEWORK_SEARCH_PATHS so `-framework OME` can find OME.framework.
+
+    The framework sits next to the .xcodeproj. Without this the linker reports the forced symbol
+    `_godotsharp_game_main_init` as undefined from `<initial-undefines>` and never opens the
+    framework (run 47066002703)."""
+    if "FRAMEWORK_SEARCH_PATHS" in text and '"$(SRCROOT)"' in text:
+        return text
+    entry = '\n\t\t\t\tFRAMEWORK_SEARCH_PATHS = (\n\t\t\t\t\t"$(SRCROOT)",\n\t\t\t\t\t"$(inherited)",\n\t\t\t\t);'
+    marker = "LD_RUNPATH_SEARCH_PATHS = ("
+    positions = [m.start() for m in re.finditer(re.escape(marker), text)]
+    for pos in reversed(positions):
+        end = text.find(");", pos)
+        if end == -1:
+            continue
+        text = text[:end + 2] + entry + text[end + 2:]
+    print("project.pbxproj: FRAMEWORK_SEARCH_PATHS includes $(SRCROOT)")
+    return text
+
+
 def ensure_runpath(text: str, target_id: str, body: str) -> str:
     """Adds @executable_path/Frameworks to every build configuration of this target."""
     config_ids = re.findall(r"([0-9A-F]{24}) /\* (?:Debug|Release|ExportRelease|ExportDebug) \*/", text)
@@ -209,6 +229,7 @@ def main(argv: list[str]) -> int:
         return 1
     text = ensure_runpath(text, target_id, target_body)
     text = ensure_force_link(text, "-u,_godotsharp_game_main_init")
+    text = ensure_framework_search(text)
 
     used = set(re.findall(r"\b[0-9A-F]{24}\b", text))
     if embed_phase is None:

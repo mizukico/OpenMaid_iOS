@@ -261,11 +261,14 @@ if grep -q 'Error opening file\|Failed to build project' "$LOG_DIR/godot-export.
   # with its exit code and stderr, so the failure is answerable from this log alone.
   echo "== export reported a .NET publish failure; reproducing it with the exporter's own arguments =="
   EXPORT_PUBLISH_LOG="$LOG_DIR/godot-like-publish.log"
+  set +e
   ( cd "$PROJECT_DIR" && mkdir -p .godot/mono/godot-publish-dotnet/ios-arm64 \
       && dotnet publish OME.sln -c ExportRelease -r ios-arm64 --self-contained true \
            -p:GodotTargetPlatform=ios -o .godot/mono/godot-publish-dotnet/ios-arm64 ) \
-    >"$EXPORT_PUBLISH_LOG" 2>&1 || true
-  echo "reproduced publish exit code: $?" | tee -a "$EXPORT_PUBLISH_LOG"
+    >"$EXPORT_PUBLISH_LOG" 2>&1
+  REPRODUCED_PUBLISH_EXIT=$?
+  set -e
+  echo "reproduced publish exit code: $REPRODUCED_PUBLISH_EXIT" | tee -a "$EXPORT_PUBLISH_LOG"
   echo "--- reproduced publish tail (40) ---"
   tail -n 40 "$EXPORT_PUBLISH_LOG" || true
   GODOT_EXPORT_PUBLISH_FAILED=1

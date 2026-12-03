@@ -110,13 +110,40 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          set -uo pipefail
           TARGET_SHA="$(git rev-parse HEAD)"
           echo "commit: $TARGET_SHA"
-          # Several ios-ffmpeg runs can exist for one commit (a tag push skips, a dispatch builds).
-          # Walk them newest first and take the first whose *build* job succeeded.
+          # The artifact of ios-ffmpeg.yml is what this build links. The gate used to read the *job*
+          # conclusion immediately, and a job that is still running reports `null` - which `gh --jq`
+          # prints as nothing, indistinguishable from "no such job" (preflight finding P0-1: the engine
+          # run at 07:12:57 saw "none" while the ffmpeg job finished at 07:14:13). So: wait for the run
+          # to finish (backoff, 5 minutes), then judge the build job and the artifact, and treat any gh
+          # API failure as its own error instead of folding it into "not found".
+          FFMPEG_WORKFLOW_JOB="build arm64 iPhoneOS static FFmpeg and relink materials"
+          wait_for_run() {   # $1 = run id; echoes the run status
+            local run_id="$1" attempt=0 delay=10 status=""
+            while :; do
+              status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '.status')" || {
+                echo "::error::gh api failed while reading run $run_id"; return 1; }
+              case "$status" in
+                completed) echo "$status"; return 0 ;;
+                queued|in_progress|requested|waiting) ;;
+                *) echo "::error::run $run_id is in unexpected status '$status'"; return 1 ;;
+              esac
+              attempt=$((attempt + 1))
+              if [ "$attempt" -ge 8 ]; then
+                echo "::error::run $run_id still '$status' after 5 minutes; refusing to guess"
+                return 1
+              fi
+              echo "run $run_id is $status; waiting ${delay}s (attempt $attempt)"
+              sleep "$delay"
+              delay=$(( delay < 60 ? delay * 2 : 60 ))
+            done
+          }
           RUN_IDS="$(gh run list --workflow ios-ffmpeg.yml --limit 100 \
             --json databaseId,headSha \
-            --jq "[.[] | select(.headSha == \"$TARGET_SHA\")][].databaseId" || true)"
+            --jq "[.[] | select(.headSha == \"$TARGET_SHA\")][].databaseId")" || {
+            echo "::error::gh run list failed for ios-ffmpeg.yml"; exit 1; }
           if [ -z "${RUN_IDS}" ]; then
             echo "::error::no ios-ffmpeg run on $TARGET_SHA; dispatch ios-ffmpeg on that commit first"
             exit 1
@@ -124,17 +151,35 @@ jobs:
           RUN_ID=""
           BUILD_JOB_CONCLUSION=""
           for candidate in $RUN_IDS; do
-            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
-              --jq '[.jobs[] | select(.name | startswith("build arm64 iPhoneOS static FFmpeg"))][0].conclusion' || true)"
-            echo "run $candidate: build job = ${result:-none}"
-            if [ "$result" = "success" ]; then
+            if ! wait_for_run "$candidate" >/dev/null; then
+              echo "run $candidate: not usable (see the message above)"
+              continue
+            fi
+            job="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
+              --jq "[.jobs[] | select(.name == \"$FFMPEG_WORKFLOW_JOB\")][0] | \"\(.conclusion // \"none\")\"" )" || {
+              echo "::error::gh api failed while reading the jobs of run $candidate"; exit 1; }
+            jobs_seen="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" --jq '[.jobs[].name] | join(" | ")')"
+            if [ "$job" = "none" ]; then
+              echo "run $candidate: job name changed? expected '$FFMPEG_WORKFLOW_JOB', saw: $jobs_seen"
+              continue
+            fi
+            echo "run $candidate: $FFMPEG_WORKFLOW_JOB = $job"
+            if [ "$job" = "success" ]; then
               RUN_ID="$candidate"
-              BUILD_JOB_CONCLUSION="$result"
+              BUILD_JOB_CONCLUSION="$job"
               break
             fi
           done
           if [ -z "${RUN_ID}" ]; then
-            echo "::error::no ios-ffmpeg run on $TARGET_SHA has a successful build job"
+            echo "::error::no ios-ffmpeg run on $TARGET_SHA has a completed build job; see the per-run lines above"
+            exit 1
+          fi
+          # The artifact has to exist as well: a green job with no uploaded archive would fail later at
+          # the tarball step, which is harder to read.
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+               --jq '.artifacts[].name' | grep -q '^ios-ffmpeg-arm64-'; then
+            echo "::error::run $RUN_ID has a successful build job but no ios-ffmpeg-arm64-* artifact"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[] | "\(.name) \(.size_in_bytes)"'
             exit 1
           fi
           echo "ffmpeg archives: run $RUN_ID (build job $BUILD_JOB_CONCLUSION)"
