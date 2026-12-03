@@ -58,7 +58,19 @@ case "$PROJECT_KIND" in
     OME_APP_VERSION="${OME_APP_VERSION:-$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || git -C "$ROOT" rev-parse --short HEAD)}"
     OME_BUILD_TAG="${OME_BUILD_TAG:-$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || echo "untagged")}"
     OME_BUILD_COMMIT="${OME_BUILD_COMMIT:-$(git -C "$ROOT" rev-parse HEAD)}"
-    export OME_APP_VERSION OME_BUILD_TAG OME_BUILD_COMMIT
+    # The app's Info.plist has to carry the same version a user sees against the tag (#W244): every
+    # package up to app-v0.3.8 reported the export template's 0.2.0, so "which build is installed" was
+    # unanswerable from iOS Settings. app-v0.3.9 -> 0.3.9; a tag without a number falls back to the
+    # stamp's version, then to the short commit.
+    OME_SHORT_VERSION="${OME_SHORT_VERSION:-$(printf '%s' "$OME_APP_VERSION" | sed -n 's/.*-v\([0-9][0-9.]*\).*/\1/p')}"
+    if [[ -z "$OME_SHORT_VERSION" ]]; then
+      OME_SHORT_VERSION="$(printf '%s' "$OME_BUILD_COMMIT" | cut -c1-7)"
+    fi
+    # CFBundleVersion must move forward on every upload or iOS keeps the old one; the run number is
+    # monotonic, and a timestamp keeps it monotonic for local builds too.
+    OME_BUILD_NUMBER="${OME_BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-$(date -u +%Y%m%d%H%M)}}"
+    export OME_APP_VERSION OME_BUILD_TAG OME_BUILD_COMMIT OME_SHORT_VERSION OME_BUILD_NUMBER
+    echo "app version: short=$OME_SHORT_VERSION build=$OME_BUILD_NUMBER (tag=$OME_BUILD_TAG)"
     OME_STAGE_WITH_SHELL=1 bash "$ROOT/tools/ios/stage_engine.sh" "$ENGINE_STAGE"
     PROJECT_DIR="$ENGINE_STAGE/upstream/godot"
     PROJECT_FILE="OME.csproj"
@@ -667,6 +679,25 @@ if [[ "$APP_ID_BUILT" != "$BUNDLE_ID" ]]; then
 fi
 if [[ "$APP_EXE_BUILT" != "$(basename "$APP_PATH" .app)" ]]; then
   echo "error: the built app's CFBundleExecutable is '$APP_EXE_BUILT', expected '$(basename "$APP_PATH" .app)'" >&2
+  exit 1
+fi
+# The version a user reads in iOS Settings must be this package's (#W244): the export template's 0.2.0
+# was baked into every package up to app-v0.3.8, so an install could not be attributed to a tag.
+APP_SHORT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_INFO_PLIST" 2>/dev/null || true)"
+APP_BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_INFO_PLIST" 2>/dev/null || true)"
+echo "built bundle version: short='$APP_SHORT_VERSION' build='$APP_BUILD_NUMBER' (expected short='${OME_SHORT_VERSION:-unset}')"
+if [[ -n "${OME_SHORT_VERSION:-}" ]]; then
+  if [[ "$APP_SHORT_VERSION" != "$OME_SHORT_VERSION" ]]; then
+    echo "error: CFBundleShortVersionString is '$APP_SHORT_VERSION', expected '$OME_SHORT_VERSION' from the tag; iOS Settings would show the wrong version." >&2
+    exit 1
+  fi
+  if [[ "$APP_SHORT_VERSION" == "0.2.0" ]]; then
+    echo "error: CFBundleShortVersionString is the export template's default 0.2.0; the version injection did not run." >&2
+    exit 1
+  fi
+fi
+if [[ -z "$APP_BUILD_NUMBER" ]]; then
+  echo "error: the built app has no CFBundleVersion; iOS refuses to update without a monotonic build number." >&2
   exit 1
 fi
 for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do

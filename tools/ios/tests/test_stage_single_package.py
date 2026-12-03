@@ -54,6 +54,8 @@ def main() -> int:
         "OME_APP_VERSION": "app-v0.3.6-selftest",
         "OME_BUILD_TAG": "app-v0.3.6",
         "OME_BUILD_COMMIT": "0123456789abcdef",
+        "OME_SHORT_VERSION": "0.3.6",
+        "OME_BUILD_NUMBER": "4717999999",
     })
     result = subprocess.run(["bash", STAGE, stage_dir], cwd=ROOT, env=env,
                             capture_output=True, text=True)
@@ -77,6 +79,16 @@ def main() -> int:
         stamp = open(stamp_path, encoding="utf-8").read()
         for key in ("tag=app-v0.3.6", "version=app-v0.3.6-selftest", "commit=0123456789abcdef"):
             check(key in stamp, f"build-stamp.txt carries {key}")
+
+    # #W244: the number a user reads in iOS Settings comes from the export preset, and it was the
+    # template's 0.2.0 in every package up to app-v0.3.8.
+    presets = open(os.path.join(stage_dir, "upstream", "godot", "export_presets.cfg"), encoding="utf-8").read()
+    check('application/short_version="0.3.6"' in presets,
+          "the exported preset carries the injected CFBundleShortVersionString")
+    check('application/short_version="0.2.0"' not in presets,
+          "the preset no longer carries the template default 0.2.0")
+    check('application/version="4717999999"' in presets,
+          "the exported preset carries the injected CFBundleVersion")
 
     shutil.rmtree(work, ignore_errors=True)
     print()
