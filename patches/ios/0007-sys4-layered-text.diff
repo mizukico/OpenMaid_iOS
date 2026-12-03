@@ -1,5 +1,68 @@
+diff --git a/engine/Ome.Engine.Vm/VirtualMachine.AdvText.cs b/engine/Ome.Engine.Vm/VirtualMachine.AdvText.cs
+index a1e9576..af1130a 100644
+--- a/engine/Ome.Engine.Vm/VirtualMachine.AdvText.cs
++++ b/engine/Ome.Engine.Vm/VirtualMachine.AdvText.cs
+@@ -21,7 +21,20 @@ public sealed partial class VirtualMachine
+     /// <paramref name="operand"/>, with the operand's origin (§5.2). Site entries bind to the running script's own
+     /// offsets: the text loader keeps them only for scripts no mod patches (§6.1).</summary>
+     private PresentedText? Present(string text, Instruction ins, Operand operand, bool logMiss = true)
+-        => _text.Presents ? _text.Present(text, new TextSite(_cur.Script.Name, ins.Offset), OriginOf(operand), logMiss) : null;
++    {
++        // The one place a text reaches the screen: report it, so a mojibake report can say which producer decoded it (W243).
++        Ome.Engine.Model.RuntimeTextHook.OnPresented(
++            $"show-text/type{operand.Type}", _cur.Script.Name, ins.Offset, text, null);
++        if (text is { Length: > 0 } && !_reportedFirstText)
++        {
++            _reportedFirstText = true;
++            Ome.Engine.Model.RuntimeTextHook.OnFirstText(text.Length, text);
++        }
++
++        return _text.Presents ? _text.Present(text, new TextSite(_cur.Script.Name, ins.Offset), OriginOf(operand), logMiss) : null;
++    }
++
++    private bool _reportedFirstText;
+ 
+     /// <summary>
+     /// What one show-text run draws (spec §6.2), and what was looked up for it (<paramref name="lookup"/>, which
+diff --git a/engine/Ome.Engine/Model/RuntimeTextHook.cs b/engine/Ome.Engine/Model/RuntimeTextHook.cs
+new file mode 100644
+index 0000000..bb200b7
+--- /dev/null
++++ b/engine/Ome.Engine/Model/RuntimeTextHook.cs
+@@ -0,0 +1,31 @@
++namespace Ome.Engine.Model;
++
++/// <summary>
++/// The places a host can observe without the engine knowing about it: a script was loaded, a text reached the presenter, the
++/// first sentence was shown. The iOS host subscribes and writes them to the game log — the engine stays free of any iOS
++/// reference (W243).
++/// </summary>
++public static class RuntimeTextHook
++{
++    /// <summary>A script was parsed: its name and byte count.</summary>
++    public static Action<string, int>? ScriptLoaded { get; set; }
++
++    /// <summary>
++    /// A text was handed to the presenter. <c>path</c> names the producer, so one log line says which code path decoded the
++    /// bytes; <c>raw</c> is the undecoded byte form when the producer still has it.
++    /// </summary>
++    public static Action<string, string, int, string, byte[]?>? Presented { get; set; }
++
++    /// <summary>The first text that actually carried characters: its length and the sentence.</summary>
++    public static Action<int, string>? FirstText { get; set; }
++
++    /// <summary>Reports a script load; a host that has not subscribed pays one null check.</summary>
++    public static void OnScriptLoaded(string name, int bytes) => ScriptLoaded?.Invoke(name, bytes);
++
++    /// <summary>Reports a presented text.</summary>
++    public static void OnPresented(string path, string script, int offset, string text, byte[]? raw) =>
++        Presented?.Invoke(path, script, offset, text, raw);
++
++    /// <summary>Reports the first sentence once; the caller decides when that is.</summary>
++    public static void OnFirstText(int chars, string sentence) => FirstText?.Invoke(chars, sentence);
++}
 diff --git a/engine/Ome.Engine/Sys4/Sys4Loader.cs b/engine/Ome.Engine/Sys4/Sys4Loader.cs
-index 4125cee..1068bf4 100644
+index 4125cee..bc7bc8f 100644
 --- a/engine/Ome.Engine/Sys4/Sys4Loader.cs
 +++ b/engine/Ome.Engine/Sys4/Sys4Loader.cs
 @@ -5,10 +5,11 @@ public static class Sys4Loader
@@ -17,7 +80,7 @@ index 4125cee..1068bf4 100644
      {
          if (data.Length < HeaderSize) throw new InvalidDataException($"{name}: too small");
          if (!(data[0] == (byte)'S' && data[1] == (byte)'Y' && data[2] == (byte)'S' && data[3] == (byte)'4'))
-@@ -30,7 +31,7 @@ public static class Sys4Loader
+@@ -30,10 +31,13 @@ public static class Sys4Loader
              || messageTableOffset > nbody || messageCount > nbody - messageTableOffset)
              throw new InvalidDataException($"{name}: invalid T1 read-message table");
          var (instrs, idxByOff, strings) = DecodeCode(
@@ -26,7 +89,13 @@ index 4125cee..1068bf4 100644
          int[] messageOffsets = ReadOffsetTable(dw, messageCount, messageTableOffset, nbody, name, "T1 read-message");
          int[] scriptCallOffsets = ReadOffsetTable(dw, fields[9], fields[10], nbody, name, "T2 script-call");
          int[] localCallOffsets = ReadOffsetTable(dw, fields[11], fields[12], nbody, name, "T3 local-call");
-@@ -65,9 +66,19 @@ public static class Sys4Loader
++        // One line per script for the game log: which script, how big (W243).
++        RuntimeTextHook.OnScriptLoaded(name, data.Length);
++
+         return new Script
+         {
+             Name = name,
+@@ -65,9 +69,19 @@ public static class Sys4Loader
          return offsets;
      }
  
@@ -47,7 +116,7 @@ index 4125cee..1068bf4 100644
      {
          int codeEnd = fields[8];                       // F8; shrinks to first inline string/array offset
          var instrs = new List<Instruction>();
-@@ -98,7 +109,7 @@ public static class Sys4Loader
+@@ -98,7 +112,7 @@ public static class Sys4Loader
                      if (aval < codeEnd) codeEnd = (int)aval;
                      if (!strings.ContainsKey((int)aval))
                      {
