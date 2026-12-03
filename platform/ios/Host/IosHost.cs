@@ -70,6 +70,12 @@ public static class IosHost
             mirror: (level, line) => platform.Log.Write(level, "game", line),
             fallbackDirectory: ProjectSettings.GlobalizePath("user://OpenMaidLogs"));
         Game.Info(GameLogComponent.Boot, $"engine host start documents={platform.Layout.DocumentsRoot}");
+        // The engine cannot reference this assembly, so the hooks are subscribed here (W243). Each presented text logs the
+        // raw bytes, the producer path and both code pages' readings — one line says who decoded the dialog.
+        Ome.Engine.Model.RuntimeTextHook.ScriptLoaded = (name, bytes) => Game?.ScriptLoaded(name, bytes);
+        Ome.Engine.Model.RuntimeTextHook.Presented = (kind, script, offset, body, raw) =>
+            Game?.Info(GameLogComponent.Text, TextPathProbe.Describe(kind, script, offset, body, raw ?? []));
+        Ome.Engine.Model.RuntimeTextHook.FirstText = (chars, sentence) => Game?.FirstText(chars, sentence);
 
         // Which layout this is, with the evidence that decided it: the bundle location and its writability differ
         // between a system install and LiveContainer, and a support report must show which one it was.
