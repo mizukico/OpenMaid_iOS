@@ -234,44 +234,34 @@ public static class IosHost
         IosPlatform platform = Platform ?? Start();
 
         string gamesFolder = platform.Layout.Folder(SandboxFolder.Games);
-        string? failure = null;
-        string? failureType = null;
-        GameScanResult scan;
-        try
-        {
-            // The install is identified by its SYSTEM4.BIN magic, not by the folder's name: a user may call it anything, and
-            // may drop the whole folder one level deeper (W219).
-            scan = GameInstallScanner.Scan(gamesFolder, platform.Names);
-        }
-        catch (Exception error)
-        {
-            scan = new GameScanResult(gamesFolder, Directory.Exists(gamesFolder), [], []);
-            failure = error.Message;
-            failureType = error.GetType().Name;
-        }
-
+        string? shellRoot = ArgumentValue(commandLine, IosLaunchPlan.GameRootOption);
         string? requested = gameId is { Length: > 0 } named ? named : GameIdFrom(commandLine);
-        GameInstall? chosen = requested is null
-            ? (scan.Installs.Count == 1 ? scan.Installs[0] : null)
-            : scan.Installs.FirstOrDefault(install =>
-                string.Equals(install.GameId, requested, StringComparison.OrdinalIgnoreCase));
 
-        string? resolvedId = chosen?.GameId ?? requested;
-        string gameRoot = chosen?.Root ?? (resolvedId is null
-            ? Path.Combine(gamesFolder, "arterial")
-            : platform.Layout.GamePath(resolvedId));
-        string dataRoot = resolvedId is null ? "" : platform.Layout.ProfilePath(resolvedId);
-        if (chosen is not null) platform.Log.Info("startup", "install " + chosen.Describe());
-        foreach (string problem in scan.Problems.Take(8))
-            platform.Log.Warning("startup", "install-problem " + problem);
+        StartupDecision decision = StartupResolver.Resolve(
+            gamesFolder, shellRoot, requested, platform.Layout.ProfilePath, platform.Names);
 
-        var facts = new StartupFacts(gamesFolder, scan.FolderExists,
-                                     scan.Installs.Select(install => install.GameId).ToArray(), requested,
-                                     CatalogPresent: chosen is not null, resolvedId, gameRoot, dataRoot,
-                                     Work: chosen?.Work.ToString().ToLowerInvariant(), failure, failureType);
-        StartupDecision decision = StartupResolver.Decide(facts);
+        // The line a device report reads first: which root the port believed in, how many installs it saw, what it chose and
+        // where that came from. It sits beside the decision's own tokens so "engine looked in the wrong place" is one grep.
+        platform.Log.Write(decision.CanStart ? LogLevel.Info : LogLevel.Warning, "startup",
+                           $"root={gamesFolder} games={decision.GamesCount} chosen={decision.Root ?? "<none>"} "
+                           + $"source={decision.Source}");
         platform.Log.Write(decision.CanStart ? LogLevel.Info : LogLevel.Warning, "startup", decision.LogLine);
         return decision;
+    }
+
+    /// <summary>The value of <c>--name=value</c> or <c>--name value</c> in the user's arguments, or null.</summary>
+    private static string? ArgumentValue(IReadOnlyList<string> commandLine, string name)
+    {
+        for (int index = 0; index < commandLine.Count; index++)
+        {
+            string argument = commandLine[index];
+            if (argument.StartsWith(name + "=", StringComparison.Ordinal))
+                return argument[(name.Length + 1)..];
+            if (argument == name && index + 1 < commandLine.Count)
+                return commandLine[index + 1];
+        }
+
+        return null;
     }
 
     /// <summary>

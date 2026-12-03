@@ -1,6 +1,8 @@
 namespace Ome.Platform.Ios;
 
-/// <summary>The folders OpenMaid owns inside the app's sandbox, each with one writer and one lifetime.</summary>
+/// <summary>The folders OpenMaid owns inside the app's sandbox, each with one writer and one lifetime.
+/// <para>The imported games live under <c>&lt;HOME&gt;/Documents/Games</c> — the shell's folder, visible in the Files app — while
+/// the engine's own state (profiles, logs) stays under <c>Library/Application Support/OpenMaid</c>.</para></summary>
 public enum SandboxFolder
 {
     /// <summary>Imported game installs, one folder per game id. Backed up; never written by the engine itself.</summary>
@@ -63,7 +65,9 @@ public sealed class IosSandboxLayout
 
         _folders = new Dictionary<SandboxFolder, string>
         {
-            [SandboxFolder.Games] = Path.Combine(Root, "Games"),
+            // The shell imports into <Documents>/Games (Files-app visible) and builds its library from there; the engine
+            // must read the same folder or it reports "no data" while the library lists the game (v0.2.20 device log).
+            [SandboxFolder.Games] = Path.Combine(DocumentsRoot, "Games"),
             [SandboxFolder.Profiles] = Path.Combine(Root, "Profiles"),
             [SandboxFolder.Saves] = Path.Combine(Root, "Saves"),
             [SandboxFolder.Cache] = Path.Combine(CacheRoot, "Cached"),
@@ -154,6 +158,7 @@ public sealed class IosSandboxLayout
             {
                 SandboxFolder.Cache => CacheRoot,
                 SandboxFolder.Temp => TempRoot,
+                SandboxFolder.Games => DocumentsRoot,
                 _ => Root,
             };
             if (!SandboxPathPolicy.IsWithin(directory, owner!))

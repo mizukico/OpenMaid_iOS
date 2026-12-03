@@ -15,9 +15,13 @@ public sealed class SandboxLayoutTests
                      layout.CacheRoot);
         Assert.Equal(Path.Combine(container.Temporary, IosSandboxLayout.AppFolderName), layout.TempRoot);
 
-        // Backed up, app-private: the folders a support report and a user's data live in.
+        // The imported games live where the shell imports them and the Files app shows them (W223: the engine used to look
+        // under Application Support while the shell listed the game under Documents).
+        Assert.Equal(Path.Combine(layout.DocumentsRoot, "Games"), layout.Folder(SandboxFolder.Games));
+
+        // Backed up, app-private: the folders a support report and the engine's own state live in.
         foreach (SandboxFolder folder in new[]
-                 { SandboxFolder.Games, SandboxFolder.Profiles, SandboxFolder.Saves, SandboxFolder.Logs })
+                 { SandboxFolder.Profiles, SandboxFolder.Saves, SandboxFolder.Logs })
             Assert.True(SandboxPathPolicy.IsWithin(layout.Folder(folder), layout.Root), folder.ToString());
 
         // Lifetime owned by the system, not by the layout root.

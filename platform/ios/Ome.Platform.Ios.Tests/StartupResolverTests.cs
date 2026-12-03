@@ -32,12 +32,13 @@ public sealed class StartupResolverTests
         Assert.False(decision.CanStart);
         Assert.Empty(decision.Arguments);
         Assert.Equal("games-missing", decision.Detail);
-        string expectedPath = Path.Combine(Games, "arterial");
-        Assert.Equal($"no-game reason=games-missing expected={expectedPath}", decision.LogLine);
+        Assert.Equal($"no-game reason=games-missing expected={Games}", decision.LogLine);
         Assert.Contains("还没有导入游戏数据", decision.Message);
-        Assert.Contains(expectedPath, decision.Message);
-        Assert.Contains("923", decision.Message);
-        Assert.Contains("5.08 GiB", decision.Message);
+        Assert.Contains(Games, decision.Message);
+        // The guidance no longer names one folder: any folder name is accepted, and a nested one is found too.
+        Assert.DoesNotContain(Path.Combine(Games, "arterial"), decision.Message);
+        Assert.Contains("文件夹名随意", decision.Message);
+        Assert.Contains("最多两层", decision.Message);
     }
 
     [Fact]
