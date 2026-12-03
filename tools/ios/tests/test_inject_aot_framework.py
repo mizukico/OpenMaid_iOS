@@ -92,6 +92,8 @@ def main() -> int:
           "FRAMEWORK_SEARCH_PATHS includes $(SRCROOT) so -framework OME resolves", problems)
     check("-Wl,-u,_godotsharp_game_main_init" in injected,
           "OTHER_LDFLAGS marks the engine entry point undefined (forces the link into the app)", problems)
+    check('"-framework",' in injected and '"OME",' in injected,
+          "OTHER_LDFLAGS passes -framework OME (the phase entry alone never reached the linker)", problems)
     check(os.path.isfile(os.path.join(work, FRAMEWORK, "OME")), "the framework was materialised next to the project", problems)
     check("\r\n" not in injected, "the project keeps LF endings", problems)
     check(injected.count("{") == injected.count("}"), "braces stay balanced", problems)

@@ -118,6 +118,21 @@ def build_framework(publish_dir: str, source_root: str, xcframework: str) -> str
     return embedded
 
 
+def ensure_framework_link_flag(text: str) -> str:
+    """Puts `-framework OME` in OTHER_LDFLAGS as well as in the Frameworks phase.
+
+    The phase entry alone did not reach the linker: run 47072384258 archived with no `-framework OME`
+    in the clang++ line (only the -L paths), so the forced symbol stayed undefined. ldflags are
+    unambiguous, so the flag is set there too; the phase entry still drives the embed copy."""
+    if '"-framework",' in text and '"OME",' in text:
+        return text
+    marker = '"-Wl,-u,_godotsharp_game_main_init",'
+    if marker in text:
+        text = text.replace(marker, marker + '\n\t\t\t\t\t"-framework",\n\t\t\t\t\t"OME",', 1)
+        print("project.pbxproj: OTHER_LDFLAGS adds -framework OME")
+    return text
+
+
 def ensure_force_link(text: str, symbol: str) -> str:
     """Marks the engine entry point as undefined so the linker must take it from OME.framework.
 
@@ -129,7 +144,11 @@ def ensure_force_link(text: str, symbol: str) -> str:
     if symbol in text:
         return text
     marker = "LD_RUNPATH_SEARCH_PATHS = ("
-    flag = '\n\t\t\t\tOTHER_LDFLAGS = (\n\t\t\t\t\t"-Wl,' + symbol + '",\n\t\t\t\t);'
+    flag = ('\n\t\t\t\tOTHER_LDFLAGS = (\n'
+            '\t\t\t\t\t"-Wl,' + symbol + '",\n'
+            '\t\t\t\t\t"-framework",\n'
+            '\t\t\t\t\t"OME",\n'
+            '\t\t\t\t);')
     positions = [m.start() for m in re.finditer(re.escape(marker), text)]
     for pos in reversed(positions):
         end = text.find(");", pos)
@@ -229,6 +248,7 @@ def main(argv: list[str]) -> int:
         return 1
     text = ensure_runpath(text, target_id, target_body)
     text = ensure_force_link(text, "-u,_godotsharp_game_main_init")
+    text = ensure_framework_link_flag(text)
     text = ensure_framework_search(text)
 
     used = set(re.findall(r"\b[0-9A-F]{24}\b", text))
