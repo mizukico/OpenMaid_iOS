@@ -46,6 +46,9 @@ public sealed class CompiledTypesTests
         "Ome.Platform.Ios.Media.AudioSinkClock",
         "Ome.Platform.Ios.Diagnostics.PerformanceCounters",
         // the prologue's evidence (W116)
+        "Ome.Platform.Ios.Diagnostics.GameLog",
+        "Ome.Platform.Ios.Diagnostics.GameLogComponent",
+        "Ome.Platform.Ios.Diagnostics.GameLogLevel",
         "Ome.Platform.Ios.Diagnostics.PrologueTrace",
         "Ome.Platform.Ios.Diagnostics.PrologueCheckpoint",
         "Ome.Platform.Ios.Diagnostics.AudioStartProbe",
