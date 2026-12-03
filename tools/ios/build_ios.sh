@@ -233,6 +233,19 @@ echo "== godot export =="
 # same pinned SDK as the build above.
 ( cd "$PROJECT_DIR" && "$GODOT_BIN" --headless --path . "$GODOT_EXPORT_FLAG" "iOS" "$EXPORT_PATH" ) \
   2>&1 | tee "$LOG_DIR/godot-export.log"
+if grep -q 'Error opening file\|Failed to build project' "$LOG_DIR/godot-export.log" 2>/dev/null; then
+  # #W190: Godot swallows the exporter's publish error behind one line. Reproduce that publish here,
+  # with its exit code and stderr, so the failure is answerable from this log alone.
+  echo "== export reported a .NET publish failure; reproducing it with the exporter's own arguments =="
+  EXPORT_PUBLISH_LOG="$LOG_DIR/godot-like-publish.log"
+  ( cd "$PROJECT_DIR" && mkdir -p .godot/mono/godot-publish-dotnet/ios-arm64 \
+      && dotnet publish OME.sln -c ExportRelease -r ios-arm64 --self-contained true \
+           -p:GodotTargetPlatform=ios -o .godot/mono/godot-publish-dotnet/ios-arm64 ) \
+    >"$EXPORT_PUBLISH_LOG" 2>&1 || true
+  echo "reproduced publish exit code: $?" | tee -a "$EXPORT_PUBLISH_LOG"
+  echo "--- reproduced publish tail (40) ---"
+  tail -n 40 "$EXPORT_PUBLISH_LOG" || true
+fi
 
 PROJECT_PATH="$(find "$XCODE_DIR" -maxdepth 2 -name '*.xcodeproj' -print -quit)"
 if [[ -z "$PROJECT_PATH" ]]; then
@@ -459,6 +472,8 @@ echo "== xcodebuild clean =="
 xcodebuild clean -project "$PROJECT_PATH" -scheme "$SCHEME" -configuration "$XCODE_CONFIGURATION" \
   2>&1 | tee "$LOG_DIR/xcodebuild-clean.log" | tail -n 5
 echo "== xcodebuild archive (unsigned, arm64) =="
+ARCHIVE_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "archive started: $ARCHIVE_STARTED_UTC"
 set -o pipefail
 xcodebuild archive \
   -project "$PROJECT_PATH" \
@@ -466,10 +481,12 @@ xcodebuild archive \
   -configuration "$XCODE_CONFIGURATION" \
   -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE_PATH" \
+  -derivedDataPath "$OUT_DIR/DerivedData-$MODE" \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   PROVISIONING_PROFILE_SPECIFIER="" EXPANDED_CODE_SIGN_IDENTITY="" \
   2>&1 | tee "$LOG_DIR/xcodebuild-archive.log" | tail -n 40
+echo "archive finished: $(date -u +%Y-%m-%dT%H:%M:%SZ) (started $ARCHIVE_STARTED_UTC)"
 
 if [[ ! -d "$ARCHIVE_PATH" ]]; then
   echo "error: no archive at $ARCHIVE_PATH" >&2
@@ -606,13 +623,21 @@ done < <(find "$APP_PATH/Frameworks" -maxdepth 2 -name 'Info.plist' -print 2>/de
 # --- 5e. The folder-picker bridge must really be in the app: the singleton name and the entry point
 #         are strings the compiled .mm carries (#W167), so the binary is the evidence. --------------
 if [[ -d "$ROOT/platform/ios/native/DocumentPicker" ]]; then
+  # #W190: prove the two facts in order, and do not judge the symbol before the compile.
+  COMPILE_LINES="$(grep -c 'CompileC .*OpenMaidDocuments\.mm' "$LOG_DIR/xcodebuild-archive.log" 2>/dev/null || true)"
+  echo "bridge compile lines in the archive log: ${COMPILE_LINES:-0}"
+  if [[ "${COMPILE_LINES:-0}" == "0" ]]; then
+    echo "::warning::xcodebuild never compiled OpenMaidDocuments.mm (no 'CompileC' line); the bridge cannot be in the product." 
+  fi
+  APP_BIN_STAT="$(stat -f '%Sm bytes=%z' -t '%Y-%m-%dT%H:%M:%SZ' "$APP_BIN" 2>/dev/null || stat -c '%y bytes=%s' "$APP_BIN" 2>/dev/null || echo unknown)"
+  echo "app binary: $APP_BIN mtime/bytes=$APP_BIN_STAT (archive started $ARCHIVE_STARTED_UTC)"
   # The class symbol is stronger evidence than a string: it survives as a Mach-O symbol when the
   # object is linked. #W185 downgraded this check from a hard gate to a warning: the picker is an
   # enhancement of the import entry (the shell falls back to a path field), not something the app
   # needs to start, and it is recorded in build-info and in the release notes instead of blocking.
   BRIDGE_SYMBOLS="$(nm -gU "$APP_BIN" 2>/dev/null | grep -c '_OBJC_CLASS_\$_OpenMaidDocuments' || true)"
   BRIDGE_HITS="$(LC_ALL=C grep -a -c -E 'OpenMaidDocuments|pick_folder' "$APP_BIN" 2>/dev/null || true)"
-  echo "folder-picker bridge: ObjC class symbol=${BRIDGE_SYMBOLS:-0}, string hits=${BRIDGE_HITS:-0}"
+  echo "folder-picker bridge: compile_lines=${COMPILE_LINES:-0}, ObjC class symbol=${BRIDGE_SYMBOLS:-0}, string hits=${BRIDGE_HITS:-0}"
   if [[ "${BRIDGE_SYMBOLS:-0}" == "0" ]]; then
     echo "::warning::the app binary exports no _OBJC_CLASS_\$_OpenMaidDocuments - the native folder picker is not in this package; the import entry falls back to a path text field (#W185)."
     NATIVE_BRIDGE_STATE="missing (import falls back to the path field)"

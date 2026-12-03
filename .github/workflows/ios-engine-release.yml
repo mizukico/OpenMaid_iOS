@@ -167,6 +167,27 @@ jobs:
       # 一条命令完成：组工程（stage_engine.sh）→ dotnet build → NativeAOT publish（OME.dylib，断言
       # godotsharp_game_main_init）→ Godot 导出（OME_aot.xcframework）→ 无签名归档 → 打包 IPA
       # → build-info.json / ARTIFACTS.txt / nm 输出。
+      # #W190: run the exact publish Godot runs inside the export, in front of our eyes, so its exit code
+      # and stderr are in this log instead of only "Failed to build project. Check MSBuild panel".
+      - name: Diagnostic — the exporter's own publish, with its exit code and stderr
+        if: always()
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          STAGE="$PWD/.tmp/engine-stage/upstream/godot"
+          [ -d "$STAGE" ] || { echo "stage missing; run the build step first"; exit 0; }
+          cd "$STAGE"
+          mkdir -p .godot/mono/godot-publish-dotnet/ios-arm64
+          set +e
+          dotnet publish OME.sln -c ExportRelease -r ios-arm64 --self-contained true \
+            -p:GodotTargetPlatform=ios -o .godot/mono/godot-publish-dotnet/ios-arm64 \
+            > "$RUNNER_TEMP/godot-like-publish.log" 2>&1
+          CODE=$?
+          set -e
+          echo "godot-like publish exit code: $CODE"
+          echo "--- stderr+stdout tail (40) ---"
+          tail -n 40 "$RUNNER_TEMP/godot-like-publish.log" || true
+
       - name: Stage the engine project, export it, assert the engine symbols, package the IPA
         env:
           TEAM_ID: ${{ inputs.team_id || 'ABCDE12XYZ' }}
@@ -227,8 +248,10 @@ jobs:
           name: openmaid-ios-engine-release-logs-${{ github.run_number }}
           path: |
             artifacts/logs
-            .tmp/engine-stage/upstream/godot/.godot/mono/**/*.log
-            .tmp/engine-stage/upstream/godot/.godot/mono/**/*.binlog
+            # #W190: GodotTools keeps its MSBuild log under GodotSharpDirs.MonoLogsDirPath, whose exact
+            # shape differs by version; upload everything under the staged project's .godot so the log
+            # is captured wherever it landed (an earlier, narrower path matched nothing).
+            .tmp/engine-stage/**/.godot/**
           if-no-files-found: ignore
           retention-days: 30
 
