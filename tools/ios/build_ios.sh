@@ -268,6 +268,8 @@ if grep -q 'Error opening file\|Failed to build project' "$LOG_DIR/godot-export.
   echo "reproduced publish exit code: $?" | tee -a "$EXPORT_PUBLISH_LOG"
   echo "--- reproduced publish tail (40) ---"
   tail -n 40 "$EXPORT_PUBLISH_LOG" || true
+  GODOT_EXPORT_PUBLISH_FAILED=1
+  export GODOT_EXPORT_PUBLISH_FAILED
 fi
 
 PROJECT_PATH="$(find "$XCODE_DIR" -maxdepth 2 -name '*.xcodeproj' -print -quit)"
@@ -277,6 +279,23 @@ if [[ -z "$PROJECT_PATH" ]]; then
   exit 1
 fi
 echo "project=$PROJECT_PATH"
+
+# --- 3a2. The engine's NativeAOT framework, injected here when the exporter's own publish failed but the
+#          identical publish run by this script succeeded (#W203/A). Godot reports "Failed to build project"
+#          for the engine, yet `dotnet publish` with the same arguments exits 0 and emits OME.dylib
+#          (runs 47024221525, 47036946720). The product is fine; only the exporter's invocation is not, so
+#          the framework it would have built is built and registered here instead. ------------------
+if [[ "$PROJECT_KIND" == "engine" && "${GODOT_EXPORT_PUBLISH_FAILED:-0}" == "1" ]]; then
+  PUBLISH_DIR="$PROJECT_DIR/.godot/mono/godot-publish-dotnet/ios-arm64"
+  if [[ ! -f "$PUBLISH_DIR/OME.dylib" ]]; then
+    echo "error: the exporter's publish failed and the reproduced publish produced no OME.dylib in $PUBLISH_DIR" >&2
+    ls -l "$PUBLISH_DIR" >&2 2>/dev/null || true
+    exit 1
+  fi
+  echo "== building OME_aot.xcframework from the reproduced publish =="
+  python3 "$ROOT/tools/ios/inject_aot_framework.py" "$XCODE_DIR/$(basename "$PROJECT_PATH")" "$PUBLISH_DIR" "$APP_NAME" \
+    || { echo "error: the AOT framework could not be injected into the exported project" >&2; exit 1; }
+fi
 
 # --- 3a. The bundle's identity, asserted on the exported project before anything is built (audit
 #         #W154): an app directory named "App" or an empty CFBundleIdentifier is what SideStore
