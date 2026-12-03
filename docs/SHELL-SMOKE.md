@@ -219,6 +219,11 @@ Only three command-line switches exist for the smoke, and none of them changes w
 * `--font-file=<path>` — names a font directly (case C);
 * `--font-none` — forces the "no CJK" decision (case B), because a desktop host's system font always has hanzi.
 
+`OME_SMOKE_FONT=<path>` is the same override from outside: it picks the face for case C **and** for the two layout cases
+(E/F), so the same gate can be re-measured with a font of different metrics without touching the repository. A face is
+used only when it can draw the shell's own labels (`创`, `的`); anything else is rejected and the run reports
+`src=system`, which is how the bundled `NotoSansJP-Regular.otf` shows up — it has no `创` (U+521B).
+
 Nothing else is stubbed: the pages, the theme, the self-check and the guards all run their production code. **What this
 does not prove:** iOS-only behaviour — the real `Documents` path inside the app sandbox, the iOS system-font lookup, the
 LiveContainer layout, and anything visual (glyph shapes, layout on a phone screen). One real device run stays necessary

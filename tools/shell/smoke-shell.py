@@ -320,7 +320,11 @@ class Smoke:
             arguments.append(f"--logical-size={case.logical_size}")
             # When the build injected the font, the layout cases run with it: its metrics are what pushed the nav past
             # the inset on the device, so the gate must measure that font when it is there (and still pass without it).
-            available_font = next((candidate for candidate in DEFAULT_FONTS if candidate.is_file()), None)
+            # ``OME_SMOKE_FONT`` wins, so the same gate can be re-measured with another face (e.g. Noto Sans JP) without
+            # touching the repository: the metrics question must be answered, not assumed.
+            chosen = Path(os.environ["OME_SMOKE_FONT"]) if os.environ.get("OME_SMOKE_FONT") else None
+            available_font = chosen if chosen is not None and chosen.is_file() else next(
+                (candidate for candidate in DEFAULT_FONTS if candidate.is_file()), None)
             if available_font is not None:
                 arguments.append(f"--font-file={available_font}")
         if case.safe_area:
