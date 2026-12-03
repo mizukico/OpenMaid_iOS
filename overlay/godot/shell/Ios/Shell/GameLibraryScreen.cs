@@ -94,26 +94,38 @@ public partial class GameLibraryScreen : Control
 
     private Control EntryRow(GameLibraryEntry entry)
     {
-        var box = new VBoxContainer();
-        var header = new HBoxContainer();
+        // The card fills the column it is in: a card that shrinks to its minimum width is what the phone showed (#W213).
+        var box = new VBoxContainer { Name = "Card", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var header = new HBoxContainer { Name = "Header", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         box.AddChild(header);
 
         string state = entry.Ok ? "可用" : "不可用";
-        header.AddChild(ShellUi.Label($"{GameTitleProfile.DisplayName(entry)}  ·  {entry.Id}  ·  {state}", ShellUi.Ink));
+        Label title = ShellUi.Label($"{GameTitleProfile.DisplayName(entry)}  ·  {entry.Id}  ·  {state}", ShellUi.Ink);
+        title.Name = "Title";
+        // An autowrapped label reports a minimum width of ~0: without ExpandFill an HBox hands it that zero width, the
+        // text wraps one character per line, and the row grows taller than the card — the device's "button on top of
+        // the text" in one measurement.
+        title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        header.AddChild(title);
         var open = ShellUi.Button("[Enter]", "进入", () => OnEntryActivated(entry));
+        open.Name = "Enter";
         open.Disabled = !entry.Ok;
+        // Keep the button at its own size, at the top of the row: an HBox otherwise stretches it to the row's height,
+        // which is the tall overlay the phone showed next to the wrapped text.
+        open.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;
+        open.SizeFlagsVertical = SizeFlags.ShrinkBegin;
         header.AddChild(open);
 
         string fingerprint = entry.Fingerprint.IdentityMagic == "missing"
             ? "指纹：无"
             : $"指纹：{Prefix(entry.Fingerprint.IdentityMagic)} · 索引 {entry.Fingerprint.Records?.ToString() ?? "?"} 条";
-        box.AddChild(ShellUi.Label(fingerprint, ShellUi.Muted));
+        box.AddChild(Text(fingerprint));
 
         // A package copied in one folder deeper than the entry: show the relative path so the player can see which
         // subfolder was taken as the game root.
         if (entry.SubPath.Length > 0)
         {
-            box.AddChild(ShellUi.Label($"子目录：{entry.SubPath}", ShellUi.Muted));
+            box.AddChild(Text($"子目录：{entry.SubPath}"));
         }
 
         // Any note the import produced, e.g. a file found through the case-insensitive fallback. Nothing is renamed.
@@ -121,7 +133,7 @@ public partial class GameLibraryScreen : Control
         {
             if (note.Length > 0)
             {
-                box.AddChild(ShellUi.Label($"提示：{note}", ShellUi.Muted));
+                box.AddChild(Text($"提示：{note}"));
             }
         }
 
@@ -129,15 +141,23 @@ public partial class GameLibraryScreen : Control
         {
             string reason = string.IsNullOrWhiteSpace(entry.UserMessage) ? "数据不完整" : entry.UserMessage;
             string first = entry.FailedChecks.Count > 0 ? entry.FailedChecks[0] : "?";
-            box.AddChild(ShellUi.Label($"原因：{reason}\n判定项：{first}", ShellUi.Warn));
+            box.AddChild(Text($"原因：{reason}\n判定项：{first}", ShellUi.Warn));
         }
         else
         {
-            box.AddChild(ShellUi.Label($"路径：{entry.Directory}", ShellUi.Muted));
+            box.AddChild(Text($"路径：{entry.Directory}"));
         }
 
         box.AddChild(new HSeparator());
         return box;
+    }
+
+    /// <summary>A wrapping card line, named so the layout probe can measure it.</summary>
+    private static Label Text(string value, Color? colour = null)
+    {
+        Label label = ShellUi.Label(value, colour ?? ShellUi.Muted);
+        label.Name = "Text";
+        return label;
     }
 
     /// <summary>Selected: call the engine entry point and show exactly what came back.</summary>

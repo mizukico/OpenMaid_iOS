@@ -317,6 +317,21 @@ class Checker:
             and "FitContent = true" in self.read(str(shell / "PreviewScreen.cs")),
             "PreviewScreen: AddScrollingLayout, the body label grows the column instead of owning a second scroll",
         )
+        library_screen = self.read(str(shell / "GameLibraryScreen.cs"))
+        self.check(
+            "The library card fills its row and keeps [Enter] out of the text",
+            'Name = "Card"' in library_screen
+            and "title.SizeFlagsHorizontal = SizeFlags.ExpandFill;" in library_screen
+            and "open.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;" in library_screen
+            and "open.SizeFlagsVertical = SizeFlags.ShrinkBegin;" in library_screen,
+            "card + header expand; the wrapped title expands; the [Enter] button keeps its own size at the row top",
+        )
+        self.check(
+            "The smoke measures the library card's geometry",
+            "MeasureCards(" in boot and "title_ratio=" in boot and "overlaps=" in boot
+            and "clipped=" in boot and 'card_geometry=True' in smoke,
+            "[smoke] card page=… line: width vs column, title share, [Enter] intersections, clipped labels",
+        )
         self.check(
             "The gate runs the layout cases at two logical sizes",
             'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
@@ -361,6 +376,13 @@ class Checker:
             "ShellLog.Create(" in status_logic and "RecordFailure(" in status_logic
             and "[fatal] log=" in status_logic,
             "Start() creates the log; RecordFailure() writes facts, stack and path",
+        )
+        self.check(
+            "The bundle id falls back to the .app name and says what was missing",
+            "AppBundlePath.Resolve(" in status_logic and "AppBundlePath.Unknown" in status_logic
+            and "FromBundleName" in self.read("platform/ios/Ome.Platform.Ios/AppBundlePath.cs")
+            and "no Info.plist next to the executable" in self.read("platform/ios/Ome.Platform.Ios/AppBundlePath.cs"),
+            "platform AppBundlePath: bundle root → plist → bundle name → an honest 'unknown (…)'",
         )
         self.check(
             "The fatal page shows the log path",

@@ -516,7 +516,85 @@ public partial class IosBoot : Control
             {
                 GD.PrintErr($"[smoke] layout-violation page={name} {violation}");
             }
+
+            if (name == "GameLibrary")
+            {
+                MeasureCards(page, safeRect);
+            }
         }
+    }
+
+    /// <summary>
+    /// Measures the library's entry cards (#W213): the device showed a card collapsed to a narrow strip with the [Enter]
+    /// button on top of its own text. One line per card — the width against the content column, every label's rect and
+    /// whether the button intersects it — so this is judged by numbers, not by looking at a screen.
+    /// </summary>
+    /// <param name="page">The library page.</param>
+    /// <param name="safeRect">The safe area the card has to stay inside.</param>
+    private void MeasureCards(Control page, Rect2 safeRect)
+    {
+        Control? content = page.GetNodeOrNull<Control>("Scroll/Layout");
+        Rect2 contentRect = content?.GetGlobalRect() ?? new Rect2();
+        float contentWidth = contentRect.Size.X;
+        int index = 0;
+        foreach (Node node in page.FindChildren("Card", "VBoxContainer", true, false))
+        {
+            if (node is not Control card)
+            {
+                continue;
+            }
+
+            Rect2 cardRect = card.GetGlobalRect();
+            float ratio = contentWidth > 0f ? cardRect.Size.X / contentWidth : 0f;
+            Control? enter = card.FindChild("Enter", true, false) as Control;
+            Rect2 enterRect = enter?.GetGlobalRect() ?? new Rect2();
+            Control? title = card.FindChild("Title", true, false) as Control;
+            float titleRatio = cardRect.Size.X > 0f && title is not null
+                ? title.GetGlobalRect().Size.X / cardRect.Size.X
+                : 0f;
+
+            int overlaps = 0;
+            int clipped = 0;
+            float minLabel = 0f;
+            foreach (Node child in card.FindChildren("*", "Label", true, false))
+            {
+                if (child is not Label label)
+                {
+                    continue;
+                }
+
+                Rect2 labelRect = label.GetGlobalRect();
+                float need = label.GetCombinedMinimumSize().X;
+                minLabel = Mathf.Max(minLabel, need);
+                if (enter is not null && enterRect.Intersects(labelRect))
+                {
+                    overlaps++;
+                }
+
+                if (need > labelRect.Size.X + 0.5f)
+                {
+                    clipped++;
+                }
+
+                GD.Print($"[smoke] card-label card={index} name={label.Name} rect={Rect(labelRect)} "
+                         + $"text={label.Text.Length} chars min={need:0.#} h={labelRect.Size.Y:0.#}");
+            }
+
+            // Horizontal containment: a card is scroll content vertically (it may run past the fold), but no card may
+            // be wider than, or start left of, the column it belongs to.
+            bool inside = cardRect.Position.X >= contentRect.Position.X - 0.5f
+                          && cardRect.End.X <= contentRect.End.X + 0.5f
+                          && cardRect.Position.Y >= contentRect.Position.Y - 0.5f;
+            bool ok = ratio >= 0.6f && titleRatio >= 0.5f && overlaps == 0 && clipped == 0 && enter is not null;
+            GD.Print($"[smoke] card page={page.Name} index={index} rect={Rect(cardRect)} content={Rect(contentRect)} "
+                     + $"width_ratio={ratio:0.###} title_ratio={titleRatio:0.###} "
+                     + $"enter={(enter is null ? "missing" : Rect(enterRect))} "
+                     + $"overlaps={overlaps} clipped={clipped} label_min={minLabel:0.#} inside={(inside ? "1" : "0")} "
+                     + $"ok={(ok ? "true" : "false")}");
+            index++;
+        }
+
+        GD.Print($"[smoke] cards page={page.Name} count={index}");
     }
 
     /// <summary>A rect as <c>(x,y,w,h)</c> with one decimal, for the violation lines.</summary>

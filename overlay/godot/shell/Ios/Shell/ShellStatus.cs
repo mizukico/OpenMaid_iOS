@@ -1,10 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Text;
-using System.Text.RegularExpressions;
 using Godot;
 using Ome.Platform.Ios;
 using Ome.Platform.Ios.Diagnostics;
@@ -35,9 +32,6 @@ internal static class ShellStatus
 
     /// <summary>The project setting a build can stamp the bundle id into.</summary>
     public const string BundleSetting = "application/config/bundle_identifier";
-
-    private static readonly Regex PlistBundle = new(
-        "<key>CFBundleIdentifier</key>\\s*<string>([^<]+)</string>", RegexOptions.CultureInvariant);
 
     private static ShellLog? _log;
 
@@ -118,8 +112,8 @@ internal static class ShellStatus
         }
     }
 
-    /// <summary>The bundle identifier: the command line, the project setting, or the app's Info.plist.</summary>
-    /// <returns>The identifier, or <c>unknown</c>.</returns>
+    /// <summary>The bundle identifier: the command line, the project setting, or the app bundle itself.</summary>
+    /// <returns>The identifier, or an honest <c>unknown (…)</c> saying what this build could not find.</returns>
     public static string BundleId()
     {
         try
@@ -133,32 +127,16 @@ internal static class ShellStatus
             }
 
             string setting = ProjectSettings.GetSetting(BundleSetting, string.Empty).AsString();
-            if (!string.IsNullOrWhiteSpace(setting))
-            {
-                return setting;
-            }
-
-            string executable = OS.GetExecutablePath();
-            string? directory = Path.GetDirectoryName(executable);
-            if (directory is { Length: > 0 })
-            {
-                string plist = Path.Combine(directory, "Info.plist");
-                if (File.Exists(plist))
-                {
-                    Match match = PlistBundle.Match(File.ReadAllText(plist, Encoding.UTF8));
-                    if (match.Success)
-                    {
-                        return match.Groups[1].Value;
-                    }
-                }
-            }
+            // The rule lives in the platform layer (AppBundlePath) so a desktop test can prove it: the bundle root from
+            // the executable path, its Info.plist, then its name, and only then an honest "unknown (…)".
+            return AppBundlePath.Resolve(setting, OS.GetExecutablePath());
         }
         catch (Exception error)
         {
             Note("status", $"bundle-id lookup failed: {error.GetType().Name}");
         }
 
-        return "unknown";
+        return AppBundlePath.Unknown;
     }
 
     /// <summary>Gathers the facts for the status page and the log.</summary>
