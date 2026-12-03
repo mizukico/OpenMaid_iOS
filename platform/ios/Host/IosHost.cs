@@ -72,9 +72,12 @@ public static class IosHost
         Game.Info(GameLogComponent.Boot, $"engine host start documents={platform.Layout.DocumentsRoot}");
         // The engine cannot reference this assembly, so the hooks are subscribed here (W243). Each presented text logs the
         // raw bytes, the producer path and both code pages' readings — one line says who decoded the dialog.
-        Ome.Engine.Model.RuntimeTextHook.ScriptLoaded = (name, bytes) => Game?.ScriptLoaded(name, bytes);
-        Ome.Engine.Model.RuntimeTextHook.Presented = (kind, script, offset, body, raw) =>
-            Game?.Info(GameLogComponent.Text, TextPathProbe.Describe(kind, script, offset, body, raw ?? []));
+        Ome.Engine.Model.RuntimeTextHook.ScriptLoaded = (name, bytes, loose, codePage, store) =>
+            Game?.Info(GameLogComponent.Vm, $"script={name} loaded bytes={bytes} layer={(loose ? "loose" : "archive")} "
+                                       + $"cp={codePage} store={store}");
+        Ome.Engine.Model.RuntimeTextHook.Presented = (kind, script, offset, body, raw, layer, bank) =>
+            Game?.Info(GameLogComponent.Text,
+                       TextPathProbe.Describe(kind, script, offset, body, raw ?? [], bank, layer));
         Ome.Engine.Model.RuntimeTextHook.FirstText = (chars, sentence) => Game?.FirstText(chars, sentence);
 
         // Which layout this is, with the evidence that decided it: the bundle location and its writability differ
