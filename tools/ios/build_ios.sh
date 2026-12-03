@@ -246,12 +246,17 @@ fi
 
 # --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
 #        project into the *parent* directory of the export path (dest_dir = p_path.get_base_dir())
-#        and names the .xcodeproj after the file's base name, so only the base name matters. ------
-XCODE_DIR="$OUT_DIR/xcode-$MODE"
+#        and names the .xcodeproj after the file's base name, so only the base name matters. ------XCODE_DIR="$OUT_DIR/xcode-$MODE"
 rm -rf "$XCODE_DIR"
 mkdir -p "$XCODE_DIR"
 EXPORT_PATH="$XCODE_DIR/$APP_NAME.ipa"
 echo "== godot export =="
+# Import first. A file that the project has never imported is not part of an "all_resources" export,
+# and the bundled CJK font is copied in by the stage step - without this pass the export produced a pack
+# with the scenes but without Assets/fonts/*.otf, i.e. a single package whose Chinese could not render.
+# Harmless when everything is already imported (fast no-op) and it keeps the pack honest.
+( cd "$PROJECT_DIR" && "$GODOT_BIN" --headless --path . --import ) \
+  2>&1 | tee "$LOG_DIR/godot-import.log" | tail -n 5
 # Run from the project folder: the exporter shells out to `dotnet publish`, which must see the
 # same pinned SDK as the build above.
 ( cd "$PROJECT_DIR" && "$GODOT_BIN" --headless --path . "$GODOT_EXPORT_FLAG" "iOS" "$EXPORT_PATH" ) \
@@ -758,6 +763,22 @@ if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
     exit 1
   fi
   echo "ipa carries the embedded engine: $(unzip -l "$IPA_PATH" | grep -E "Frameworks/([^/]+/)*OME(\.dylib)?$" | awk '{print $4}' | head -n 1)"
+fi
+
+# The bundled CJK font has to be inside the package, not only in the build tree: without it every
+# Chinese label renders as boxes (the reported device defect) even though the build "succeeded".
+# Checked in the shipped .pck, and in the executable too because an export may embed the pack.
+if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
+  FONT_IN_PACK="$(unzip -p "$IPA_PATH" "Payload/$(basename "$APP_PATH")/*.pck" 2>/dev/null \
+    | LC_ALL=C grep -a -c 'Assets/fonts/NotoSansSC-Regular.otf' || true)"
+  FONT_IN_BIN="$(unzip -p "$IPA_PATH" "Payload/$(basename "$APP_PATH")/$(basename "$APP_BIN")" 2>/dev/null \
+    | LC_ALL=C grep -a -c 'Assets/fonts/NotoSansSC-Regular.otf' || true)"
+  echo "bundled font references: pck=${FONT_IN_PACK:-0}, executable=${FONT_IN_BIN:-0}"
+  if [[ "${FONT_IN_PACK:-0}" == "0" && "${FONT_IN_BIN:-0}" == "0" ]]; then
+    echo "error: the package carries no Assets/fonts/NotoSansSC-Regular.otf: Chinese labels would render as boxes." >&2
+    echo "note: the export only packs imported files - see the --import pass before the export in this script." >&2
+    exit 1
+  fi
 fi
 
 # --- 7. Record what this build actually was. ----------------------------------------------------
