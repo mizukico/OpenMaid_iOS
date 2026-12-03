@@ -135,7 +135,7 @@ def main(argv: list[str]) -> int:
 
     def add_to_phase(phase_id: str, build_id: str, label: str) -> str:
         nonlocal text
-        phase = re.search(r"\n\t\t" + phase_id + r" /\* " + label + r" \*/ = \{\n\t\t\tisa = PBX[A-Za-z]+;(.*?)\n\t\t\};",
+        phase = re.search(r"\n\t\t" + phase_id + r"(?: /\* [^*]*\*/)? = \{\n\t\t\tisa = PBX[A-Za-z]+;(.*?)\n\t\t\};",
                           text, re.DOTALL)
         if not phase:
             raise SystemExit(f"phase {phase_id} ({label}) not found")
