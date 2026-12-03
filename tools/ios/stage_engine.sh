@@ -70,20 +70,90 @@ if [[ "${OME_STAGE_WITH_SHELL:-0}" == "1" ]]; then
   mkdir -p "$STAGE/upstream/godot/Ios"
   cp -R "$ROOT/overlay/godot/shell/Ios/Shell" "$STAGE/upstream/godot/Ios/Shell"
   echo "  screens Ios/Shell: $(ls -1 "$STAGE/upstream/godot/Ios/Shell" | wc -l | tr -d ' ') file(s)"
-  "$PY" - "$STAGE/upstream/godot/project.godot" <<'PY'
+  # The shell's display settings have to come with it (#W229). The engine project has no stretch, so a
+  # single package built without this ran at the phone's physical resolution: the device log showed
+  # "screen 2622x1206 logical / 2622x1206 px" and a safe area in physical pixels, i.e. every layout
+  # constant in the shell was scaled wrong. The shell's [display] block wins over the engine's.
+  "$PY" - "$STAGE/upstream/godot/project.godot" "$ROOT/overlay/godot/shell/project.godot" "${OME_APP_VERSION:-dev}" <<'PY'
 import sys
-path = sys.argv[1]
-text = open(path, encoding="utf-8").read()
-if 'run/main_scene="res://IosBoot.tscn"' in text:
-    sys.exit(0)
-lines = [line for line in text.splitlines(True)
-         if not line.startswith("run/main_scene=")]
-out = "".join(lines).replace('config/name="Open Maid Engine"', 'config/name="OpenMaid"')
-if 'run/main_scene=' not in out:
-    out = out.replace("[application]", '[application]\n\nrun/main_scene="res://IosBoot.tscn"', 1)
-open(path, "w", encoding="utf-8", newline="\n").write(out)
-print("project.godot: run/main_scene=res://IosBoot.tscn (single package)")
+
+engine_path, shell_path, version = sys.argv[1], sys.argv[2], sys.argv[3]
+engine = open(engine_path, encoding="utf-8").read().splitlines(True)
+shell = open(shell_path, encoding="utf-8").read().splitlines(True)
+
+# The four values the shell needs; the engine has none of them.
+WANT = ("window/size/viewport_width", "window/size/viewport_height",
+        "window/stretch/mode", "window/stretch/aspect",
+        "window/handheld/orientation")
+
+def wanted_values(lines):
+    values = {}
+    for line in lines:
+        for key in WANT:
+            if line.startswith(key + "="):
+                values[key] = line.strip()
+    return values
+
+shell_values = wanted_values(shell)
+if len(shell_values) != len(WANT):
+    missing = [k for k in WANT if k not in shell_values]
+    raise SystemExit(f"error: the shell project.godot is missing {missing}")
+
+out, in_display, wrote_display = [], False, False
+for line in engine:
+    if line.startswith("[") and not line.startswith("[display]"):
+        if in_display:
+            in_display = False
+    if line.startswith("[display]"):
+        in_display = True
+        out.append(line)
+        # Replace the whole block with the shell's values, once.
+        for key in WANT:
+            out.append(shell_values[key] + "\n")
+        wrote_display = True
+        continue
+    if in_display and any(line.startswith(key + "=") for key in WANT):
+        continue                      # dropped: the shell's value is already in
+    if in_display and line.strip() == "":
+        in_display = False
+    if line.startswith("config/version="):
+        line = f'config/version="{version}"\n'
+    out.append(line)
+
+if not wrote_display:
+    out.append("\n[display]\n\n")
+    for key in WANT:
+        out.append(shell_values[key] + "\n")
+
+text = "".join(out)
+if 'run/main_scene="res://IosBoot.tscn"' not in text:
+    text = "".join(l for l in text.splitlines(True) if not l.startswith("run/main_scene="))
+    text = text.replace("[application]", '[application]\n\nrun/main_scene="res://IosBoot.tscn"', 1)
+text = text.replace('config/name="Open Maid Engine"', 'config/name="OpenMaid"')
+if 'config/version=' not in text:
+    # The shell prints the project's version; without this it says "dev" and a screenshot cannot be
+    # attributed to a package (#W229).
+    text = text.replace('config/name="OpenMaid"',
+                        'config/name="OpenMaid"\nconfig/version="%s"' % version, 1)
+open(engine_path, "w", encoding="utf-8", newline="\n").write(text)
+
+merged = wanted_values(text.splitlines(True))
+for key in WANT:
+    print(f"project.godot: {merged[key]}")
+print(f'project.godot: config/version="{version}" / run/main_scene=res://IosBoot.tscn (single package)')
 PY
+
+  # A build stamp the shell and the engine can print and copy into their logs (#W229): the device kept
+  # showing "dev" and a stale Diagnostics/build.txt from an older install, which made a screenshot
+  # impossible to attribute to a package.
+  STAMP="$STAGE/upstream/godot/build-stamp.txt"
+  {
+    printf 'tag=%s\n' "${OME_BUILD_TAG:-${OME_APP_VERSION:-dev}}"
+    printf 'version=%s\n' "${OME_APP_VERSION:-dev}"
+    printf 'commit=%s\n' "${OME_BUILD_COMMIT:-unknown}"
+    printf 'built=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  } > "$STAMP"
+  echo "build stamp: $(tr '\n' ' ' < "$STAMP")"
 fi
 
 # 3. The patches: upstream files with the iOS-only `#if OME_IOS_PLATFORM` halves added. Applied with

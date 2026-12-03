@@ -52,11 +52,43 @@ case "$PROJECT_KIND" in
     OME_SKIP_PREPUBLISH=1
     # The delivered shape (#W148 / #W161): one app that carries the four shell pages AND the engine.
     ENGINE_STAGE="${ENGINE_STAGE:-$ROOT/.tmp/engine-ui-stage}"
+    # The shell prints the project's version and the build stamp; both must describe *this* package, so a
+    # device screenshot can be attributed to a tag (#W229). OME_APP_VERSION / OME_BUILD_TAG win when the
+    # workflow passes them; otherwise the exact tag at HEAD is used, then the short commit.
+    OME_APP_VERSION="${OME_APP_VERSION:-$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || git -C "$ROOT" rev-parse --short HEAD)}"
+    OME_BUILD_TAG="${OME_BUILD_TAG:-$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || echo "untagged")}"
+    OME_BUILD_COMMIT="${OME_BUILD_COMMIT:-$(git -C "$ROOT" rev-parse HEAD)}"
+    export OME_APP_VERSION OME_BUILD_TAG OME_BUILD_COMMIT
     OME_STAGE_WITH_SHELL=1 bash "$ROOT/tools/ios/stage_engine.sh" "$ENGINE_STAGE"
     PROJECT_DIR="$ENGINE_STAGE/upstream/godot"
     PROJECT_FILE="OME.csproj"
     APP_NAME="OpenMaid"
     ARTIFACT_STEM="openmaid-ios-app"
+    # The single package must run the shell's own display settings; the engine project has no stretch,
+    # and a device log proved what that costs (#W229: logical size == physical size). Fail here, before a
+    # two-hour build, if the merge did not land.
+    for expectation in \
+      'window/size/viewport_width=1280' \
+      'window/size/viewport_height=720' \
+      'window/stretch/mode="canvas_items"' \
+      'window/stretch/aspect="expand"' \
+      'window/handheld/orientation=0'; do
+      if ! grep -qx -- "$expectation" "$PROJECT_DIR/project.godot"; then
+        echo "error: the single package's project.godot lacks '$expectation'; the shell's [display] block did not merge" >&2
+        sed -n '/^\[display\]/,/^\[/p' "$PROJECT_DIR/project.godot" >&2 || true
+        exit 1
+      fi
+    done
+    if ! grep -qx -- "run/main_scene=\"res://IosBoot.tscn\"" "$PROJECT_DIR/project.godot"; then
+      echo "error: the single package does not start on the shell (run/main_scene)" >&2
+      exit 1
+    fi
+    if [[ ! -f "$PROJECT_DIR/build-stamp.txt" ]]; then
+      echo "error: the single package has no build-stamp.txt" >&2
+      exit 1
+    fi
+    echo "single package display settings: $(grep -c '^window/' "$PROJECT_DIR/project.godot") window/* lines, version=$(grep -o 'config/version="[^"]*"' "$PROJECT_DIR/project.godot" || echo none)"
+    echo "build stamp: $(tr '\n' ' ' < "$PROJECT_DIR/build-stamp.txt")"
     ;;
   shell)
     # The engine-free shell (GAME-SHELL.md §5 stage 1): four pages - game library, font coverage, text
@@ -792,6 +824,12 @@ if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
     echo "font beside the executable: $(wc -c <"$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf" | tr -d ' ') bytes"
   fi
 fi
+# The build stamp travels in the bundle as well as in the project (#W229): the shell prints it and the
+# engine log header repeats it, so a screenshot always names the package it came from.
+if [[ -f "$PROJECT_DIR/build-stamp.txt" ]]; then
+  cp "$PROJECT_DIR/build-stamp.txt" "$APP_PATH/build-stamp.txt"
+  echo "build stamp beside the executable: $(tr '\n' ' ' < "$APP_PATH/build-stamp.txt")"
+fi
 
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
 IPA_PATH="$OUT_DIR/$(basename "$APP_PATH" .app)-${MODE}.ipa"
@@ -817,6 +855,25 @@ if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
     exit 1
   fi
   echo "ipa carries the embedded engine: $(unzip -l "$IPA_PATH" | grep -E "Frameworks/([^/]+/)*OME(\.dylib)?$" | awk '{print $4}' | head -n 1)"
+fi
+
+# The single package has to carry the shell's scenes, the version and the build stamp (#W229): a package
+# that boots into an empty project or reports "dev" cannot be attributed to a run.
+if [[ "$PROJECT_KIND" == "engine-ui" ]]; then
+  APP_BUNDLE_NAME="$(basename "$APP_PATH")"
+  PACK_TEXT="$(unzip -p "$IPA_PATH" "Payload/${APP_BUNDLE_NAME}/*.pck" 2>/dev/null || true)"
+  for scene in Main.tscn IosBoot.tscn Status.tscn GameLibrary.tscn FontCoverage.tscn Preview.tscn Settings.tscn; do
+    if ! printf '%s' "$PACK_TEXT" | LC_ALL=C grep -aq "$scene"; then
+      echo "error: the package's pck does not contain $scene" >&2
+      exit 1
+    fi
+  done
+  echo "single package pck carries: Main.tscn IosBoot.tscn Status.tscn GameLibrary.tscn FontCoverage.tscn Preview.tscn Settings.tscn"
+  if [[ ! -f "$APP_PATH/build-stamp.txt" ]]; then
+    echo "error: the package carries no build-stamp.txt" >&2
+    exit 1
+  fi
+  echo "package build stamp: $(tr '\n' ' ' < "$APP_PATH/build-stamp.txt")"
 fi
 
 # The bundled CJK font has to be inside the package, not only in the build tree: without it every
