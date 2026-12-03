@@ -300,17 +300,47 @@ class Checker:
             "MeasureSmokeLayout: rects, nav_bottom vs nav_limit, at the requested logical size",
         )
         self.check(
+            "The layout rule judges fixed chrome and only the width of scroll content",
+            "JudgeFixed(" in boot and "JudgeScroll(" in boot and "content-too-wide" in boot
+            and "layout-violation" in boot,
+            "fixed rows must be inside the safe area; scrolled rows are judged by width, and violations are named",
+        )
+        self.check(
+            "The status page's action row wraps on a narrow screen",
+            "HFlowContainer" in self.read(str(shell / "StatusScreen.cs")),
+            "HFlowContainer for the five actions",
+        )
+        self.check(
             "The gate runs the layout cases at two logical sizes",
             'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
             and "def check_layout(" in smoke and "every page's layout is inside the safe area" in smoke,
             "cases E/F + check_layout",
         )
 
+        # 12b. The smoke run is isolated (#W204): private project copies, private user://, a lock only around the build.
+        self.check(
+            "Each smoke run gets a private work tree and project copies",
+            "def copy_project(" in smoke and "use_custom_user_dir" in smoke
+            and 'root / "shell"' in smoke and 'root / "probe"' in smoke
+            and "documents-{" in smoke,
+            "copy_project + custom user dir + per-case Documents",
+        )
+        self.check(
+            "Only the shared dotnet build is locked, and it waits",
+            "class BuildLock" in smoke and "O_CREAT | os.O_EXCL" in smoke and "time.sleep(0.5)" in smoke,
+            "BuildLock: exclusive create, wait, stale takeover",
+        )
+        self.check(
+            "A failing run prints its work directory and the failing case's output tail",
+            "run-dir=" in smoke and "output line(s)" in smoke,
+            "report(): run-dir + last 20 lines per failed case",
+        )
+
         # 13. The status page and the run log (#W188): readable on a screenshot, written to Documents, crash-traced.
         status = self.read(str(shell / "StatusScreen.cs"))
         self.check(
             "The status page prints the summary, the log path and its field count",
-            "[status] summary=" in status and "[status] log=" in status and "[status] fields=" in status,
+            "[status] summary=" in status and "[status] log=" in status and "[status] ready fields=" in status,
             "three evidence lines the gate asserts on",
         )
         self.check(
@@ -340,6 +370,23 @@ class Checker:
             'Name = "Content"' in boot and "new ScrollContainer" in boot
             and re.search(r'column\.AddChild\(new ImportPanel\(AfterImport\)\);\s*\n\s*layout\.AddChild\(Navigation\(\)\);', boot) is not None,
             "detail + import scroll; the nav row is the last child of the layout",
+        )
+
+        # 14. The status evidence must not depend on the page's chrome or on a writable Documents (#W200 determinism).
+        self.check(
+            "The status evidence is printed before the page's UI is built",
+            re.search(r"Report\(facts\);\s*\n\s*ShellUi\.Guard\(this, \"Status\._Ready\"", status) is not None,
+            "Report(facts) runs first; the UI build is guarded afterwards",
+        )
+        self.check(
+            "The run log falls back to user:// when Documents cannot be written",
+            "user://" in status_logic and "cannot write the log under" in status_logic,
+            "Start() tries Documents, then user://, and logs the failure",
+        )
+        self.check(
+            "The smoke's page line names which page failed",
+            'failed=' in boot and "_smokeFailures" in boot,
+            "[smoke] pages=N/6 failed=none|<page>(where)",
         )
 
         return self.report()

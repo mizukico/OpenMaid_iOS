@@ -1,39 +1,60 @@
 #!/usr/bin/env python3
 """Headless smoke test for the iOS shell: Godot 4.7 ``--headless`` only, no window, no game exe, no image rendering.
 
-Why this exists: a device must not be the first place a shell build is exercised. This runs the shell's real main scene
-(``IosBoot.tscn``) so ``IosBoot._Ready`` executes for real, then has the page instantiate the other four scenes and print
-their own ASCII self-check lines, and fails on any exception, ``ERROR:`` or ``SCRIPT ERROR:`` line.
+Runs the shell's real main scene (``IosBoot.tscn``) so ``IosBoot._Ready`` executes for real, has the boot page instantiate
+every other page (each prints its own ASCII self-check line), and fails on any exception, ``ERROR:`` or ``SCRIPT ERROR:``.
 
-Three cases, all with an empty Documents directory (so the app must stop on the import guidance, not crash):
+**Every run is isolated.** Two runs must be able to execute at the same time — and a run must give the same answer twice —
+so each invocation gets its own work tree under the system temp directory:
 
-  A. no bundled font, system font available      -> boot page, four pages, ``hint=ok``
+* ``<run>/shell``   — a copy of the shell project (with its own ``.godot`` cache and its own ``user://`` directory);
+* ``<run>/probe``   — a copy of the bare font probe project, likewise;
+* ``<run>/documents-<case>`` — a throwaway Documents directory per case;
+* ``<run>/logs/<case>.log``  — the raw output of each Godot run.
+
+The shared ``dotnet build`` of the source project is the one step that cannot be parallel (two builds would write the same
+``obj``/``bin``), so it is guarded by a cross-process lock file and waited on; everything that runs Godot is private.
+
+Cases:
+
+  A. no bundled font, system font available      -> boot page, every page, ``hint=ok``
   B. CJK unavailable (simulated by ``--font-none``) -> ``hint=font-missing-cjk``, ASCII guidance, still no exception
   C. an explicit font file (``--font-file=``)    -> ``font=<family>``, ``hint=ok``
+  D. a folder that is not game data              -> the import entry refuses it
+  E. layout at 1280x720 with a 24-unit bottom inset
+  F. layout at 844x390 with a 24-unit bottom inset
+  G. a triggered failure leaves a crash record
 
 Usage:
-    py -3 tools/shell/smoke-shell.py                 # build + run all three cases
-    py -3 tools/shell/smoke-shell.py --no-build      # run what is already built
+    py -3 tools/shell/smoke-shell.py                 # build + every case
+    py -3 tools/shell/smoke-shell.py --no-build      # reuse the current build
     py -3 tools/shell/smoke-shell.py --case B        # one case
+    py -3 tools/shell/smoke-shell.py --keep          # keep the run tree (forensics)
     py -3 tools/shell/smoke-shell.py --godot <exe>   # name the Godot 4.7 editor
+    py -3 tools/shell/smoke-shell.py --self-test     # prove the FreeType waiver rule (no Godot needed)
 
-Exit code 0 only when every assertion passes; the last line is ``smoke: PASS (n/m)`` (or ``FAIL``).
+Exit code 0 only when every assertion passes; the last line is ``smoke: PASS (n/m)`` (or ``FAIL``), with the run's private
+directory printed when anything failed.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SHELL = REPO / "overlay/godot/shell"
+SHELL_SRC = REPO / "overlay/godot/shell"
+PROBE_SRC = REPO / "tools/shell/font-probe"
 PRESET = "res://IosBoot.tscn"
 
 #: Lines that make a run a failure regardless of what else it printed.
@@ -128,7 +149,8 @@ def judge_run(lines: list[str], reproduced: set[str]) -> Verdict:
     unwaived_companion = [line for line in companion_lines if line not in waived_lines]
     return Verdict(fatal, generic_errors, unwaived_freetype, unwaived_companion, waived, waived_lines)
 
-#: Fonts that cover the game's characters, used by case C; the first one that exists wins.
+
+#: Fonts that cover the game's characters, used by case C; the first one that exists wins. Read-only, shared safely.
 DEFAULT_FONTS = (
     Path(r"D:\Open-work\bots\build\overlay\godot\shell\Assets\fonts\NotoSansSC-Regular.otf"),
     REPO / "overlay/godot/shell/Assets/fonts/NotoSansSC-Regular.otf",
@@ -136,6 +158,9 @@ DEFAULT_FONTS = (
 )
 
 PAGES = ("boot", "library", "fonts", "preview", "settings", "status")
+
+#: The pages the layout measurement covers (the boot scene plus its five pages).
+LAYOUT_PAGES = ("IosBoot", "GameLibrary", "FontCoverage", "Preview", "Settings", "Status")
 
 
 @dataclass
@@ -158,23 +183,92 @@ CASES = {
     "C": Case("C: explicit font file", [], expect_hint="ok", expect_font_family=True),
     "D": Case("D: import entry refuses a folder that is not game data", [], expect_import=True),
     # The layout cases: a phone-shaped bottom inset (the Home indicator) at the project's logical size and on a short
-    # screen. Every page's column and rows must be inside the safe area, and the boot page's bottom navigation must end
-    # above the inset — the v0.2.3 device report (the nav row was cut off by the Home indicator).
+    # screen. Fixed chrome must be inside the safe area and the boot navigation must end above the inset.
     "E": Case("E: layout at 1280x720 with a 24-unit bottom inset", logical_size="1280x720", safe_area="0,0,0,24"),
     "F": Case("F: layout at 844x390 with a 24-unit bottom inset", logical_size="844x390", safe_area="0,0,0,24"),
-    # The crash path: the ASCII error page must appear, the same facts and stack must reach the run log, and the log
-    # path must be printed (the error page shows it).
+    # The crash path: the ASCII error page must appear, the facts and stack must reach the run log, and the path shown.
     "G": Case("G: a triggered failure leaves a crash record", ["--smoke-fail=smoke.fail"], expect_fatal="smoke.fail"),
 }
 
-#: The pages the layout measurement covers (the boot scene plus its four pages).
-LAYOUT_PAGES = ("IosBoot", "GameLibrary", "FontCoverage", "Preview", "Settings", "Status")
+
+class BuildLock:
+    """A cross-process lock file around the shared ``dotnet build`` (the one step two runs cannot do at once)."""
+
+    def __init__(self, path: Path, timeout: float = 600.0, stale: float = 900.0) -> None:
+        self.path = path
+        self.timeout = timeout
+        self.stale = stale
+
+    def __enter__(self) -> "BuildLock":
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                handle = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(handle, str(os.getpid()).encode("ascii"))
+                os.close(handle)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > self.stale:
+                        self.path.unlink(missing_ok=True)      # a crashed holder must not block forever
+                        continue
+                except FileNotFoundError:
+                    continue
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"the build lock was held for {self.timeout:.0f}s: {self.path}")
+                time.sleep(0.5)
+
+    def __exit__(self, *_exc) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+class RunPaths:
+    """One run's private work tree: project copies, per-case Documents, per-case logs."""
+
+    def __init__(self, root: Path, run_id: str) -> None:
+        self.root = root
+        self.run_id = run_id
+        self.shell = root / "shell"
+        self.probe = root / "probe"
+        self.logs = root / "logs"
+
+    def documents(self, case: str) -> Path:
+        return self.root / f"documents-{case}"
+
+    def junk(self, case: str) -> Path:
+        return self.root / f"import-junk-{case}"
+
+    def case_log(self, case: str) -> Path:
+        return self.logs / f"{case}.log"
+
+
+def copy_project(source: Path, target: Path, run_id: str, project_name: str) -> None:
+    """Copies a project into the run tree and gives it a private ``user://`` directory.
+
+    The copy is what makes two concurrent runs safe: each gets its own ``.godot`` cache and its own ``user://``, while the
+    old build's ``obj`` directory (rebuild noise) is skipped. The user directory is renamed because Godot derives
+    ``user://`` from the project name, which would otherwise be shared by every run of the same project.
+    """
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns("obj"))
+    project = target / "project.godot"
+    text = project.read_text(encoding="utf-8")
+    marker = f'config/name="{project_name}"'
+    if marker not in text:
+        raise RuntimeError(f"{project} does not name the project '{project_name}'")
+    text = text.replace(marker, marker + "\nconfig/use_custom_user_dir=true\n"
+                                       + f'config/custom_user_dir_name="ome-smoke-{run_id}"')
+    project.write_text(text, encoding="utf-8")
 
 
 class Smoke:
-    def __init__(self, godot: Path, documents: Path, frames: int, timeout: float) -> None:
+    def __init__(self, godot: Path, run: RunPaths, frames: int, timeout: float) -> None:
         self.godot = godot
-        self.documents = documents
+        self.run = run
         self.frames = frames
         self.timeout = timeout
         self.results: list[tuple[str, bool, str]] = []
@@ -185,26 +279,29 @@ class Smoke:
         self.probe_run = False
         #: How many lines the waiver covered, per pattern.
         self.waived_counts: dict[str, int] = {name: 0 for name in WAIVABLE}
+        #: The raw output of each case, for the failure diagnostics.
+        self.case_outputs: dict[str, list[str]] = {}
 
     def check(self, name: str, ok: bool, evidence: str) -> None:
         self.results.append((name, bool(ok), evidence))
 
     def run_case(self, key: str) -> None:
         case = CASES[key]
-        arguments = [str(self.godot), "--headless", "--path", str(SHELL), "--quit-after", str(self.frames), "--",
-                     "--smoke", f"--documents={self.documents}", *case.arguments]
+        documents = self.run.documents(key)
+        documents.mkdir(parents=True, exist_ok=True)
+        arguments = [str(self.godot), "--headless", "--path", str(self.run.shell), "--quit-after", str(self.frames),
+                     "--", "--smoke", f"--documents={documents}", *case.arguments]
         if case.expect_font_family:
             font = Path(os.environ["OME_SMOKE_FONT"]) if os.environ.get("OME_SMOKE_FONT") else next(
                 (candidate for candidate in DEFAULT_FONTS if candidate.is_file()), None)
             if font is None or not font.is_file():
-                self.check(f"{key} font file present", False,
-                           "no Noto Sans SC found; set OME_SMOKE_FONT")
+                self.check(f"{key} font file present", False, "no Noto Sans SC found; set OME_SMOKE_FONT")
                 return
             arguments.append(f"--font-file={font}")
             self.check(f"{key} font file present", True, str(font))
 
         if case.expect_import:
-            junk = Path(self.documents.parent) / f"ome-smoke-import-{key}"
+            junk = self.run.junk(key)
             junk.mkdir(parents=True, exist_ok=True)
             (junk / "not-a-game.txt").write_text("not game data\n", encoding="utf-8")
             arguments.append(f"--import-source={junk}")
@@ -222,7 +319,7 @@ class Smoke:
         try:
             # Godot writes UTF-8; decoding with the host locale (GBK on a Chinese Windows) would lose the run's
             # Chinese messages — and with them the very lines this gate asserts on.
-            completed = subprocess.run(arguments, cwd=str(SHELL), capture_output=True, text=True,
+            completed = subprocess.run(arguments, cwd=str(self.run.shell), capture_output=True, text=True,
                                        encoding="utf-8", errors="replace", timeout=self.timeout)
         except subprocess.TimeoutExpired:
             self.check(f"{key} finished", False, f"timeout after {self.timeout}s")
@@ -231,6 +328,11 @@ class Smoke:
         output = (completed.stdout or "") + (completed.stderr or "")
         lines = [line for line in output.splitlines() if line.strip()]
         self.evidence = output
+        self.case_outputs[key] = lines
+        try:
+            self.run.case_log(key).write_text(output, encoding="utf-8")
+        except OSError:
+            pass
 
         # 1. No exception / engine error / script error, and a clean exit code. The generic ERROR check and the two
         # dedicated ones share one classification of this run, so the waived set is subtracted everywhere at once.
@@ -241,8 +343,6 @@ class Smoke:
         self.check(f"{key} no exceptions or script errors", verdict.generic_ok,
                    failures[0][:180] if failures else "no SCRIPT ERROR / ERROR / unhandled exception")
         self.check(f"{key} exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
-        # A font that cannot load is an engine error line, and the shell must not create one: this is the failure the
-        # v0.3.0 gate hit (SystemFont with an empty path), so it gets its own check rather than being filtered out.
         if verdict.unwaived_freetype:
             detail = verdict.unwaived_freetype[0][:180]
         elif verdict.waived["freetype-empty-path"]:
@@ -251,7 +351,6 @@ class Smoke:
             detail = "no FreeType lines"
         self.check(f"{key} no unwaived FreeType errors", not verdict.unwaived_freetype, detail)
 
-        # The font-cache companion line is waived only with its cause in the same output and the probe's evidence.
         if verdict.unwaived_companion:
             detail = verdict.unwaived_companion[0][:180]
         elif verdict.waived["ensure-cache-for-size"]:
@@ -269,10 +368,11 @@ class Smoke:
         self.check(f"{key} self-check has no selfcheck-failed", "selfcheck-failed" not in output,
                    "selfcheck-failed absent" if "selfcheck-failed" not in output else "self-check itself failed")
 
-        # 3. Four pages instantiated, each printing its own page marker.
+        # 3. Every page instantiated, and no page failed.
         missing = [page for page in PAGES if not any(f"SHELL OK | page={page}" in line for line in selfcheck)]
         pages_line = next((line for line in lines if line.startswith("[smoke] pages=")), "no [smoke] pages line")
         self.check(f"{key} all four pages ran", not missing, pages_line if not missing else f"missing {missing}")
+        self.check(f"{key} every page completed (none failed)", "[smoke] pages=6/6 failed=none" in output, pages_line)
 
         # 4. Empty Documents stops on the import guidance.
         guidance = any("data=guidance" in line for line in selfcheck) or any("data=guidance" in line for line in lines)
@@ -314,7 +414,7 @@ class Smoke:
             self.check(f"{key} font source is the given file", "NotoSans" in source or ".otf" in source,
                        f"src={source or '<none>'}")
 
-        # 6. The layout cases: every page inside the safe area, and the bottom navigation above the Home indicator.
+        # 6. The layout cases: fixed chrome inside the safe area, the nav above the Home indicator.
         if case.logical_size:
             self.check_layout(key, output, lines, case)
 
@@ -327,8 +427,7 @@ class Smoke:
 
     def check_fatal(self, key: str, lines: list[str], where: str) -> None:
         """Asserts that a triggered failure produced the error page, a log record and the log path."""
-        page_shown = any(line.startswith(f"[shell] BOOT FAILED at {where}") for line in lines) \
-                     or f"[shell] BOOT FAILED at {where}" in "\n".join(lines)
+        page_shown = any(line.startswith(f"[shell] BOOT FAILED at {where}") for line in lines)
         self.check(f"{key} the failure page appeared", page_shown, f"[shell] BOOT FAILED at {where}")
 
         log_line = next((line for line in lines if line.startswith("[shell] fatal log=")), "")
@@ -362,12 +461,13 @@ class Smoke:
                        on_disk > 0 and reported > 0,
                        f"{path.name} {on_disk} bytes (reported {reported})")
 
-        fields_line = next((line for line in lines if line.startswith("[status] fields=")), "")
+        fields_line = next((line for line in lines if line.startswith("[status] ready fields=")), "")
         fields = int(fields_line.split("=", 1)[1]) if fields_line else 0
-        self.check(f"{key} status page lists its fields", fields >= 10, f"fields={fields}")
+        self.check(f"{key} status page is ready and lists its fields", fields >= 10,
+                   f"[status] ready fields={fields}" if fields_line else "no [status] ready line")
 
     def check_layout(self, key: str, output: str, lines: list[str], case: Case) -> None:
-        """Asserts the smoke's layout lines: all pages inside the safe area, the nav above the inset, at the asked size."""
+        """Asserts the smoke's layout lines: fixed chrome inside the safe area, the nav above the inset."""
         pattern = re.compile(
             r"\[smoke\] layout page=(\S+) viewport=(\d+)x(\d+).*?safe=(\S+) nav_bottom=([-\d.]+) nav_limit=([-\d.]+)")
         layouts = {match.group(1): (match, line)
@@ -398,18 +498,22 @@ class Smoke:
                    summary if summary in output else next(
                        (line for line in lines if line.startswith("[smoke] done")), "no [smoke] done line"))
 
+        # The evidence lines: any violating control is named with its rect and whether a scroll wraps it.
+        violations = [line for line in lines if line.startswith("[smoke] layout-violation")]
+        self.check(f"{key} no layout violations", not violations,
+                   violations[0][:200] if violations else "none")
+
     def run_probe(self) -> None:
         """The control experiment: a bare Godot project, default theme font, no font code of ours.
 
         Its job in the gate is to decide whether the empty-path FreeType line is this environment's own: if the probe
         reproduces it, a case's identical line may be waived (and the summary says how many); if the probe is clean, the
-        same line in a case stays a failure. The probe also prints what each family resolves to, which is the fact the
-        shell's loader relies on.
+        same line in a case stays a failure. It runs in its own copy of the probe project, so a concurrent smoke run
+        cannot share its ``.godot`` cache or ``user://`` directory.
         """
-        probe = REPO / "tools/shell/font-probe"
-        arguments = [str(self.godot), "--headless", "--path", str(probe), "--quit-after", "120"]
+        arguments = [str(self.godot), "--headless", "--path", str(self.run.probe), "--quit-after", "120"]
         try:
-            completed = subprocess.run(arguments, cwd=str(probe), capture_output=True, text=True,
+            completed = subprocess.run(arguments, cwd=str(self.run.probe), capture_output=True, text=True,
                                        encoding="utf-8", errors="replace", timeout=120)
         except subprocess.TimeoutExpired:
             self.check("probe finished", False, "timeout after 120s")
@@ -419,6 +523,12 @@ class Smoke:
         output = (completed.stdout or "") + (completed.stderr or "")
         lines = [line for line in output.splitlines() if line.strip()]
         self.evidence = output
+        self.case_outputs["probe"] = lines
+        try:
+            self.run.case_log("probe").write_text(output, encoding="utf-8")
+        except OSError:
+            pass
+
         # Per pattern, not one flag: a waiver of the font-cache companion needs the probe to have shown *that* line.
         self.probe_patterns = {name for name, pattern in WAIVABLE.items() if pattern.search(output)}
         self.check("probe exit code 0", completed.returncode == 0, f"exit {completed.returncode}")
@@ -447,6 +557,16 @@ class Smoke:
             print(f"{'PASS' if ok else 'FAIL'}  {name}  [{evidence}]")
         verdict = "PASS" if passed == len(self.results) else "FAIL"
         print(f"\nsmoke: {verdict} ({passed}/{len(self.results)}) {self.waiver_line()}")
+
+        if verdict == "FAIL":
+            # Diagnostics for a red run: which case, what its process printed, and where this run's files are.
+            failed_cases = sorted({name.split(" ", 1)[0] for name, ok, _ in self.results if not ok and " " in name})
+            print(f"\n[smoke] run-dir={self.run.root}")
+            for case in failed_cases:
+                tail = self.case_outputs.get(case, [])
+                print(f"\n--- {case} last {min(20, len(tail))} output line(s) ({self.run.case_log(case)}) ---")
+                for line in tail[-20:]:
+                    print(line)
         return 0 if verdict == "PASS" else 1
 
     def self_test(self) -> int:
@@ -468,7 +588,6 @@ class Smoke:
             ("companion + its cause + probe reproduced -> waived", [empty, companion], both, True, True),
             ("companion + probe reproduced it, empty path clean -> FAIL", [companion], both, False, False),
             ("companion + probe did not reproduce it -> FAIL", [empty, companion], empty_only, False, False),
-            # The generic ERROR check itself: waived lines are subtracted from it, and it still fails without evidence.
             ("generic check passes when the waived set covers the lines", [empty, companion], both, True, True),
             ("generic check fails when the waived set is empty", [empty, companion], set(), False, False),
         ]
@@ -485,9 +604,7 @@ class Smoke:
                 detail += " / generic FAIL"
             print(f"{'PASS' if ok else 'FAIL'}  {name}  [{detail}]")
 
-        # The summary's waiver field, in the shapes it can take (the one with both counts is what a CI run with the
-        # environment noise prints; it is computed here, not run).
-        samples = Smoke(Path("godot"), Path("."), 0, 0)
+        samples = Smoke(Path("godot"), RunPaths(Path("."), "sample"), 0, 0)
         samples.probe_run = True
         samples.probe_patterns = both
         samples.waived_counts = {"freetype-empty-path": 129, "ensure-cache-for-size": 3}
@@ -523,8 +640,8 @@ def build_shell() -> tuple[bool, str]:
     if dotnet is None:
         return False, "dotnet not on PATH"
     completed = subprocess.run(
-        [dotnet, "build", str(SHELL / "IosShell.csproj"), "--nologo", "-v", "q"],
-        capture_output=True, text=True)
+        [dotnet, "build", str(SHELL_SRC / "IosShell.csproj"), "--nologo", "-v", "q"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
     output = (completed.stdout or "") + (completed.stderr or "")
     return completed.returncode == 0, output.strip().splitlines()[-1] if output.strip() else "no output"
 
@@ -540,11 +657,13 @@ def main() -> int:
                         help="skip the bare-project probe (no environment evidence, so no waiver is possible)")
     parser.add_argument("--self-test", action="store_true",
                         help="prove the FreeType waiver is conditional (synthetic runs, no Godot needed)")
+    parser.add_argument("--keep", action="store_true", help="keep the run's private work tree after the run")
+    parser.add_argument("--run-id", default=None, help="name this run (default: a random id)")
     arguments = parser.parse_args()
 
     if arguments.self_test:
         # No Godot needed: this is the rule itself, so it can be shown anywhere.
-        return Smoke(Path("godot"), Path("."), 0, 0).self_test()
+        return Smoke(Path("godot"), RunPaths(Path("."), "self-test"), 0, 0).self_test()
 
     godot = find_godot(arguments.godot)
     if godot is None:
@@ -552,16 +671,35 @@ def main() -> int:
         return 1
     print(f"godot: {godot}")
 
-    if not arguments.no_build:
-        built, detail = build_shell()
-        if not built:
-            print(f"smoke: FAIL (0/1)\nfailed: dotnet build failed: {detail}")
-            return 1
-        print(f"build: {detail}")
+    run_id = arguments.run_id or uuid.uuid4().hex[:8]
+    # Under D:\Open-work\tmp when it exists (the machine keeps its work on D:), else the system temp.
+    work_parent = Path(r"D:\Open-work\tmp")
+    run_root = Path(tempfile.mkdtemp(prefix=f"ome-smoke-{run_id}-",
+                                     dir=str(work_parent) if work_parent.is_dir() else None))
+    run = RunPaths(run_root, run_id)
+    run.logs.mkdir(parents=True, exist_ok=True)
+    print(f"run: id={run_id} dir={run_root}")
 
-    documents = Path(tempfile.mkdtemp(prefix="ome-smoke-docs-", dir=r"D:\Open-work\tmp" if Path(r"D:\Open-work\tmp").is_dir() else None))
-    smoke = Smoke(godot, documents, arguments.frames, arguments.timeout)
     try:
+        if not arguments.no_build:
+            # The build writes the source project's obj/bin, the one shared directory: a lock, not luck.
+            lock = Path(tempfile.gettempdir()) / "ome-smoke-build.lock"
+            try:
+                with BuildLock(lock):
+                    built, detail = build_shell()
+            except TimeoutError as error:
+                print(f"smoke: FAIL (0/1)\nfailed: {error}")
+                return 1
+            if not built:
+                print(f"smoke: FAIL (0/1)\nfailed: dotnet build failed: {detail}")
+                return 1
+            print(f"build: {detail}")
+
+        # Copies, after the build: each run gets its own .godot cache and its own user:// directory.
+        copy_project(SHELL_SRC, run.shell, run_id, "Open Maid iOS Shell")
+        copy_project(PROBE_SRC, run.probe, run_id, "FontProbe")
+
+        smoke = Smoke(godot, run, arguments.frames, arguments.timeout)
         # The probe runs first: its result is what may waive a case's empty-path FreeType line, so it must be this
         # run's evidence and must exist before the cases are judged.
         if not arguments.no_probe:
@@ -578,9 +716,16 @@ def main() -> int:
                 smoke.run_case(key.upper())
                 print(smoke.evidence.rstrip())
                 smoke.evidence = ""
+
+        code = smoke.report()
+        if code == 0 and not arguments.keep:
+            shutil.rmtree(run_root, ignore_errors=True)
+        else:
+            print(f"\n[smoke] kept: {run_root}")
+        return code
     finally:
-        shutil.rmtree(documents, ignore_errors=True)
-    return smoke.report()
+        # A crashed run keeps its tree (the except above never removed it), which is what forensics needs.
+        pass
 
 
 if __name__ == "__main__":

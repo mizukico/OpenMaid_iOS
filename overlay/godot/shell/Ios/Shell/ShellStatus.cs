@@ -44,20 +44,58 @@ internal static class ShellStatus
     /// <summary>The run log, or null before <see cref="Start"/>.</summary>
     public static ShellLog? Log => _log;
 
-    /// <summary>Opens this run's log once and records the startup line.</summary>
+    /// <summary>
+    /// Opens this run's log once and records the startup line. Tries the Documents folder first (the path the status page
+    /// prints) and falls back to <c>user://OpenMaidLogs</c> when that folder cannot be created — a log that exists in a
+    /// less convenient place beats no log at all.
+    /// </summary>
     /// <param name="documentsDirectory">The app's Documents directory.</param>
     /// <param name="now">The start time (the file name's stamp).</param>
-    /// <returns>The log.</returns>
-    public static ShellLog Start(string documentsDirectory, DateTimeOffset now)
+    /// <returns>The log, or null when neither folder could be written.</returns>
+    public static ShellLog? Start(string documentsDirectory, DateTimeOffset now)
     {
         if (_log is not null)
         {
             return _log;
         }
 
-        _log = ShellLog.Create(documentsDirectory, now);
-        _log.Append($"[shell] start version={Version()} os={OS.GetVersion()} docs={documentsDirectory}");
-        return _log;
+        var candidates = new List<string> { documentsDirectory };
+        try
+        {
+            candidates.Add(ProjectSettings.GlobalizePath("user://"));
+        }
+        catch (Exception)
+        {
+            // No usable user:// path: Documents is the only candidate.
+        }
+
+        foreach (string folder in candidates)
+        {
+            try
+            {
+                _log = ShellLog.Create(folder, now);
+                _log.Append($"[shell] start version={Version()} os={OS.GetVersion()} docs={documentsDirectory}"
+                            + $" log-folder={folder}");
+                return _log;
+            }
+            catch (Exception error)
+            {
+                GD.PushWarning($"[status] cannot write the log under {folder}: {error.GetType().Name}");
+            }
+        }
+
+        GD.PrintErr("[status] no log file could be created");
+        return null;
+    }
+
+    /// <summary>Starts the log if it is not open yet (idempotent; the status page calls it too).</summary>
+    /// <param name="documentsDirectory">The app's Documents directory.</param>
+    public static void EnsureStarted(string documentsDirectory)
+    {
+        if (_log is null)
+        {
+            Start(documentsDirectory, DateTimeOffset.Now);
+        }
     }
 
     /// <summary>Appends one event line, if the log is open.</summary>
@@ -146,14 +184,27 @@ internal static class ShellStatus
             library = [$"scan failed: {error.GetType().Name}"];
         }
 
-        Vector2 logical = page.GetViewportRect().Size;
-        Vector2I pixel = DisplayServer.WindowGetSize();
-        if (pixel.X <= 0 || pixel.Y <= 0)
+        // The viewport and display calls are the only ones that can fail outside the engine's control (a node not yet in
+        // a tree, a platform without a display): a failed read becomes 0x0 / no insets, never an exception that would
+        // take the status page — the one page that must always report — down with it.
+        Vector2 logical = Vector2.Zero;
+        Vector2I pixel = Vector2I.Zero;
+        Vector4 safe = Vector4.Zero;
+        try
         {
-            pixel = DisplayServer.ScreenGetSize();
-        }
+            logical = page.GetViewportRect().Size;
+            pixel = DisplayServer.WindowGetSize();
+            if (pixel.X <= 0 || pixel.Y <= 0)
+            {
+                pixel = DisplayServer.ScreenGetSize();
+            }
 
-        Vector4 safe = ShellSafeArea.Insets(page);
+            safe = ShellSafeArea.Insets(page);
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr($"[status] viewport read failed: {error.GetType().Name}: {error.Message}");
+        }
         (int covered, int total) = ShellTheme.GlyphCount(ShellTheme.Font);
 
         return new ShellFacts(

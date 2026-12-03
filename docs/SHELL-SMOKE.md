@@ -132,11 +132,19 @@ The smoke instantiates the boot scene and the four pages inside a `SubViewport` 
 headless window has no size of its own), lets the containers settle, and prints one line per page:
 
 ```
-[smoke] layout page=IosBoot viewport=844x390 ... safe=0,0,0,24 nav_bottom=354 nav_limit=366 scroll=ok rows_outside=0 outside=0 outside_safe=0 ok=true
+[smoke] layout page=IosBoot viewport=844x390 ... safe=0,0,0,24 nav_bottom=354 nav_limit=366 judged=7 violations=0 first=none ok=true
 ```
 
-The gate requires `ok=true` for all five pages, `layout_ok=true`, and `nav_bottom <= nav_limit`. `--safe-area` is a
-smoke-only override (logical units); on a device the real safe area is read.
+**Which controls are judged.** Fixed chrome must be inside the safe area: the page's outermost column (or its scroll
+container), every non-scrolling direct child of the page and of the column (title, self-check, status, bars, buttons), and
+the boot page's bottom navigation (`nav_bottom <= nav_limit`). Content **inside a `ScrollContainer` is not judged
+vertically** — a row that only becomes visible after scrolling is not a defect — but it is judged for **width**, because no
+scroll makes a row wider than the screen reachable. Any violation is printed as
+`[smoke] layout-violation page=<page> <path> in_scroll=<0|1> rect=(x,y,w,h) <reason>`, so a red run names the control and
+whether a scroll wraps it.
+
+The gate requires `ok=true` for all six pages, `layout_ok=true`, `nav_bottom <= nav_limit`, and no violation line.
+`--safe-area` is a smoke-only override (logical units); on a device the real safe area is read.
 
 **Build side (Info.plist):** `UISupportedInterfaceOrientations` and `UISupportedInterfaceOrientations~ipad` must list
 only `UIInterfaceOrientationLandscapeLeft` and `UIInterfaceOrientationLandscapeRight` — no portrait entries — so iOS never
@@ -156,11 +164,38 @@ page changes, exceptions) and shows the path and size on the **status page** (St
 * the last 40 log lines, selectable;
 * [Copy summary], [Copy log path], [Share log], [Refresh].
 
-Case G triggers a failure through ShellUi.ShowFatal: the ASCII error page must appear, the log must contain
-[fatal] at=<where> plus the facts and the stack, and the log path must be printed (the error page shows
-log: <path>), so a black screen still leaves a screenshottable trail.
+Case G triggers a failure through `ShellUi.ShowFatal`: the ASCII error page must appear, the log must contain
+`[fatal] at=<where>` plus the facts and the stack, and the log path must be printed (the error page shows
+`log: <path>`), so a black screen still leaves a screenshottable trail.
 
-## Assertions (118 in the current run)
+**Determinism (why G cannot be flaky):** the status page prints `[status] ready fields=N`, the summary and the log path
+*after* gathering the facts and *before* building any UI, so the evidence does not depend on the page's chrome; the
+fact-gather is guarded per call (a failed viewport read becomes `0x0`, a failed log creation falls back from
+`Documents/OpenMaidLogs` to `user://OpenMaidLogs` with one warning); and every case asserts
+`[smoke] pages=6/6 failed=none`, so a failing page is named in the log instead of surfacing as missing lines.
+
+## Isolation and concurrency
+
+Two smoke runs must be able to execute at the same time, and one run must give the same answer twice. So every
+invocation gets a private work tree under `D:\Open-work\tmp\ome-smoke-<run-id>-…/`:
+
+* `shell/` — a copy of the shell project, with **its own** `.godot` cache and its own `user://` directory
+  (`config/use_custom_user_dir` + a per-run directory name in the copy's `project.godot`);
+* `probe/` — a copy of the bare font probe project, likewise;
+* `documents-<case>/` — a throwaway Documents directory per case;
+* `logs/<case>.log` — each Godot run's raw output.
+
+The one step two runs cannot do at once is `dotnet build` of the source project (same `obj`/`bin`); a cross-process lock
+file (`ome-smoke-build.lock` in the system temp) serialises it, waits for the holder (600 s) and takes over a lock left by
+a crashed holder (900 s). Everything that runs Godot is private, so the runs themselves are genuinely concurrent.
+
+A failing run prints `[smoke] run-dir=<path>` and, for each failed case, the last 20 lines of its output with the path of
+its log file; the work tree is kept on failure (and on `--keep`) for forensics, and removed on success.
+
+Verified: two runs started at the same moment (E at 1280×720, F at 844×390) both pass, and five consecutive full runs
+all print `smoke: PASS (127/127)` with the same E/F numbers.
+
+## Assertions (127 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
 2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.
