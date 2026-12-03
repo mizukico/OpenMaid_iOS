@@ -175,6 +175,7 @@ jobs:
             echo "::error::no ios-ffmpeg run on $TARGET_SHA has a completed, successful build job; see the per-run lines above"
             exit 1
           fi
+          echo "ffmpeg archives: run $RUN_ID (build job $BUILD_JOB_CONCLUSION)"
           rm -rf ffmpeg-download build/ios-ffmpeg-dist
           GH_TOKEN="$GH_TOKEN" gh run download "$RUN_ID" --pattern 'ios-ffmpeg-arm64-*' --dir ffmpeg-download
           TARBALL="$(find ffmpeg-download -name 'ome-ios-ffmpeg-*.tar.gz' -print -quit)"
