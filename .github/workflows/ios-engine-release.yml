@@ -172,7 +172,7 @@ jobs:
             fi
           done
           if [ -z "${RUN_ID}" ]; then
-            echo "::error::no ios-ffmpeg run on $TARGET_SHA has a completed, successful build job; see the per-run lines above"
+            echo "::error::no ios-ffmpeg run on $TARGET_SHA has a successful build job; see the per-run lines above (a job that is not completed was named as still running, not as missing)"
             exit 1
           fi
           echo "ffmpeg archives: run $RUN_ID (build job $BUILD_JOB_CONCLUSION)"
