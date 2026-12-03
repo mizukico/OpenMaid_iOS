@@ -147,6 +147,51 @@ public sealed class PrologueTraceTests
         Assert.Equal(LogLevel.Warning, lines[4].Level);      // a beat that never reported is a failure
     }
 
+    [Fact]
+    public void TheFirstTextMarkerCarriesScriptOpcodeOffsetAndLength()
+    {
+        PrologueTrace trace = Trace(out List<Line> lines);
+
+        Assert.True(trace.FirstText("SC0000.BIN", 0xFF7, 0x37410, 14));
+
+        Assert.Contains("first-text script=SC0000.BIN opcode=0xff7 at=0x37410 chars=14", lines[0].Text);
+        Assert.Contains("documented-first", lines[0].Text);
+        Assert.Contains("……令人压抑的风在呼啸着。", lines[0].Text);
+        Assert.Equal(LogLevel.Info, lines[0].Level);
+    }
+
+    [Fact]
+    public void TextFromAnotherInstructionIsRecordedButNotCalledTheDocumentedFirst()
+    {
+        PrologueTrace trace = Trace(out List<Line> lines);
+
+        Assert.False(trace.FirstText("SC0000.BIN", 0xFF7, 0x1234, 5));
+
+        Assert.Contains("at=0x1234", lines[0].Text);
+        Assert.Contains("other", lines[0].Text);
+    }
+
+    [Fact]
+    public void NoCharactersShownIsAWarningNotAPass()
+    {
+        PrologueTrace trace = Trace(out List<Line> lines);
+
+        Assert.False(trace.FirstText("SC0000.BIN", 0xFF7, 0x37410, 0));
+
+        Assert.Contains("chars=0", lines[0].Text);
+        Assert.Contains("empty", lines[0].Text);
+        Assert.Equal(LogLevel.Warning, lines[0].Level);
+    }
+
+    [Fact]
+    public void TheFirstSentenceConstantsAreTheOnesTheDataShows()
+    {
+        Assert.Equal("SC0000.BIN", PrologueTrace.FirstScript);
+        Assert.Equal(0xFF7, PrologueTrace.FirstOpcode);
+        Assert.Equal(0x37410, PrologueTrace.FirstInstructionOffset);
+        Assert.Equal("……令人压抑的风在呼啸着。", PrologueTrace.FirstSentence);
+    }
+
     [Theory]
     [InlineData(PrologueCheckpoint.ScriptLoad, "script-load")]
     [InlineData(PrologueCheckpoint.TextDecode, "text-decode")]

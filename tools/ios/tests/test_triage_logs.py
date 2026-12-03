@@ -47,6 +47,7 @@ CHECKPOINTS = """2026-12-02T12:05:00.100Z [INFO] [prologue] session={session} ch
 2026-12-02T12:05:00.400Z [INFO] [prologue] session={session} checkpoint=font-resolve ok detail=PingFang SC
 2026-12-02T12:05:00.500Z [INFO] [prologue] session={session} checkpoint=draw ok detail=first frame
 2026-12-02T12:05:00.600Z [INFO] [prologue] session={session} checkpoint=audio-start ok detail=bgm
+2026-12-02T12:05:00.700Z [INFO] [prologue] session={session} first-text script=SC0000.BIN opcode=0xff7 at=0x37410 chars=14 sentence="……令人压抑的风在呼啸着。" documented-first ok
 """
 
 PERF = """2026-12-02T12:06:00.000Z [INFO] [perf] mem_peak_mb=2900.0 frame_p95_ms=12.5 decode_p95_ms=5.5 tex_p50_ms=38.0 tex_p95_ms=55.0 frames=120 decodes=40 textures=9 mem_budget_mb=4400 verdict=ok res_used_mb=12 res_budget_mb=256 res_entries=3 res_hits=5 res_misses=2 res_hit_rate=0.714 res_evictions=0 res_refused=0

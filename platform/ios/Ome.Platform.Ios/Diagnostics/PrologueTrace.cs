@@ -146,6 +146,40 @@ public sealed class PrologueTrace
         return true;
     }
 
+    /// <summary>The script the prologue's first sentence lives in.</summary>
+    public const string FirstScript = "SC0000.BIN";
+
+    /// <summary>The opcode that shows the first sentence (<c>show-text</c> family).</summary>
+    public const long FirstOpcode = 0xFF7;
+
+    /// <summary>Where that instruction sits in <c>SC0000.BIN</c>.</summary>
+    public const long FirstInstructionOffset = 0x37410;
+
+    /// <summary>The sentence the first frame must show.</summary>
+    public const string FirstSentence = "……令人压抑的风在呼啸着。";
+
+    /// <summary>
+    /// Logs the prologue's first text: the script, the instruction's opcode and offset, and how many characters went to the
+    /// screen. This is the line the "did the AGE script really run" question is answered from — a started engine with no such
+    /// line means the script never reached its first <c>show-text</c>.
+    /// </summary>
+    /// <param name="script">The script that produced the text.</param>
+    /// <param name="opcode">The instruction's opcode.</param>
+    /// <param name="offset">The instruction's offset inside the script.</param>
+    /// <param name="chars">How many characters were shown (0 or less means nothing reached the screen).</param>
+    /// <returns>Whether this is the documented first sentence (script, opcode and offset all match) and it has text.</returns>
+    public bool FirstText(string script, long opcode, long offset, int chars)
+    {
+        bool isFirst = string.Equals(script, FirstScript, StringComparison.OrdinalIgnoreCase)
+                       && opcode == FirstOpcode
+                       && offset == FirstInstructionOffset;
+        string level = chars > 0 ? "ok" : "empty";
+        Write(chars > 0 ? LogLevel.Info : LogLevel.Warning,
+              $"session={Session} first-text script={script} opcode=0x{opcode:x} at=0x{offset:x} chars={chars} "
+              + $"sentence=\"{FirstSentence}\" {(isFirst ? "documented-first" : "other")} {level}");
+        return isFirst && chars > 0;
+    }
+
     /// <summary>Writes one checkpoint line.</summary>
     /// <param name="checkpoint">Which beat.</param>
     /// <param name="ok">Whether it passed.</param>

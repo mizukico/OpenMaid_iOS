@@ -110,10 +110,33 @@ public sealed class MoviePlayer : IDisposable
         FailureReason = null;
         ResetStreamState();
 
-        uint abi = _native.AbiVersion();
+        // The shim's first two calls are the ones a stubbed or missing library hits: a missing symbol surfaces here as a
+        // DllNotFoundException. It becomes a failure state with a reason rather than an exception out of Open, so the host's
+        // one degradation point (MovieFallback) has a state to look at (W219).
+        uint abi;
+        try
+        {
+            abi = _native.AbiVersion();
+        }
+        catch (Exception error)
+        {
+            return Fail($"the movie shim's ABI call failed: {error.GetType().Name}: {error.Message}");
+        }
+
         if (abi != 4) return Fail($"shim ABI is {abi}, the port speaks ABI 4");
 
-        IntPtr handle = _native.Open(payload, out MovieInfo info, out string? openError);
+        IntPtr handle;
+        MovieInfo info;
+        string? openError;
+        try
+        {
+            handle = _native.Open(payload, out info, out openError);
+        }
+        catch (Exception error)
+        {
+            return Fail($"ome_movie_open threw {error.GetType().Name}: {error.Message}");
+        }
+
         if (handle == IntPtr.Zero) return Fail(openError is { Length: > 0 } ? openError : "ome_movie_open failed");
 
         _handle = handle;
