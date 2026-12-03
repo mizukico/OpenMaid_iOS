@@ -46,6 +46,7 @@ Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.
 | F | `--logical-size=844x390 --safe-area=0,0,0,24` | the same on a short screen, where the settings page has to scroll instead of overflowing |
 | G | `--smoke-fail=smoke.fail` | a triggered failure shows the ASCII error page, writes the facts and stack to the run log, and prints the log path |
 | H | a pre-placed `Games/創刻のテスト/` folder | an arbitrarily named folder is counted by the scan (`games=1`, summary `Games: 1`), never skipped for its name |
+| I | `--logical-size=1565x720 --safe-area=111,0,111,35.8` + one game in `Games/` | the phone's own geometry (iPhone 17 landscape through LiveContainer): the library card fills the content column, its wrapped title keeps the row's width, `[Enter]` intersects no text and no card label is clipped (`[smoke] card …`) |
 
 All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
 page instead of crashing.
