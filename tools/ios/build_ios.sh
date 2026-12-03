@@ -217,7 +217,9 @@ if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
   # Known, listed exemptions (#W185, the user's decision): a failing check may be waived only if it is
   # in this list, by exact name, and every waived item is written into build-info and the release notes.
   # Anything else still stops the build.
-  SMOKE_KNOWN_WAIVERS="F exit code 0|F every page's layout is inside the safe area|F bottom navigation ends above the inset|F layout summary ok"
+  # Zero-waiver policy (#W195): the allowlist is empty, so a failing smoke stops the build. The
+  # mechanism stays (a later build may carry listed exemptions), but this build carries none.
+  SMOKE_KNOWN_WAIVERS=""
   if [[ "$SMOKE_EXIT" != "0" || "$SMOKE_SUMMARY" != smoke:\ PASS* ]]; then
     FAILED_CHECKS="$(grep -E '^FAIL  ' "$LOG_DIR/shell-smoke.log" | sed 's/^FAIL  //' | sed 's/  \[.*$//' | sort -u || true)"
     UNKNOWN_FAILURES=""
