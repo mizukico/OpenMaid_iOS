@@ -30,6 +30,14 @@ on:
         description: "Bundle identifier（自签重签后需唯一）"
         required: true
         default: "org.openmaid.ome"
+      project_kind:
+        description: "engine = 仅引擎；engine-ui = 单包（壳页面 + 引擎，v0.3.0 形态）"
+        required: true
+        default: "engine"
+        type: choice
+        options:
+          - engine
+          - engine-ui
 
 permissions:
   contents: write
@@ -236,8 +244,9 @@ jobs:
         env:
           TEAM_ID: ${{ inputs.team_id || 'ABCDE12XYZ' }}
           BUNDLE_ID: ${{ inputs.bundle_id || 'org.openmaid.ome' }}
+          PROJECT_KIND: ${{ inputs.project_kind || 'engine' }}
         run: |
-          bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts" engine
+          bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts" "$PROJECT_KIND"
 
       - name: Summarise the build
         if: always()
