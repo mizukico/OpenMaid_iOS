@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Wedges a self-published NativeAOT library into an exported Godot iOS project (#W203/A).
+"""Wedges a self-published NativeAOT library into an exported Godot iOS project (#W214).
 
-Why: Godot's own publish step inside `--export-release` reports "Failed to build project" on the engine
+Why: Godot's own publish inside `--export-release` reports "Failed to build project" for the engine
 while the *same* `dotnet publish`, run by this build with identical arguments, succeeds (runs 47024221525,
-47036946720). The product is fine; the exporter's invocation is not. So the build does that step itself:
+47036946720, 47044770126). The product is fine; the exporter's invocation is not. So this build does that
+step itself: create `OME_aot.xcframework` from `OME.dylib`, then register it in the project.
 
-  1. `xcodebuild -create-xcframework -library <publish>/OME.dylib -output <project>/OME_aot.xcframework`
-  2. registers the xcframework in the project: file reference + build file in the app target's
-     Frameworks phase + a copy-files entry that puts it in the bundle's Frameworks/ directory
-  3. reads the project back and fails unless all three references are present exactly once
+Layout facts from the real export (tools/ios/tests/pbxproj/OpenMaid.xcodeproj/project.pbxproj, Godot 4.7):
+  * line endings LF, object headers with TWO tabs, fields with FOUR tabs
+  * the app target already has a `PBXCopyFilesBuildPhase` named "Embed Frameworks" with
+    `dstSubfolderSpec = 10`, and a `PBXFrameworksBuildPhase`
+  * every regex here is indentation-agnostic (`\\t+`) because that shape is Godot's, not ours
 
 Usage:
     inject_aot_framework.py <xcodeproj-dir> <publish-dir> <target-name>
-Exit code 0 only when the framework is created, injected and verified.
+Exit code 0 only when the framework is created, injected and verified; running it twice is a no-op.
 """
 from __future__ import annotations
 
@@ -24,7 +26,9 @@ import sys
 
 FRAMEWORK = "OME_aot.xcframework"
 LIBRARY = "OME.dylib"
-GROUP_NAME = "OME"
+
+OBJECT_HEADER = r"\n\t+([0-9A-F]{24})(?: /\* [^*]*\*/)? = \{"
+PHASE_BLOCK = r"\n\t+%s(?: /\* [^*]*\*/)? = \{\n\t+isa = PBX[A-Za-z]+;(.*?)\n\t+\};"
 
 
 def unique_id(existing: set[str], seed: str) -> str:
@@ -36,6 +40,24 @@ def unique_id(existing: set[str], seed: str) -> str:
     raise SystemExit("could not allocate a pbxproj id")
 
 
+def find_phase_body(text: str, phase_id: str) -> str | None:
+    match = re.search(PHASE_BLOCK % phase_id, text, re.DOTALL)
+    return match.group(1) if match else None
+
+
+def append_to_phase(text: str, phase_id: str, entry: str) -> str:
+    """Adds one files entry to the phase's `files = ( … )` list, keeping the file's own style."""
+    body = find_phase_body(text, phase_id)
+    if body is None:
+        raise SystemExit(f"phase {phase_id} not found")
+    files = re.search(r"files = \(\n?", body)
+    if not files:
+        raise SystemExit(f"phase {phase_id} has no files list")
+    phase_match = re.search(PHASE_BLOCK % phase_id, text, re.DOTALL)
+    at = phase_match.start(1) + files.end()
+    return text[:at] + entry + text[at:]
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print(__doc__.splitlines()[0])
@@ -45,32 +67,77 @@ def main(argv: list[str]) -> int:
     target_name = argv[2]
     pbxproj = os.path.join(xcodeproj, "project.pbxproj")
     source_root = os.path.dirname(xcodeproj)
-    library = os.path.join(publish_dir, LIBRARY)
-    if not os.path.isfile(library):
-        print(f"error: {library} missing; run the publish first", file=sys.stderr)
-        return 1
     if not os.path.isfile(pbxproj):
         print(f"error: no project.pbxproj under {xcodeproj}", file=sys.stderr)
         return 1
 
+    text = open(pbxproj, encoding="utf-8").read()
+    if FRAMEWORK in text:
+        print(f"project.pbxproj: {FRAMEWORK} already referenced (idempotent no-op)")
+        return 0
+
+    library = os.path.join(publish_dir, LIBRARY)
+    if not os.path.isfile(library):
+        print(f"error: {library} missing; run the publish first", file=sys.stderr)
+        return 1
     xcframework = os.path.join(source_root, FRAMEWORK)
     if not os.path.isdir(xcframework):
         result = subprocess.run(["xcodebuild", "-create-xcframework", "-library", library,
                                  "-output", xcframework], capture_output=True, text=True)
-        print(result.stdout.strip() or result.stderr.strip())
+        print((result.stdout or result.stderr).strip())
         if result.returncode != 0:
             print(f"error: xcodebuild -create-xcframework exited {result.returncode}", file=sys.stderr)
             return 1
-    slice_dir = os.path.join(xcframework, "ios-arm64")
-    if not os.path.isdir(slice_dir):
-        print(f"error: {xcframework} has no ios-arm64 slice: {os.listdir(xcframework)}", file=sys.stderr)
-        return 1
-    print(f"xcframework: {xcframework} (slice {os.listdir(slice_dir)})")
+    slices = sorted(os.listdir(xcframework))
+    print(f"xcframework: {xcframework} ({slices})")
 
-    text = open(pbxproj, encoding="utf-8").read()
-    if FRAMEWORK in text:
-        print("project.pbxproj: the framework is already referenced")
-        return 0
+    # --- the app target: its name, its Frameworks phase and its Embed Frameworks copy phase ----------
+    targets = []
+    for match in re.finditer(r"\n\t+([0-9A-F]{24})(?: /\* ([^*]*)\*/)? = \{\n\t+isa = PBXNativeTarget;(.*?)\n\t+\};",
+                             text, re.DOTALL):
+        name = (match.group(2) or "").strip()
+        if not name:
+            name = (re.search(r"name = \"?([A-Za-z0-9_]+)\"?;", match.group(3)) or [None, ""])[1]
+        targets.append((name, match.group(1), match.group(3)))
+    if not targets:
+        print("error: no PBXNativeTarget in the project", file=sys.stderr)
+        return 1
+    print("native targets: " + ", ".join(f"{name}({tid})" for name, tid, _ in targets))
+    app = [t for t in targets if t[0] == target_name]
+    if not app:
+        print(f"error: no native target named {target_name!r}", file=sys.stderr)
+        return 1
+    _, target_id, target_body = app[0]
+    print(f"target {target_name}: {target_id}")
+    phases = re.findall(r"([0-9A-F]{24}) /\* ([^*]+) \*/,", target_body)
+    print("build phases: " + ", ".join(f"{name}({pid})" for pid, name in phases))
+    frameworks_phase = next((pid for pid, name in phases if name.strip() == "Frameworks"), None)
+    embed_phase = next((pid for pid, name in phases if name.strip() == "Embed Frameworks"), None)
+    if frameworks_phase is None:
+        print("error: the target has no Frameworks build phase", file=sys.stderr)
+        return 1
+    if embed_phase is None:
+        # Create one: a copy-files phase into the bundle's Frameworks/ directory (#W214).
+        embed_phase = unique_id(set(re.findall(r"\b[0-9A-F]{24}\b", text)), "Embed Frameworks phase")
+        phase_block = (f"\n\t\t{embed_phase} /* Embed Frameworks */ = {{\n"
+                       f"\t\t\tisa = PBXCopyFilesBuildPhase;\n"
+                       f"\t\t\tbuildActionMask = 2147483647;\n"
+                       f"\t\t\tdstPath = \"\";\n"
+                       f"\t\t\tdstSubfolderSpec = 10;\n"
+                       f"\t\t\tfiles = (\n\t\t\t);\n"
+                       f"\t\t\tname = \"Embed Frameworks\";\n"
+                       f"\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t}};")
+        marker = "\n/* Begin PBXCopyFilesBuildPhase section */"
+        if marker in text:
+            text = text.replace(marker, marker + phase_block, 1)
+        else:
+            text = text.replace("\n/* Begin PBXFileReference section */",
+                                phase_block + "\n/* Begin PBXFileReference section */", 1)
+        text = text.replace(f"\t\t\t\t{phases[-1][0]} /* {phases[-1][1].strip()} */,",
+                            f"\t\t\t\t{phases[-1][0]} /* {phases[-1][1].strip()} */,\n"
+                            f"\t\t\t\t{embed_phase} /* Embed Frameworks */,", 1)
+        print(f"created Embed Frameworks phase {embed_phase}")
+
     used = set(re.findall(r"\b[0-9A-F]{24}\b", text))
     file_ref = unique_id(used, FRAMEWORK + " ref")
     used.add(file_ref)
@@ -78,8 +145,8 @@ def main(argv: list[str]) -> int:
     used.add(link_build)
     embed_build = unique_id(used, FRAMEWORK + " embed")
 
-    # 1. file reference
-    anchor = re.search(r"(\n\t\t[0-9A-F]{24} /\* [^*]+ \*/ = \{isa = PBXFileReference;)", text)
+    # --- file reference -----------------------------------------------------------------------------
+    anchor = re.search(r"(\n\t+[0-9A-F]{24}(?: /\* [^*]*\*/)? = \{isa = PBXFileReference;)", text)
     if not anchor:
         print("error: no PBXFileReference section", file=sys.stderr)
         return 1
@@ -87,8 +154,8 @@ def main(argv: list[str]) -> int:
                 f"lastKnownFileType = wrapper.xcframework; path = {FRAMEWORK}; sourceTree = \"<group>\"; }};")
     text = text[:anchor.start(1)] + text[anchor.start(1):].replace(anchor.group(1), anchor.group(1) + ref_line, 1)
 
-    # 2. build files
-    anchor = re.search(r"(\n\t\t[0-9A-F]{24} /\* [^*]+ \*/ = \{isa = PBXBuildFile;)", text)
+    # --- build files --------------------------------------------------------------------------------
+    anchor = re.search(r"(\n\t+[0-9A-F]{24}(?: /\* [^*]*\*/)? = \{isa = PBXBuildFile;)", text)
     if not anchor:
         print("error: no PBXBuildFile section", file=sys.stderr)
         return 1
@@ -98,57 +165,29 @@ def main(argv: list[str]) -> int:
                    f"fileRef = {file_ref} /* {FRAMEWORK} */; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }}; }};")
     text = text[:anchor.start(1)] + text[anchor.start(1):].replace(anchor.group(1), anchor.group(1) + build_lines, 1)
 
-    # 3. group membership
+    # --- group membership ---------------------------------------------------------------------------
     project_block = re.search(r"mainGroup = ([0-9A-F]{24});", text)
     if not project_block:
         print("error: no mainGroup", file=sys.stderr)
         return 1
     group_id = project_block.group(1)
-    group_block = re.search(r"\n\t\t" + group_id + r"(?: /\* [^*]*\*/)? = \{\n\t\t\tisa = PBXGroup;(.*?)\n\t\t\};",
-                            text, re.DOTALL)
-    if not group_block:
+    group = re.search(PHASE_BLOCK % group_id, text, re.DOTALL)
+    if not group:
         print(f"error: PBXGroup {group_id} not found", file=sys.stderr)
         return 1
-    children = re.search(r"children = \(\n?", group_block.group(1))
+    children = re.search(r"children = \(\n?", group.group(1))
     if not children:
         print("error: main group has no children", file=sys.stderr)
         return 1
-    insert_at = group_block.start(1) + children.end()
-    text = text[:insert_at] + f"\t\t\t\t{file_ref} /* {FRAMEWORK} */,\n" + text[insert_at:]
+    at = group.start(1) + children.end()
+    text = text[:at] + f"\t\t\t\t{file_ref} /* {FRAMEWORK} */,\n" + text[at:]
 
-    # 4. the app target: Frameworks phase + embed phase
-    targets = list(re.finditer(r"\n\t\t([0-9A-F]{24}) /\* ([^*]+) \*/ = \{\n\t\t\tisa = PBXNativeTarget;(.*?)\n\t\t\};",
-                              text, re.DOTALL))
-    wanted = [t for t in targets if t.group(2).strip() == target_name]
-    if not wanted:
-        print(f"error: no target {target_name!r}; have {[t.group(2).strip() for t in targets]}", file=sys.stderr)
-        return 1
-    body = wanted[0].group(3)
-    frameworks_phase = re.search(r"([0-9A-F]{24}) /\* Frameworks \*/,", body)
-    embed_phase = re.search(r"([0-9A-F]{24}) /\* Embed Frameworks \*/,", body)
-    if not frameworks_phase:
-        print("error: the target has no Frameworks build phase", file=sys.stderr)
-        return 1
-    if not embed_phase:
-        print("error: the target has no Embed Frameworks copy phase", file=sys.stderr)
-        return 1
-
-    def add_to_phase(phase_id: str, build_id: str, label: str) -> str:
-        nonlocal text
-        phase = re.search(r"\n\t\t" + phase_id + r"(?: /\* [^*]*\*/)? = \{\n\t\t\tisa = PBX[A-Za-z]+;(.*?)\n\t\t\};",
-                          text, re.DOTALL)
-        if not phase:
-            raise SystemExit(f"phase {phase_id} ({label}) not found")
-        files = re.search(r"files = \(\n?", phase.group(1))
-        if not files:
-            raise SystemExit(f"phase {phase_id} has no files list")
-        at = phase.start(1) + files.end()
-        return text[:at] + f"\t\t\t\t{build_id} /* {FRAMEWORK} in {label} */,\n" + text[at:]
-
-    text = add_to_phase(frameworks_phase.group(1), link_build, "Frameworks")
-    text = add_to_phase(embed_phase.group(1), embed_build, "Embed Frameworks")
+    # --- both phases ---------------------------------------------------------------------------------
+    text = append_to_phase(text, frameworks_phase, f"\t\t\t\t\t{link_build} /* {FRAMEWORK} in Frameworks */,\n")
+    text = append_to_phase(text, embed_phase, f"\t\t\t\t\t{embed_build} /* {FRAMEWORK} in Embed Frameworks */,\n")
     open(pbxproj, "w", encoding="utf-8", newline="\n").write(text)
 
+    # --- read back ------------------------------------------------------------------------------------
     check = open(pbxproj, encoding="utf-8").read()
     problems = []
     if check.count(f"{FRAMEWORK} in Frameworks") < 2:
@@ -157,6 +196,8 @@ def main(argv: list[str]) -> int:
         problems.append("framework embed entry")
     if "wrapper.xcframework" not in check:
         problems.append("xcframework file reference")
+    if f"{FRAMEWORK} */," not in check:
+        problems.append("group membership")
     if problems:
         print("error: " + ", ".join(problems), file=sys.stderr)
         return 1
