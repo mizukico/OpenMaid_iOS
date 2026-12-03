@@ -607,17 +607,19 @@ done < <(find "$APP_PATH/Frameworks" -maxdepth 2 -name 'Info.plist' -print 2>/de
 #         are strings the compiled .mm carries (#W167), so the binary is the evidence. --------------
 if [[ -d "$ROOT/platform/ios/native/DocumentPicker" ]]; then
   # The class symbol is stronger evidence than a string: it survives as a Mach-O symbol when the
-  # object is linked, and its absence is unambiguous (run 46999401950: injection logged success but
-  # xcodebuild never compiled the file, and the string check could not tell the two apart).
+  # object is linked. #W185 downgraded this check from a hard gate to a warning: the picker is an
+  # enhancement of the import entry (the shell falls back to a path field), not something the app
+  # needs to start, and it is recorded in build-info and in the release notes instead of blocking.
   BRIDGE_SYMBOLS="$(nm -gU "$APP_BIN" 2>/dev/null | grep -c '_OBJC_CLASS_\$_OpenMaidDocuments' || true)"
   BRIDGE_HITS="$(LC_ALL=C grep -a -c -E 'OpenMaidDocuments|pick_folder' "$APP_BIN" 2>/dev/null || true)"
   echo "folder-picker bridge: ObjC class symbol=${BRIDGE_SYMBOLS:-0}, string hits=${BRIDGE_HITS:-0}"
   if [[ "${BRIDGE_SYMBOLS:-0}" == "0" ]]; then
-    echo "error: the app binary exports no _OBJC_CLASS_\$_OpenMaidDocuments; the bridge object was not linked in." >&2
-    echo "note: check the archive log for a 'CompileC ... OpenMaidDocuments.mm' line - without it the file" >&2
-    echo "      never entered the app target's Sources phase." >&2
-    exit 1
+    echo "::warning::the app binary exports no _OBJC_CLASS_\$_OpenMaidDocuments - the native folder picker is not in this package; the import entry falls back to a path text field (#W185)."
+    NATIVE_BRIDGE_STATE="missing (import falls back to the path field)"
+  else
+    NATIVE_BRIDGE_STATE="present"
   fi
+  export NATIVE_BRIDGE_STATE
 fi
 
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
@@ -770,6 +772,7 @@ info = {
             "summary": os.environ.get("SMOKE_SUMMARY", ""),
         }] if os.environ.get("SMOKE_SUMMARY") else []
     ),
+    "nativeBridge": os.environ.get("NATIVE_BRIDGE_STATE", "not-applicable"),
     "signed": False,
     "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }
