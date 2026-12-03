@@ -148,6 +148,7 @@ jobs:
             delay=$(( delay < 60 ? delay * 2 : 60 ))
           done
           RUN_ID=""
+          SAW_RUNNING=""
           for candidate in $(printf '%s\n' "$RUNS" | awk '{print $1}'); do
             job="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
               --jq "[.jobs[] | select(.name == \"$FFMPEG_JOB\")][0] | \"\(.status) \(.conclusion // \"none\")\"" )" || {
@@ -163,6 +164,7 @@ jobs:
             echo "run $candidate: '$FFMPEG_JOB' status=$job_status conclusion=$job_conclusion"
             if [ "$job_status" != "completed" ]; then
               echo "run $candidate: the build job is still running ($job_status); not treating it as missing"
+              SAW_RUNNING="$candidate"
               continue
             fi
             if [ "$job_conclusion" = "success" ]; then
@@ -172,7 +174,11 @@ jobs:
             fi
           done
           if [ -z "${RUN_ID}" ]; then
-            echo "::error::no ios-ffmpeg run on $TARGET_SHA has a successful build job; see the per-run lines above (a job that is not completed was named as still running, not as missing)"
+            if [ -n "${SAW_RUNNING}" ]; then
+              echo "::error::the ios-ffmpeg build job on $TARGET_SHA is still running (run $SAW_RUNNING); it is not missing, it just has not finished"
+            else
+              echo "::error::no ios-ffmpeg run on $TARGET_SHA has a successful build job; see the per-run lines above"
+            fi
             exit 1
           fi
           echo "ffmpeg archives: run $RUN_ID (build job $BUILD_JOB_CONCLUSION)"
