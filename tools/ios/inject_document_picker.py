@@ -96,7 +96,7 @@ def main(argv: list[str]) -> int:
         print("error: no mainGroup in the PBXProject block", file=sys.stderr)
         return 1
     group_id = project_block.group(1)
-    group_block = re.search(r"\n\t\t" + group_id + r" /\* [^*]+ \*/ = \{\n\t\t\tisa = PBXGroup;(.*?)\n\t\t\};",
+    group_block = re.search(r"\n\t\t" + group_id + r"(?: /\* [^*]*\*/)? = \{\n\t\t\tisa = PBXGroup;(.*?)\n\t\t\};",
                             text, re.DOTALL)
     if not group_block:
         print(f"error: PBXGroup {group_id} not found", file=sys.stderr)
