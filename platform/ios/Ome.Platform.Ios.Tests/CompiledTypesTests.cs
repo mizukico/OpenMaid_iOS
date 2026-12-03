@@ -28,6 +28,10 @@ public sealed class CompiledTypesTests
         "Ome.Platform.Ios.StartupDecision",
         "Ome.Platform.Ios.StartupOutcome",
         "Ome.Platform.Ios.StartupFacts",
+        "Ome.Platform.Ios.GameInstallScanner",
+        "Ome.Platform.Ios.GameInstall",
+        "Ome.Platform.Ios.GameWork",
+        "Ome.Platform.Ios.Media.MovieFallback",
         // the engine's identity and the resource budget (W113/W122)
         "Ome.Platform.Ios.Engine.EngineIdentity",
         "Ome.Platform.Ios.ResourceCache",

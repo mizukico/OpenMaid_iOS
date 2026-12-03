@@ -234,40 +234,41 @@ public static class IosHost
         IosPlatform platform = Platform ?? Start();
 
         string gamesFolder = platform.Layout.Folder(SandboxFolder.Games);
-        bool gamesFolderExists = Directory.Exists(gamesFolder);
-        string[] installed = gamesFolderExists
-            ? Directory.EnumerateDirectories(gamesFolder).Select(Path.GetFileName).OfType<string>().ToArray()
-            : [];
-
-        string? requested = gameId is { Length: > 0 } named ? named : GameIdFrom(commandLine);
-        string? resolved = requested ?? (installed.Length == 1 ? installed[0] : null);
-        string gameRoot = resolved is null ? Path.Combine(gamesFolder, "arterial") : platform.Layout.GamePath(resolved);
-        string dataRoot = resolved is null ? "" : platform.Layout.ProfilePath(resolved);
-
-        bool catalogPresent = false;
         string? failure = null;
         string? failureType = null;
-        if (resolved is not null)
+        GameScanResult scan;
+        try
         {
-            try
-            {
-                IosLaunchPlan.RequireGameRoot(platform.Layout, resolved, platform.Names);
-                catalogPresent = true;
-            }
-            catch (GameNotInstalledException)
-            {
-                catalogPresent = false;   // "the data is not imported yet", not a fault
-            }
-            catch (Exception error)
-            {
-                // Anything else is a real failure: report it, do not swallow it and do not start the engine on a guess.
-                failure = error.Message;
-                failureType = error.GetType().Name;
-            }
+            // The install is identified by its SYSTEM4.BIN magic, not by the folder's name: a user may call it anything, and
+            // may drop the whole folder one level deeper (W219).
+            scan = GameInstallScanner.Scan(gamesFolder, platform.Names);
+        }
+        catch (Exception error)
+        {
+            scan = new GameScanResult(gamesFolder, Directory.Exists(gamesFolder), [], []);
+            failure = error.Message;
+            failureType = error.GetType().Name;
         }
 
-        var facts = new StartupFacts(gamesFolder, gamesFolderExists, installed, requested, catalogPresent,
-                                     resolved, gameRoot, dataRoot, failure, failureType);
+        string? requested = gameId is { Length: > 0 } named ? named : GameIdFrom(commandLine);
+        GameInstall? chosen = requested is null
+            ? (scan.Installs.Count == 1 ? scan.Installs[0] : null)
+            : scan.Installs.FirstOrDefault(install =>
+                string.Equals(install.GameId, requested, StringComparison.OrdinalIgnoreCase));
+
+        string? resolvedId = chosen?.GameId ?? requested;
+        string gameRoot = chosen?.Root ?? (resolvedId is null
+            ? Path.Combine(gamesFolder, "arterial")
+            : platform.Layout.GamePath(resolvedId));
+        string dataRoot = resolvedId is null ? "" : platform.Layout.ProfilePath(resolvedId);
+        if (chosen is not null) platform.Log.Info("startup", "install " + chosen.Describe());
+        foreach (string problem in scan.Problems.Take(8))
+            platform.Log.Warning("startup", "install-problem " + problem);
+
+        var facts = new StartupFacts(gamesFolder, scan.FolderExists,
+                                     scan.Installs.Select(install => install.GameId).ToArray(), requested,
+                                     CatalogPresent: chosen is not null, resolvedId, gameRoot, dataRoot,
+                                     Work: chosen?.Work.ToString().ToLowerInvariant(), failure, failureType);
         StartupDecision decision = StartupResolver.Decide(facts);
         platform.Log.Write(decision.CanStart ? LogLevel.Info : LogLevel.Warning, "startup", decision.LogLine);
         return decision;
