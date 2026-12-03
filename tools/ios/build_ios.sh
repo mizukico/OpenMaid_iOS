@@ -611,6 +611,26 @@ echo "orientation keys asserted: landscape only, UIRequiresFullScreen=true"
 #         with no .NET line" failure of ENGINE-INTEGRATION §4.2. ---------------------------------
 if [[ "$PROJECT_KIND" == "engine" ]]; then
   # The exporter has two shapes for the same thing (Frameworks/OME.framework/OME or Frameworks/OME.dylib),
+  # The runtime contract is simple: the load command names @rpath/OME.framework/OME and the framework
+  # sits at that path inside the bundle. Xcode's Embed Frameworks phase did not copy it on the injected
+  # project (run 47057014227: the app had no Frameworks directory), so the build places it itself and
+  # then proves both halves of that contract (#W214).
+  if [[ "$PROJECT_KIND" == "engine" ]]; then
+    APP_FRAMEWORKS="$APP_PATH/Frameworks"
+    DEVICE_SLICE="$(find "$XCODE_DIR" -path '*_aot.xcframework/ios-arm64/OME.framework' -type d -print -quit 2>/dev/null || true)"
+    if [[ -n "$DEVICE_SLICE" && ! -d "$APP_FRAMEWORKS/OME.framework" ]]; then
+      mkdir -p "$APP_FRAMEWORKS"
+      cp -R "$DEVICE_SLICE" "$APP_FRAMEWORKS/" && echo "embedded engine manually: $APP_FRAMEWORKS/OME.framework"
+    fi
+    LOAD_COMMAND="$(otool -L "$APP_BIN" 2>/dev/null | grep -c 'OME.framework/OME' || true)"
+    echo "app binary load commands naming OME.framework: ${LOAD_COMMAND:-0}"
+    if [[ "${LOAD_COMMAND:-0}" == "0" ]]; then
+      echo "error: the app binary has no @rpath/OME.framework/OME load command; the framework was linked but not used." >&2
+      otool -L "$APP_BIN" 2>/dev/null | head -n 20 >&2 || true
+      exit 1
+    fi
+  fi
+
   # so both are accepted; what matters is that one is inside the app and exports the entry point.
   for candidate in \
     "$APP_PATH/Frameworks/OME.framework/OME" \
