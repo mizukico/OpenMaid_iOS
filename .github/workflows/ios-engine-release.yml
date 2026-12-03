@@ -244,7 +244,11 @@ jobs:
         env:
           TEAM_ID: ${{ inputs.team_id || 'ABCDE12XYZ' }}
           BUNDLE_ID: ${{ inputs.bundle_id || 'org.openmaid.ome' }}
-          PROJECT_KIND: ${{ inputs.project_kind || 'engine' }}
+          PROJECT_KIND: ${{ inputs.project_kind || (startsWith(github.ref_name, 'app-v') && 'engine-ui') || 'engine' }}
+          # CFBundleVersion has to rise on every upload or iOS keeps the previous build (#W244); the run
+          # number is monotonic across runs and unique per tag push.
+          OME_BUILD_NUMBER: ${{ github.run_number }}
+          OME_BUILD_TAG: ${{ github.ref_name }}
         run: |
           bash tools/ios/build_ios.sh release "$TEAM_ID" "$BUNDLE_ID" "$PWD/artifacts" "$PROJECT_KIND"
 

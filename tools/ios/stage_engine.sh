@@ -346,9 +346,18 @@ if re.search(r'^name="iOS"$', text, re.MULTILINE):
     raise SystemExit("the staged project already has an iOS preset")
 lock = json.load(open(lock_path, encoding="utf-8"))
 body = open(template_path, encoding="utf-8").read()
+# The version in the app's Info.plist comes from here; a hard-coded 0.2.0 is what made every package up
+# to app-v0.3.8 report 0.2.0 in iOS Settings (#W244). The build passes the tag through OME_APP_VERSION,
+# and the fallback is the version file the release notes quote.
+import os
+short_version = os.environ.get("OME_SHORT_VERSION", "").strip()
+if not short_version:
+    short_version = "0.0.0"
+build_number = os.environ.get("OME_BUILD_NUMBER", "").strip() or "1"
 body = (body.replace("__INDEX__", str(index))
             .replace("__APP_NAME__", "OpenMaid")
-            .replace("__SHORT_VERSION__", "0.2.0")
+            .replace("__SHORT_VERSION__", short_version)
+            .replace("__BUILD_NUMBER__", build_number)
             .replace("__MIN_IOS__", str(lock["target"]["iosDeploymentTarget"])))
 if not text.endswith("\n"):
     text += "\n"
