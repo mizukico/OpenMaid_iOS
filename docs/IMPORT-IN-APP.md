@@ -1,10 +1,43 @@
-# Importing the game data inside the app
+> **Status (2026-12-03): the in-app import panel is no longer shown.** The player copies a whole game package into
+> `Documents/Games/` themselves — any folder name, including a wrapper folder — and the app resolves the game root by the
+> `SYSTEM4.BIN` header up to two levels down. Extras (exe, dll, manual, patch backups) are ignored. The code below is kept
+> as a library (the planner, the importer and its tests still run; the smoke drives it headlessly), but no screen offers it.
 
-The app can import a game folder itself; the user does not have to reach into LiveContainer's container from a computer.
-The entry is on the boot page's guidance screen and on the Settings page, labelled **`[Import] 导入游戏数据`** (the
-bracketed token is ASCII, so the button is readable even when no font can draw Chinese).
+# The import library (kept, no longer on screen)
 
-## Flow
+The app *can* import a game folder itself; that entry (`[Import] 导入游戏数据`, a folder picker plus a path field) was
+removed from the first screen and from Settings when the product decision changed to "the player copies the whole package
+in". What remains is the code: [`GameImportPlanner`/`GameImporter`](../platform/ios/Ome.Platform.Ios/GameLibrary/GameImporter.cs)
+and the panel (`ImportPanel.cs`), which the headless smoke still exercises through `--import-source`.
+
+## Where `Documents` comes from
+
+The shell resolves its Documents directory once, at startup (`ShellPaths.DocumentsDirectory`, policy in
+`DocumentsPathPolicy`): the `--documents=` override (headless runs), then Godot's `user://` — the sandbox Documents
+folder on iOS — and only on a desktop host the platform's own answer. **On iOS the platform answer is never asked**:
+`OS.GetSystemDir(Documents)` returns the app bundle (`…/org.openmaid.ome.app`), which under LiveContainer is writable, so
+accepting it made the shell read and show the application folder (the v0.2.3 device bug). Any candidate inside an
+`*.app` segment is refused, and the startup line names the choice:
+`[shell] documents=<absolute path> source=override|user-data|fallback`.
+
+## File names: matched without renaming anything
+
+The player copies the package on a Windows machine, so a name can arrive as `data1.alf` instead of `DATA1.ALF`. iOS file
+systems are case-sensitive, so a name typed by the port would simply fail there. The read layer therefore resolves names
+in this order (`GameFileLookup`, platform layer):
+
+1. **exact** — the name as the format writes it (`DATA1.ALF`, `$1$SC0000.BIN`); a correct install is untouched;
+2. **unique case-insensitive match** — the directory listing is indexed by lowercase name, and the file is opened under
+   the **real** name the listing reported, never the name we asked for;
+3. **ambiguity** — two files that differ only by case (`DATA1.ALF` and `data1.alf`) are reported, not chosen; the message
+   lists both real names.
+
+Nothing is renamed, copied or modified: this is a read-side mapping. When the fallback was used, the library entry and
+the status page say so (`提示：case-insensitive match used: data1.alf`). The validator, the library layout and the
+resource provider all resolve through it; the tests use a **case-sensitive fake** file system (iOS semantics) so they
+cannot pass on a Windows host for the wrong reason.
+
+## Flow (of the library, as it stands)
 
 1. **Pick a folder.** `[Import]` asks for the native bridge (`Engine.GetSingleton("OpenMaidDocuments")`, see
    `platform/ios/native/DocumentPicker/README.md`), which presents `UIDocumentPickerViewController` in folder mode.

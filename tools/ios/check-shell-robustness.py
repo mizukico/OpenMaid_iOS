@@ -344,9 +344,9 @@ class Checker:
             "three evidence lines the gate asserts on",
         )
         self.check(
-            "The status page can copy the summary and the log path",
-            "ClipboardSet(" in status and "[Copy summary]" in status and "[Copy log path]" in status,
-            "clipboard actions",
+            "The status page can copy the summary (no copy-path button: the user vetoed it)",
+            "ClipboardSet(" in status and "[Copy summary]" in status and "[Copy log path]" not in status,
+            "copy summary only",
         )
         status_logic = self.read(str(shell / "ShellStatus.cs"))
         self.check(
@@ -368,8 +368,50 @@ class Checker:
         self.check(
             "The boot navigation is pinned outside the scrolling column",
             'Name = "Content"' in boot and "new ScrollContainer" in boot
-            and re.search(r'column\.AddChild\(new ImportPanel\(AfterImport\)\);\s*\n\s*layout\.AddChild\(Navigation\(\)\);', boot) is not None,
-            "detail + import scroll; the nav row is the last child of the layout",
+            and re.search(r'column\.AddChild\(_detail\);\s*\n[\s\S]{0,600}?layout\.AddChild\(Navigation\(\)\);', boot) is not None,
+            "detail + rescan scroll; the nav row is the last child of the layout",
+        )
+        self.check(
+            "The boot page has no import panel and offers [Rescan] instead",
+            'new ImportPanel(' not in boot and '"[Rescan]"' in boot,
+            "no ImportPanel on the page; a [Rescan] button is present",
+        )
+        self.check(
+            "The Games folder is created at startup",
+            "GameLibrary.EnsureGamesRoot(" in boot and "games-folder=" in boot,
+            "EnsureGamesFolder() in _Ready, one log line either way",
+        )
+        self.check(
+            "A game folder may be any name: the scan resolves the header, two levels deep",
+            "GameLibraryLayout.FindGameRoot(" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibrary.cs")
+            and "MaxDepth = 2" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibraryLayout.cs"),
+            "FindGameRoot(entry) with MaxDepth 2",
+        )
+        self.check(
+            "The guidance never names a fixed game folder",
+            "arterial" not in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibraryFlow.cs").split("Guidance(")[-1],
+            "Guidance() mentions the Games folder and the two magic values, not 'arterial'",
+        )
+
+        # 15. File names are matched case-insensitively on the read side only (#W207): exact first, real name opened.
+        lookup = self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameFileLookup.cs")
+        self.check(
+            "A file name is resolved exactly first, then by a unique lowercase match",
+            "if (_files.FileExists(exact))" in lookup and "ToLowerInvariant()" in lookup
+            and "names.Count > 1" in lookup,
+            "exact probe -> lowercase index -> ambiguity (never a choice)",
+        )
+        self.check(
+            "The fallback opens the real name, never the constructed one, and never changes anything",
+            "match.UsedFallback" in lookup or "UsedFallback: true" in lookup,
+            "GameFileMatch carries the disk name; the lookup only maps",
+        )
+        self.check(
+            "The validator and the provider both go through the lookup",
+            "GameFileLookup(root, files)" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameDataValidator.cs")
+            and "GameFileLookup.FindIn(root, \"SYS4INI.BIN\")" in
+                self.read("platform/ios/Ome.Platform.Ios/Assets/ResourceProvider.cs"),
+            "validator + provider resolve names through GameFileLookup",
         )
 
         # 14. The status evidence must not depend on the page's chrome or on a writable Documents (#W200 determinism).
@@ -387,6 +429,26 @@ class Checker:
             "The smoke's page line names which page failed",
             'failed=' in boot and "_smokeFailures" in boot,
             "[smoke] pages=N/6 failed=none|<page>(where)",
+        )
+
+        # 15. The Documents directory is the sandbox one (#W209): user:// only on iOS, never the .app bundle.
+        paths = self.read(str(shell / "ShellPaths.cs"))
+        self.check(
+            "The Documents directory never comes from GetSystemDir on iOS",
+            "OS.GetUserDataDir" in paths
+            and re.search(r'"iOS", StringComparison\.OrdinalIgnoreCase\)\s*\n?\s*\? null', paths) is not None,
+            "iOS: user-data only; the platform answer is skipped",
+        )
+        policy = self.read("platform/ios/Ome.Platform.Ios/DocumentsPathPolicy.cs")
+        self.check(
+            "A path inside an .app bundle is refused by segment",
+            "DocumentsPathPolicy.Resolve(" in paths and "IsInsideAppBundle" in policy and 'EndsWith(".app"' in policy,
+            "DocumentsPathPolicy refuses any *.app segment",
+        )
+        self.check(
+            "Startup prints the resolved Documents path and its source",
+            "[shell] documents=" in paths and "source=" in paths,
+            "[shell] documents=<path> source=override|user-data|fallback",
         )
 
         return self.report()

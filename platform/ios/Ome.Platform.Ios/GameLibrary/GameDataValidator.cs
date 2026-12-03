@@ -39,11 +39,15 @@ public static class GameDataValidator
     /// <summary>Checks one game directory.</summary>
     /// <param name="directory">The directory that holds the flat game files.</param>
     /// <param name="deep">Also compare SHA-256 of the files this release pins (arterial only).</param>
+    /// <param name="files">The file access; a test injects a case-sensitive (iOS-like) one, null uses the real file system.</param>
     /// <returns>Every judged item, the work's key, the fingerprint and the user-facing message.</returns>
-    public static GameDataValidationResult Validate(string directory, bool deep = false)
+    public static GameDataValidationResult Validate(string directory, bool deep = false, IGameFileSystem? files = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         string root = Path.GetFullPath(directory);
+        // Exact name first, then a unique case-insensitive match opened under its real name: a name the disk wrote in lower
+        // case must be readable on iOS without renaming anything.
+        var lookup = new GameFileLookup(root, files);
 
         var checks = new List<GameDataCheck>(41);
         var notes = new List<string>();
@@ -57,9 +61,22 @@ public static class GameDataValidator
             return ok;
         }
 
+        // Resolves one file name through the lookup and records how it was found (fallback or ambiguity) in the notes.
+        GameFileMatch Resolve(string name)
+        {
+            GameFileMatch match = lookup.Find(name);
+            if (match.Note is { Length: > 0 } note && !notes.Contains(note))
+            {
+                notes.Add(note);
+            }
+
+            return match;
+        }
+
         // ---- identity: the exact header decides the work, then the exact size
-        string identityPath = Path.Combine(root, IdentityFile);
-        long? identitySize = FileSize(identityPath);
+        GameFileMatch identity = Resolve(IdentityFile);
+        string identityPath = identity.Path ?? Path.Combine(root, IdentityFile);
+        long? identitySize = identity.Found ? FileSize(identityPath) : null;
         byte[] head = identitySize is > 0 ? ReadHead(identityPath, IdentityHeadBytes) : [];
         GameTitle? title = head.Length > 0 ? GameTitles.Detect(head) : null;
         string magicHex = head.Length > 0 ? Convert.ToHexString(head).ToLowerInvariant() : "missing";
@@ -68,7 +85,7 @@ public static class GameDataValidator
             "identity.system4.bytes",
             identitySize is { } s
                 ? $"{s} 字节（{(title is null ? "未知作品，无法确定期望值" : $"期望 {title.System4Bytes}，{title.DisplayName}")}）"
-                : "文件不存在");
+                : identity.IsAmbiguous ? identity.Note ?? "ambiguous" : "文件不存在");
         Add(title is not null, "identity.system4.magic",
             title is not null
                 ? $"头 {Spaced(head)} = {title.DisplayName}（{title.Key}）"
@@ -83,10 +100,11 @@ public static class GameDataValidator
         IReadOnlyList<string> archives = profile.Archives;
 
         // ---- index: present, exact size, parses with THIS work's signature, names exactly its archives
-        string indexPath = Path.Combine(root, IndexFile);
-        long? indexSize = FileSize(indexPath);
+        GameFileMatch index = Resolve(IndexFile);
+        string indexPath = index.Path ?? Path.Combine(root, IndexFile);
+        long? indexSize = index.Found ? FileSize(indexPath) : null;
         if (Add(indexSize is not null, "index.sys4ini.present",
-                indexSize is { } n ? $"{n} 字节" : "SYS4INI.BIN 不存在"))
+                indexSize is { } n ? $"{n} 字节" : index.IsAmbiguous ? index.Note ?? "ambiguous" : "SYS4INI.BIN 不存在"))
         {
             bool bytesOk = Add(indexSize == profile.IndexBytes, "index.sys4ini.bytes",
                 $"{indexSize} 字节（期望 {profile.IndexBytes}，{profile.DisplayName}）");
@@ -165,13 +183,14 @@ public static class GameDataValidator
         var arcSizes = new Dictionary<string, long?>(StringComparer.Ordinal);
         foreach (string arc in archives)
         {
-            long? got = FileSize(Path.Combine(root, arc));
+            GameFileMatch packed = Resolve(arc);
+            long? got = packed.Found ? FileSize(packed.Path!) : null;
             arcSizes[arc] = got;
             long? expected = profile.ArchiveBytes.TryGetValue(arc, out long bytes) ? bytes : null;
             Add(expected is { } want ? got == want : got is > 0, $"packs.{arc.ToLowerInvariant()}.bytes",
                 got is { } b
                     ? (expected is { } w ? $"{b} 字节（期望 {w}）" : $"{b} 字节")
-                    : "文件不存在");
+                    : packed.IsAmbiguous ? packed.Note ?? "ambiguous" : "文件不存在");
         }
 
         if (indexCatalog is { Records.Count: > 0 } && indexCatalog.Archives.SequenceEqual(archives))
@@ -281,10 +300,11 @@ public static class GameDataValidator
             foreach (string name in deepNames.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 string label = $"deep.{name.ToLowerInvariant().Replace('.', '_')}.sha256";
-                string path = Path.Combine(root, name);
-                if (FileSize(path) is null)
+                GameFileMatch deepMatch = Resolve(name);
+                string path = deepMatch.Path ?? Path.Combine(root, name);
+                if (!deepMatch.Found || FileSize(path) is null)
                 {
-                    Add(false, label, "文件不存在，无法比对哈希");
+                    Add(false, label, deepMatch.IsAmbiguous ? deepMatch.Note! : "文件不存在，无法比对哈希");
                     continue;
                 }
                 if (title?.Key != GameTitles.Arterial || !DeepHashes.TryGetValue(name, out string? want))

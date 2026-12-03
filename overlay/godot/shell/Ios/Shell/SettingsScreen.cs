@@ -58,9 +58,6 @@ public partial class SettingsScreen : Control
         status.Pressed += () => GetTree().ChangeSceneToFile("res://Status.tscn");
         layout.AddChild(status);
 
-        // Import lives here as well as on the boot guidance: this is the page a user opens when the library is empty.
-        layout.AddChild(new ImportPanel(Refresh));
-
         // Diagnostics actions (contract §6): capture one frame, and export the zip the user can hand over.
         var diagnostics = new HBoxContainer();
         diagnostics.AddThemeConstantOverride("separation", 12);
@@ -121,7 +118,7 @@ public partial class SettingsScreen : Control
             : $"已注册（{EngineLaunchBridge.Current.GetType().Name}）";
         _status.Text = $"引擎入口：{engine}\n"
                        + $"Documents：{documents}\n"
-                       + $"游戏数据应放：{ShellPaths.ImportPath()}/\n"
+                       + $"游戏数据应放：{ShellPaths.GamesRoot()}/（游戏文件夹名字随意）\n"
                        + $"user://：{ProjectSettings.GlobalizePath("user://")}";
     }
 }

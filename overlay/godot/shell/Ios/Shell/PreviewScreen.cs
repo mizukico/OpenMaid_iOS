@@ -28,6 +28,7 @@ public partial class PreviewScreen : Control
     private Button _next = null!;
 
     private string _currentFile = ScriptPreviewBuilder.KnownFiles[0];
+    private string _root = string.Empty;
     private int _skip;
 
     public override void _Ready()
@@ -39,7 +40,8 @@ public partial class PreviewScreen : Control
             ShellUi.AddBackground(this);
             ShellSelfCheck.Add(this, "preview");
             ShellUi.StyleAll(this);
-            string firstAvailable = ScriptPreviewBuilder.KnownFiles.FirstOrDefault(Exists) ?? _currentFile;
+            _root = ShellPaths.GameDataRoot();
+        string firstAvailable = ScriptPreviewBuilder.KnownFiles.FirstOrDefault(Exists) ?? _currentFile;
             _currentFile = firstAvailable;
             SelectInDropdown(firstAvailable);
             Load(0);
@@ -109,11 +111,12 @@ public partial class PreviewScreen : Control
 
     private void Load(int skip)
     {
-        string path = Path.Combine(ShellPaths.ImportPath(), _currentFile);
+        _root = ShellPaths.GameDataRoot();
+        string path = Path.Combine(_root, _currentFile);
         if (!File.Exists(path))
         {
-            _header.Text = $"文件：{_currentFile}（{ShellPaths.ImportPath()}/）";
-            _status.Text = $"找不到这个脚本。把导入规格的文件平铺放到：\n{ShellPaths.ImportPath()}/\n"
+            _header.Text = $"文件：{_currentFile}（{_root}/）";
+            _status.Text = $"找不到这个脚本。把游戏文件夹放到：\n{_root}/\n"
                            + "至少需要 SYSTEM4.BIN、SYS4INI.BIN、DATA1~6.ALF、APPEND0N.AAI 与同名 .ALF。";
             _body.Text = string.Empty;
             _prev.Disabled = true;
@@ -182,7 +185,7 @@ public partial class PreviewScreen : Control
     /// <summary>Jumps to the page holding the calibration sample.</summary>
     private void LocateKnownSample()
     {
-        string path = Path.Combine(ShellPaths.ImportPath(), ScriptPreview.KnownFile);
+        string path = Path.Combine(_root, ScriptPreview.KnownFile);
         if (!File.Exists(path))
         {
             _status.Text = $"没有 {ScriptPreview.KnownFile}，无法定位已知样本。";
@@ -196,5 +199,5 @@ public partial class PreviewScreen : Control
         Load(index < 0 ? 0 : index / PageSize * PageSize);
     }
 
-    private static bool Exists(string name) => File.Exists(Path.Combine(ShellPaths.ImportPath(), name));
+    private bool Exists(string name) => File.Exists(Path.Combine(_root, name));
 }
