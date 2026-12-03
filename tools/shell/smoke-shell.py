@@ -401,6 +401,11 @@ class Smoke:
                    summary if summary in output else next(
                        (line for line in lines if line.startswith("[smoke] done")), "no [smoke] done line"))
 
+        # The evidence lines: any violating control is named with its rect and whether a scroll wraps it.
+        violations = [line for line in lines if line.startswith("[smoke] layout-violation")]
+        self.check(f"{key} no layout violations", not violations,
+                   violations[0][:200] if violations else "none")
+
     def run_probe(self) -> None:
         """The control experiment: a bare Godot project, default theme font, no font code of ours.
 

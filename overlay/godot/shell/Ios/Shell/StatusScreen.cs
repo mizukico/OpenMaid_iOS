@@ -67,24 +67,31 @@ public partial class StatusScreen : Control
         _summary = ShellUi.Label("", ShellUi.Ok, 14);
         layout.AddChild(_summary);
 
-        var actions = new HBoxContainer();
-        actions.AddThemeConstantOverride("separation", 8);
+        // A flow container, not a row: five labelled buttons exceed an 844-unit-wide screen, and a row would make the whole
+        // column wider than the viewport (no scrolling reaches that). Wrapping keeps every action reachable.
+        var actions = new HFlowContainer();
+        actions.AddThemeConstantOverride("h_separation", 8);
+        actions.AddThemeConstantOverride("v_separation", 6);
         layout.AddChild(actions);
-        actions.AddChild(ShellUi.Button("[Copy summary]", "复制摘要", CopySummary));
-        actions.AddChild(ShellUi.Button("[Copy log path]", "复制日志路径", CopyLogPath));
-        actions.AddChild(ShellUi.Button("[Share log]", "尝试分享", ShareLog));
+        actions.AddChild(ShellUi.Button("[Copy summary]", "摘要", CopySummary));
+        actions.AddChild(ShellUi.Button("[Copy log path]", "日志路径", CopyLogPath));
+        actions.AddChild(ShellUi.Button("[Share log]", "分享", ShareLog));
         actions.AddChild(ShellUi.Button("[Refresh]", "刷新", Refresh));
         actions.AddChild(ShellUi.Button("[Back]", "返回", () => GetTree().ChangeSceneToFile("res://IosBoot.tscn")));
 
         _state = ShellUi.Label("", ShellUi.Muted, 13);
         layout.AddChild(_state);
 
+        // FitContent would make the label's minimum width follow its longest line (a sandbox path), which then makes the
+        // scrolling column wider than the screen — the 844x390 gate caught exactly that. A fixed height with the label's
+        // own scroll keeps the column narrow and the long lines reachable.
         _body = new RichTextLabel
         {
             BbcodeEnabled = false,
-            FitContent = true,
+            FitContent = false,
             SelectionEnabled = true,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, 300),
         };
         _body.AddThemeFontSizeOverride("normal_font_size", 13);
         layout.AddChild(_body);
@@ -93,8 +100,9 @@ public partial class StatusScreen : Control
         _lines = new RichTextLabel
         {
             BbcodeEnabled = false,
-            FitContent = true,
+            FitContent = false,
             SelectionEnabled = true,
+            AutowrapMode = TextServer.AutowrapMode.Off,
             CustomMinimumSize = new Vector2(0, 260),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };

@@ -132,11 +132,19 @@ The smoke instantiates the boot scene and the four pages inside a `SubViewport` 
 headless window has no size of its own), lets the containers settle, and prints one line per page:
 
 ```
-[smoke] layout page=IosBoot viewport=844x390 ... safe=0,0,0,24 nav_bottom=354 nav_limit=366 scroll=ok rows_outside=0 outside=0 outside_safe=0 ok=true
+[smoke] layout page=IosBoot viewport=844x390 ... safe=0,0,0,24 nav_bottom=354 nav_limit=366 judged=7 violations=0 first=none ok=true
 ```
 
-The gate requires `ok=true` for all five pages, `layout_ok=true`, and `nav_bottom <= nav_limit`. `--safe-area` is a
-smoke-only override (logical units); on a device the real safe area is read.
+**Which controls are judged.** Fixed chrome must be inside the safe area: the page's outermost column (or its scroll
+container), every non-scrolling direct child of the page and of the column (title, self-check, status, bars, buttons), and
+the boot page's bottom navigation (`nav_bottom <= nav_limit`). Content **inside a `ScrollContainer` is not judged
+vertically** — a row that only becomes visible after scrolling is not a defect — but it is judged for **width**, because no
+scroll makes a row wider than the screen reachable. Any violation is printed as
+`[smoke] layout-violation page=<page> <path> in_scroll=<0|1> rect=(x,y,w,h) <reason>`, so a red run names the control and
+whether a scroll wraps it.
+
+The gate requires `ok=true` for all six pages, `layout_ok=true`, `nav_bottom <= nav_limit`, and no violation line.
+`--safe-area` is a smoke-only override (logical units); on a device the real safe area is read.
 
 **Build side (Info.plist):** `UISupportedInterfaceOrientations` and `UISupportedInterfaceOrientations~ipad` must list
 only `UIInterfaceOrientationLandscapeLeft` and `UIInterfaceOrientationLandscapeRight` — no portrait entries — so iOS never
@@ -166,7 +174,7 @@ fact-gather is guarded per call (a failed viewport read becomes `0x0`, a failed 
 `Documents/OpenMaidLogs` to `user://OpenMaidLogs` with one warning); and every case asserts
 `[smoke] pages=6/6 failed=none`, so a failing page is named in the log instead of surfacing as missing lines.
 
-## Assertions (125 in the current run)
+## Assertions (127 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
 2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.

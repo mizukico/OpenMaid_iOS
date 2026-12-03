@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Godot;
 using Ome.Platform.Ios;
 
@@ -346,9 +347,10 @@ public partial class IosBoot : Control
     }
 
     /// <summary>
-    /// The layout assertion of the smoke run: every page's column and every row in it must be inside the safe area, and
-    /// the boot page's bottom navigation must end above the Home indicator's inset. Prints one machine-readable line per
-    /// page; the driver requires <c>ok=true</c> for all of them.
+    /// The layout assertion of the smoke run. Judged (must be inside the safe area): the page's outermost container, its
+    /// fixed chrome rows, and the boot page's bottom navigation. Not judged vertically: anything inside a
+    /// <see cref="ScrollContainer"/> — a row that only becomes visible after scrolling is not a defect. Scroll content is
+    /// still judged for width, because no amount of scrolling makes a row wider than the screen reachable.
     /// </summary>
     private void MeasureSmokeLayout()
     {
@@ -361,80 +363,150 @@ public partial class IosBoot : Control
 
         foreach ((string name, Control page) in _smokeInstances)
         {
-            int outside = 0;
-            int outsideSafe = 0;
-            string firstOutside = "none";
-            foreach (Node child in page.GetChildren())
+            var violations = new List<string>();
+            int judged = 0;
+
+            Control? layout = page.GetNodeOrNull<Control>("Layout");
+            Control? scroll = page.GetNodeOrNull<Control>("Scroll");
+            Control? outermost = layout is not null && layout.GetParent() == page ? layout : scroll;
+
+            void JudgeFixed(Control control)
             {
-                if (child is not Control control)
+                judged++;
+                Rect2 rect = control.GetGlobalRect();
+                if (!Inside(viewport, rect))
                 {
-                    continue;
+                    violations.Add($"{Chain(control, page)} rect={Rect(rect)} out-of-viewport");
                 }
-
-                // The background is meant to cover the whole screen; the layout is what must stay inside the safe area.
-                if (control.Name == "Background")
+                else if (!Inside(safeRect, rect))
                 {
-                    if (!Inside(viewport, control.GetGlobalRect()))
-                    {
-                        outside++;
-                        firstOutside = $"{control.Name}{control.GetGlobalRect()}";
-                    }
-
-                    continue;
+                    violations.Add($"{Chain(control, page)} rect={Rect(rect)} out-of-safe");
                 }
-
-                if (!Inside(viewport, control.GetGlobalRect()))
-                {
-                    outside++;
-                    firstOutside = $"{control.Name}{control.GetGlobalRect()}";
-                }
-
-                outsideSafe += Inside(safeRect, control.GetGlobalRect()) ? 0 : 1;
             }
 
-            int rowsOutside = 0;
-            // A page with a ScrollContainer may be taller than the screen by design; its rows only have to start inside
-            // the safe area and stay within its width. A page without one must fit entirely (that is where the pinned
-            // bottom navigation lives).
-            bool scrollable = page.GetNodeOrNull<Control>("Scroll") is not null;
-            Control? layout = page.GetNodeOrNull<Control>("Layout");
-            if (layout is not null)
+            void JudgeScroll(ScrollContainer container)
             {
-                foreach (Node child in layout.GetChildren())
+                judged++;
+                Rect2 rect = container.GetGlobalRect();
+                if (!Inside(safeRect, rect))
                 {
-                    if (child is not Control row)
+                    violations.Add($"{Chain(container, page)} rect={Rect(rect)} scroll-out-of-safe");
+                }
+
+                // Inside a scroll only the width is judged: a taller column is what scrolling is for.
+                foreach (Node child in container.GetChildren())
+                {
+                    if (child is not Control content)
                     {
                         continue;
                     }
 
-                    Rect2 rect = row.GetGlobalRect();
-                    bool widthOk = rect.Position.X >= safeRect.Position.X - 0.5f
-                                   && rect.End.X <= safeRect.End.X + 0.5f;
-                    bool heightOk = scrollable
-                        ? rect.Position.Y >= safeRect.Position.Y - 0.5f
-                        : Inside(safeRect, rect);
-                    if (!widthOk || !heightOk)
+                    Rect2 contentRect = content.GetGlobalRect();
+                    if (contentRect.Position.X < safeRect.Position.X - 0.5f
+                        || contentRect.End.X > safeRect.End.X + 0.5f)
                     {
-                        rowsOutside++;
+                        violations.Add($"{Chain(content, page)} rect={Rect(contentRect)} content-too-wide");
                     }
                 }
             }
 
-            Control? scroll = page.GetNodeOrNull<Control>("Scroll");
-            bool scrollOk = scroll is null || Inside(safeRect, scroll.GetGlobalRect());
+            foreach (Node child in page.GetChildren())
+            {
+                if (child is not Control control || control == outermost)
+                {
+                    continue;
+                }
+
+                // The background is meant to cover the whole screen (it is behind the safe area on purpose).
+                if (control.Name == "Background")
+                {
+                    judged++;
+                    if (!Inside(viewport, control.GetGlobalRect()))
+                    {
+                        violations.Add($"{Chain(control, page)} rect={Rect(control.GetGlobalRect())} background-out-of-viewport");
+                    }
+
+                    continue;
+                }
+
+                if (control is ScrollContainer pageScroll)
+                {
+                    JudgeScroll(pageScroll);
+                    continue;
+                }
+
+                JudgeFixed(control);
+            }
+
+            if (outermost is ScrollContainer outermostScroll)
+            {
+                JudgeScroll(outermostScroll);
+            }
+            else if (outermost is not null)
+            {
+                JudgeFixed(outermost);
+            }
+
+            if (layout is not null && outermost == layout)
+            {
+                foreach (Node child in layout.GetChildren())
+                {
+                    if (child is not Control row || row == outermost)
+                    {
+                        continue;
+                    }
+
+                    if (row is ScrollContainer rowScroll)
+                    {
+                        JudgeScroll(rowScroll);
+                        continue;
+                    }
+
+                    JudgeFixed(row);
+                }
+            }
 
             Control? navigation = page.FindChild("Navigation", true, false) as Control;
             float navBottom = navigation?.GetGlobalRect().End.Y ?? 0f;
             float navLimit = viewport.Size.Y - safe.W;
-            bool navOk = navigation is null || navBottom <= navLimit + 0.5f;
-            bool ok = outside == 0 && outsideSafe == 0 && rowsOutside == 0 && navOk && scrollOk;
+            if (navigation is not null && navBottom > navLimit + 0.5f)
+            {
+                violations.Add($"Navigation rect={Rect(navigation.GetGlobalRect())} below nav_limit={navLimit:0.#}");
+            }
+
+            bool ok = violations.Count == 0;
             _smokeLayoutOk &= ok;
             GD.Print($"[smoke] layout page={name} viewport={viewport.Size.X:0}x{viewport.Size.Y:0} "
                      + $"window={DisplayServer.WindowGetSize().X}x{DisplayServer.WindowGetSize().Y} "
                      + $"safe={safe.X:0.#},{safe.Y:0.#},{safe.Z:0.#},{safe.W:0.#} nav_bottom={navBottom:0.#} "
-                     + $"nav_limit={navLimit:0.#} scroll={(scrollOk ? "ok" : "out")} rows_outside={rowsOutside} "
-                     + $"outside={outside} outside_safe={outsideSafe} first_outside={firstOutside} ok={(ok ? "true" : "false")}");
+                     + $"nav_limit={navLimit:0.#} judged={judged} violations={violations.Count} "
+                     + $"first={(violations.Count == 0 ? "none" : violations[0].Replace(' ', '_'))} ok={(ok ? "true" : "false")}");
+            foreach (string violation in violations.Take(4))
+            {
+                GD.PrintErr($"[smoke] layout-violation page={name} {violation}");
+            }
         }
+    }
+
+    /// <summary>A rect as <c>(x,y,w,h)</c> with one decimal, for the violation lines.</summary>
+    private static string Rect(Rect2 rect) =>
+        $"({rect.Position.X:0.#},{rect.Position.Y:0.#},{rect.Size.X:0.#},{rect.Size.Y:0.#})";
+
+    /// <summary>A control's path under its page, and whether a scroll container wraps it.</summary>
+    private static string Chain(Control control, Control page)
+    {
+        var names = new List<string>();
+        bool inScroll = false;
+        Node? node = control;
+        while (node is not null && node != page)
+        {
+            names.Add(node.Name);
+            inScroll |= node is ScrollContainer;
+            node = node.GetParent();
+        }
+
+        names.Reverse();
+        return $"{string.Join("/", names)} in_scroll={(inScroll ? "1" : "0")}";
     }
 
     /// <summary>Whether <paramref name="inner"/> lies inside <paramref name="outer"/>, with half-pixel slack.</summary>

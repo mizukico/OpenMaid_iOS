@@ -300,6 +300,17 @@ class Checker:
             "MeasureSmokeLayout: rects, nav_bottom vs nav_limit, at the requested logical size",
         )
         self.check(
+            "The layout rule judges fixed chrome and only the width of scroll content",
+            "JudgeFixed(" in boot and "JudgeScroll(" in boot and "content-too-wide" in boot
+            and "layout-violation" in boot,
+            "fixed rows must be inside the safe area; scrolled rows are judged by width, and violations are named",
+        )
+        self.check(
+            "The status page's action row wraps on a narrow screen",
+            "HFlowContainer" in self.read(str(shell / "StatusScreen.cs")),
+            "HFlowContainer for the five actions",
+        )
+        self.check(
             "The gate runs the layout cases at two logical sizes",
             'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
             and "def check_layout(" in smoke and "every page's layout is inside the safe area" in smoke,
