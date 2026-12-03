@@ -170,7 +170,7 @@ ENGINE_PUBLISH_DIR=""
 # fails with "Failed to build project" (run 46969507576: two publishes, the second one failed). Engine
 # builds therefore skip 2b and let Godot do the one publish that ships; its log lands in
 # .godot/mono/** and is uploaded by the workflow.
-if [[ "$PROJECT_KIND" == "engine" && "${OME_SKIP_PREPUBLISH:-0}" != "1" ]]; then
+if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]] && [[ "${OME_SKIP_PREPUBLISH:-0}" != "1" ]]; then
   echo "== dotnet publish (NativeAOT through Godot.NET.Sdk, ios-arm64) =="
   # Arguments deliberately identical to the exporter's own publish (ExportPlugin.cs -> BuildManager:
   # -c ExportRelease -r ios-arm64 --self-contained true -p:GodotTargetPlatform=ios, no -o, no extra
@@ -288,7 +288,7 @@ echo "project=$PROJECT_PATH"
 #          for the engine, yet `dotnet publish` with the same arguments exits 0 and emits OME.dylib
 #          (runs 47024221525, 47036946720). The product is fine; only the exporter's invocation is not, so
 #          the framework it would have built is built and registered here instead. ------------------
-if [[ "$PROJECT_KIND" == "engine" && "${GODOT_EXPORT_PUBLISH_FAILED:-0}" == "1" ]]; then
+if [[ ( "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ) && "${GODOT_EXPORT_PUBLISH_FAILED:-0}" == "1" ]]; then
   PUBLISH_DIR="$PROJECT_DIR/.godot/mono/godot-publish-dotnet/ios-arm64"
   if [[ ! -f "$PUBLISH_DIR/OME.dylib" ]]; then
     echo "error: the exporter's publish failed and the reproduced publish produced no OME.dylib in $PUBLISH_DIR" >&2
@@ -398,7 +398,7 @@ ENGINE_DYLIB=""
 ENGINE_SYMBOL=""
 EMBEDDED_OME=""
 EMBEDDED_SYMBOL=""
-if [[ "$PROJECT_KIND" == "engine" ]]; then
+if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
   mkdir -p "$SYMBOLS_DIR"
   # The exporter publishes the project itself and turns the AOT library into <Assembly>_aot.xcframework
   # (ExportPlugin.cs:295-456). The xcframework holds a device slice and a simulator slice
@@ -612,13 +612,13 @@ echo "orientation keys asserted: landscape only, UIRequiresFullScreen=true"
 # --- 5c. The engine has to be inside the app, not only beside it: Frameworks/OME.framework/OME,
 #         arm64, exporting the same entry point. A missing embed is exactly the "starts and quits
 #         with no .NET line" failure of ENGINE-INTEGRATION §4.2. ---------------------------------
-if [[ "$PROJECT_KIND" == "engine" ]]; then
+if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
   # The exporter has two shapes for the same thing (Frameworks/OME.framework/OME or Frameworks/OME.dylib),
   # The runtime contract is simple: the load command names @rpath/OME.framework/OME and the framework
   # sits at that path inside the bundle. Xcode's Embed Frameworks phase did not copy it on the injected
   # project (run 47057014227: the app had no Frameworks directory), so the build places it itself and
   # then proves both halves of that contract (#W214).
-  if [[ "$PROJECT_KIND" == "engine" ]]; then
+  if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
     APP_FRAMEWORKS="$APP_PATH/Frameworks"
     DEVICE_SLICE="$(find "$XCODE_DIR" -path '*_aot.xcframework/ios-arm64/OME.framework' -type d -print -quit 2>/dev/null || true)"
     if [[ -n "$DEVICE_SLICE" && ! -d "$APP_FRAMEWORKS/OME.framework" ]]; then
@@ -728,7 +728,7 @@ if ! unzip -l "$IPA_PATH" | grep -q "Payload/$(basename "$APP_PATH")/Info.plist"
 fi
 # An engine shell whose IPA lacks the embedded framework installs and starts, then exits with no
 # .NET line (ENGINE-INTEGRATION §4.2): check the shipped archive, not the build directory.
-if [[ "$PROJECT_KIND" == "engine" ]]; then
+if [[ "$PROJECT_KIND" == "engine" || "$PROJECT_KIND" == "engine-ui" ]]; then
   APP_BUNDLE_NAME="$(basename "$APP_PATH")"
   if ! unzip -l "$IPA_PATH" | grep -qE "Payload/${APP_BUNDLE_NAME}/Frameworks/([^/]+/)*OME(\.dylib)?$"; then
     echo "error: $IPA_PATH carries no Payload/${APP_BUNDLE_NAME}/Frameworks/.../OME: the engine is not in the package." >&2
