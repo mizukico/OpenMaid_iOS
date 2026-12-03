@@ -57,13 +57,17 @@ def main(argv: list[str]) -> int:
         return 1
 
     project_dir = os.path.dirname(pbxproj)
+    # The sources belong beside the .xcodeproj (the project's source root), not inside the .xcodeproj
+    # bundle: a file reference resolves against the group's path, and a file inside the bundle is not
+    # part of the source tree (#W183, run 47003046777: right target, still never compiled).
+    source_root = os.path.dirname(xcodeproj)
     for name in BRIDGE_SOURCES:
         source = os.path.join(src_dir, name)
         if not os.path.isfile(source):
             print(f"error: {source} missing", file=sys.stderr)
             return 1
-        shutil.copyfile(source, os.path.join(project_dir, name))
-    print(f"copied {', '.join(BRIDGE_SOURCES)} into {project_dir}")
+        shutil.copyfile(source, os.path.join(source_root, name))
+    print(f"copied {', '.join(BRIDGE_SOURCES)} into {source_root}")
 
     text = open(pbxproj, encoding="utf-8").read()
     if "OpenMaidDocuments.mm" in text:
@@ -83,6 +87,27 @@ def main(argv: list[str]) -> int:
     ref_line = (f"\n\t\t{file_ref} /* OpenMaidDocuments.mm */ = {{isa = PBXFileReference; "
                 f"lastKnownFileType = sourcecode.cpp.objcpp; path = OpenMaidDocuments.mm; sourceTree = \"<group>\"; }};")
     text = text[:anchor.start(1)] + text[anchor.start(1):].replace(anchor.group(1), anchor.group(1) + ref_line, 1)
+
+    # 1b. Put the file reference into the project's main group. A PBXFileReference that no group lists
+    #     is not part of Xcode's file tree, and the target then never compiles it even though the
+    #     Sources phase names it (run 47003046777: appended to the right target, file never built).
+    project_block = re.search(r"mainGroup = ([0-9A-F]{24});", text)
+    if not project_block:
+        print("error: no mainGroup in the PBXProject block", file=sys.stderr)
+        return 1
+    group_id = project_block.group(1)
+    group_block = re.search(r"\n\t\t" + group_id + r" /\* [^*]+ \*/ = \{\n\t\t\tisa = PBXGroup;(.*?)\n\t\t\};",
+                            text, re.DOTALL)
+    if not group_block:
+        print(f"error: PBXGroup {group_id} not found", file=sys.stderr)
+        return 1
+    children = re.search(r"children = \(\n?", group_block.group(1))
+    if not children:
+        print(f"error: group {group_id} has no children list", file=sys.stderr)
+        return 1
+    insert_at = group_block.start(1) + children.end()
+    text = text[:insert_at] + f"\t\t\t\t{file_ref} /* OpenMaidDocuments.mm */,\n" + text[insert_at:]
+    print(f"project.pbxproj: file reference added to main group {group_id}")
 
     # 2. PBXBuildFile
     anchor = re.search(r"(\n\t\t[0-9A-F]{24} /\* [^*]+ \*/ = \{isa = PBXBuildFile;)", text)
