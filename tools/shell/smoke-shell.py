@@ -273,6 +273,8 @@ class Smoke:
         missing = [page for page in PAGES if not any(f"SHELL OK | page={page}" in line for line in selfcheck)]
         pages_line = next((line for line in lines if line.startswith("[smoke] pages=")), "no [smoke] pages line")
         self.check(f"{key} all four pages ran", not missing, pages_line if not missing else f"missing {missing}")
+        # Every page must have completed; a failed page is named in this line, so a red run says which page and where.
+        self.check(f"{key} every page completed (none failed)", "[smoke] pages=6/6 failed=none" in output, pages_line)
 
         # 4. Empty Documents stops on the import guidance.
         guidance = any("data=guidance" in line for line in selfcheck) or any("data=guidance" in line for line in lines)
@@ -362,9 +364,10 @@ class Smoke:
                        on_disk > 0 and reported > 0,
                        f"{path.name} {on_disk} bytes (reported {reported})")
 
-        fields_line = next((line for line in lines if line.startswith("[status] fields=")), "")
+        fields_line = next((line for line in lines if line.startswith("[status] ready fields=")), "")
         fields = int(fields_line.split("=", 1)[1]) if fields_line else 0
-        self.check(f"{key} status page lists its fields", fields >= 10, f"fields={fields}")
+        self.check(f"{key} status page is ready and lists its fields", fields >= 10,
+                   f"[status] ready fields={fields}" if fields_line else "no [status] ready line")
 
     def check_layout(self, key: str, output: str, lines: list[str], case: Case) -> None:
         """Asserts the smoke's layout lines: all pages inside the safe area, the nav above the inset, at the asked size."""

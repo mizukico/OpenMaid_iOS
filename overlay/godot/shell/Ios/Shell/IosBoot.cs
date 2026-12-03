@@ -38,6 +38,7 @@ public partial class IosBoot : Control
     private RichTextLabel _detail = null!;
     private Label _selfCheck = null!;
     private readonly List<(string Name, Control Instance)> _smokeInstances = new();
+    private readonly List<string> _smokeFailures = new();
     private int _smokePages;
     private SubViewport? _smokeViewport;
     private int _smokeFrames = -1;
@@ -258,6 +259,7 @@ public partial class IosBoot : Control
                 if (!ResourceLoader.Exists(path))
                 {
                     GD.Print($"[smoke] page={page} missing ({path})");
+                    _smokeFailures.Add($"{page}(missing)");
                     continue;
                 }
 
@@ -272,12 +274,14 @@ public partial class IosBoot : Control
                 if (instance is not Control control)
                 {
                     GD.PrintErr($"[smoke] page={page} root is not a Control");
+                    _smokeFailures.Add($"{page}(not-a-control)");
                     continue;
                 }
 
                 if (ShellUi.FailureCount != failuresBefore)
                 {
                     GD.PrintErr($"[smoke] page={page} failed at {ShellUi.LastFailureWhere}");
+                    _smokeFailures.Add($"{page}({ShellUi.LastFailureWhere})");
                     continue;
                 }
 
@@ -288,10 +292,13 @@ public partial class IosBoot : Control
             catch (Exception error)
             {
                 GD.PrintErr($"[smoke] page={page} threw {error.GetType().Name}: {error.Message}");
+                _smokeFailures.Add($"{page}({error.GetType().Name})");
             }
         }
 
-        GD.Print($"[smoke] pages={_smokePages}/{pages.Length}");
+        // One line names how many pages ran and which ones did not: a flaky run must say whose fault it is.
+        GD.Print($"[smoke] pages={_smokePages}/{pages.Length} failed="
+                 + (_smokeFailures.Count == 0 ? "none" : string.Join(",", _smokeFailures)));
         // Measurement happens after the layout has settled (see _Process); the run ends there.
         _smokeFrames = 0;
     }

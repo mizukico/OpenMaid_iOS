@@ -156,11 +156,17 @@ page changes, exceptions) and shows the path and size on the **status page** (St
 * the last 40 log lines, selectable;
 * [Copy summary], [Copy log path], [Share log], [Refresh].
 
-Case G triggers a failure through ShellUi.ShowFatal: the ASCII error page must appear, the log must contain
-[fatal] at=<where> plus the facts and the stack, and the log path must be printed (the error page shows
-log: <path>), so a black screen still leaves a screenshottable trail.
+Case G triggers a failure through `ShellUi.ShowFatal`: the ASCII error page must appear, the log must contain
+`[fatal] at=<where>` plus the facts and the stack, and the log path must be printed (the error page shows
+`log: <path>`), so a black screen still leaves a screenshottable trail.
 
-## Assertions (118 in the current run)
+**Determinism (why G cannot be flaky):** the status page prints `[status] ready fields=N`, the summary and the log path
+*after* gathering the facts and *before* building any UI, so the evidence does not depend on the page's chrome; the
+fact-gather is guarded per call (a failed viewport read becomes `0x0`, a failed log creation falls back from
+`Documents/OpenMaidLogs` to `user://OpenMaidLogs` with one warning); and every case asserts
+`[smoke] pages=6/6 failed=none`, so a failing page is named in the log instead of surfacing as missing lines.
+
+## Assertions (125 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
 2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.

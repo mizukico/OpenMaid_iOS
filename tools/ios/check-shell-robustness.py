@@ -310,7 +310,7 @@ class Checker:
         status = self.read(str(shell / "StatusScreen.cs"))
         self.check(
             "The status page prints the summary, the log path and its field count",
-            "[status] summary=" in status and "[status] log=" in status and "[status] fields=" in status,
+            "[status] summary=" in status and "[status] log=" in status and "[status] ready fields=" in status,
             "three evidence lines the gate asserts on",
         )
         self.check(
@@ -340,6 +340,23 @@ class Checker:
             'Name = "Content"' in boot and "new ScrollContainer" in boot
             and re.search(r'column\.AddChild\(new ImportPanel\(AfterImport\)\);\s*\n\s*layout\.AddChild\(Navigation\(\)\);', boot) is not None,
             "detail + import scroll; the nav row is the last child of the layout",
+        )
+
+        # 14. The status evidence must not depend on the page's chrome or on a writable Documents (#W200 determinism).
+        self.check(
+            "The status evidence is printed before the page's UI is built",
+            re.search(r"Report\(facts\);\s*\n\s*ShellUi\.Guard\(this, \"Status\._Ready\"", status) is not None,
+            "Report(facts) runs first; the UI build is guarded afterwards",
+        )
+        self.check(
+            "The run log falls back to user:// when Documents cannot be written",
+            "user://" in status_logic and "cannot write the log under" in status_logic,
+            "Start() tries Documents, then user://, and logs the failure",
+        )
+        self.check(
+            "The smoke's page line names which page failed",
+            'failed=' in boot and "_smokeFailures" in boot,
+            "[smoke] pages=N/6 failed=none|<page>(where)",
         )
 
         return self.report()

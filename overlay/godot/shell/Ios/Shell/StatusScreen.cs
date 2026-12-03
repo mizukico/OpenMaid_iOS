@@ -25,10 +25,37 @@ public partial class StatusScreen : Control
 
     public override void _Ready()
     {
-        ShellUi.Guard(this, "Status._Ready", Build);
+        // Evidence before chrome: the gate must learn the run's state even if the page's UI cannot be built, and the log
+        // is opened here too when the boot path did not get to it (idempotent). Nothing below is awaited.
+        ShellStatus.EnsureStarted(ShellPaths.DocumentsDirectory());
+        ShellFacts facts;
+        try
+        {
+            facts = ShellStatus.Facts(this, PagesState());
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr($"[status] facts failed: {error.GetType().Name}: {error.Message}");
+            GD.Print("[status] ready fields=0");
+            GD.Print("[status] summary=unavailable");
+            GD.Print("[status] log=unavailable bytes=0");
+            return;
+        }
+
+        Report(facts);
+        ShellUi.Guard(this, "Status._Ready", () => Build(facts));
     }
 
-    private void Build()
+    /// <summary>The three evidence lines the gate asserts on (and the same values the page shows).</summary>
+    /// <param name="facts">The run's facts.</param>
+    private static void Report(ShellFacts facts)
+    {
+        GD.Print($"[status] ready fields={ShellReport.PageLines(facts).Count}");
+        GD.Print($"[status] summary={ShellReport.Summary(facts)}");
+        GD.Print($"[status] log={facts.LogPath} bytes={facts.LogBytes}");
+    }
+
+    private void Build(ShellFacts facts)
     {
         ShellUi.AddBackground(this);
         VBoxContainer layout = ShellUi.AddScrollingLayout(this);
@@ -75,26 +102,27 @@ public partial class StatusScreen : Control
         layout.AddChild(_lines);
 
         ShellUi.StyleAll(this);
-        Refresh();
+        Show(facts);
     }
 
-    /// <summary>Re-reads the facts and the log tail; also the smoke's evidence line.</summary>
+    /// <summary>Re-reads the facts and redraws (the [Refresh] button).</summary>
     private void Refresh()
     {
         ShellFacts facts = ShellStatus.Facts(this, PagesState());
-        string summary = ShellReport.Summary(facts);
-        _summary.Text = summary;
+        Report(facts);
+        Show(facts);
+    }
+
+    /// <summary>Renders one set of facts; never gathers on its own.</summary>
+    private void Show(ShellFacts facts)
+    {
+        _summary.Text = ShellReport.Summary(facts);
         _selfCheck.Text = ShellSelfCheck.Line("status", $"games={facts.GamesCount} log={facts.LogBytes}");
         _state.Text = $"日志：{facts.LogPath}（{facts.LogBytes} 字节）";
         _body.Text = string.Join('\n', ShellReport.PageLines(facts));
 
         string[] tail = ShellStatus.Log?.Tail(40).ToArray() ?? [];
         _lines.Text = tail.Length == 0 ? "(no log lines yet)" : string.Join('\n', tail);
-
-        // The gate reads these three lines: the summary shape, the log path and size, and how many fields were printed.
-        GD.Print($"[status] summary={summary}");
-        GD.Print($"[status] log={facts.LogPath} bytes={facts.LogBytes}");
-        GD.Print($"[status] fields={ShellReport.PageLines(facts).Count}");
     }
 
     /// <summary>How many of the shipped pages this package carries, e.g. <c>4/4 ok</c>.</summary>
