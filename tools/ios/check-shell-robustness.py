@@ -335,6 +335,12 @@ class Checker:
             'res://Status.tscn' in self.read(str(shell / "SettingsScreen.cs")),
             "[Status] button in settings",
         )
+        self.check(
+            "The boot navigation is pinned outside the scrolling column",
+            'Name = "Content"' in boot and "new ScrollContainer" in boot
+            and re.search(r'column\.AddChild\(new ImportPanel\(AfterImport\)\);\s*\n\s*layout\.AddChild\(Navigation\(\)\);', boot) is not None,
+            "detail + import scroll; the nav row is the last child of the layout",
+        )
 
         return self.report()
 

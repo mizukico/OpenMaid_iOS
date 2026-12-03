@@ -122,6 +122,12 @@ ratio of the logical viewport to the screen; a platform that reports nothing yie
 page's column is inset by that (`ShellUi.AddLayout`), and the settings page scrolls inside it
 (`ShellUi.AddScrollingLayout`) because its rows do not fit a 390-unit-tall screen.
 
+The boot page's **navigation is pinned**: the detail and the import panel live in a `ScrollContainer` (`Content`), and
+the `Navigation` row is the layout's last child — so its bottom is the layout's bottom (`viewport − margin − inset`)
+whatever the content height or font metrics are. Before this split, a slightly taller content (the bundled Noto Sans SC's
+metrics) pushed the row 3 units past the inset at 844×390; the gate caught it, and the split removes the whole class of
+failure instead of tuning a number.
+
 The smoke instantiates the boot scene and the four pages inside a `SubViewport` of the requested logical size (the
 headless window has no size of its own), lets the containers settle, and prints one line per page:
 

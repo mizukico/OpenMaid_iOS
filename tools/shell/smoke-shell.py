@@ -211,6 +211,11 @@ class Smoke:
 
         if case.logical_size:
             arguments.append(f"--logical-size={case.logical_size}")
+            # When the build injected the font, the layout cases run with it: its metrics are what pushed the nav past
+            # the inset on the device, so the gate must measure that font when it is there (and still pass without it).
+            available_font = next((candidate for candidate in DEFAULT_FONTS if candidate.is_file()), None)
+            if available_font is not None:
+                arguments.append(f"--font-file={available_font}")
         if case.safe_area:
             arguments.append(f"--safe-area={case.safe_area}")
 
