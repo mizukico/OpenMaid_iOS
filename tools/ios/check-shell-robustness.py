@@ -377,12 +377,40 @@ class Checker:
             and "[fatal] log=" in status_logic,
             "Start() creates the log; RecordFailure() writes facts, stack and path",
         )
+        bundle_path = self.read("platform/ios/Ome.Platform.Ios/AppBundlePath.cs")
         self.check(
             "The bundle id falls back to the .app name and says what was missing",
             "AppBundlePath.Resolve(" in status_logic and "AppBundlePath.Unknown" in status_logic
-            and "FromBundleName" in self.read("platform/ios/Ome.Platform.Ios/AppBundlePath.cs")
-            and "no Info.plist next to the executable" in self.read("platform/ios/Ome.Platform.Ios/AppBundlePath.cs"),
+            and "FromBundleName" in bundle_path
+            and "no Info.plist next to the executable" in bundle_path,
             "platform AppBundlePath: bundle root → plist → bundle name → an honest 'unknown (…)'",
+        )
+
+        # 16. The shell hands its resolved root to the engine's startup (#W225).
+        handoff = self.read("platform/ios/Ome.Platform.Ios/GameLaunchHandoff.cs")
+        host = self.read("platform/ios/Host/IosHost.cs")
+        self.check(
+            "The shell's root reaches the engine's startup resolution",
+            "public static bool HandOver(" in handoff
+            and "GameLaunchHandoff.HandOver(" in self.read(str(shell / "EngineHandover.cs"))
+            and "GameLaunchHandoff.GameRoot" in host
+            and host.index("GameLaunchHandoff.GameRoot") < host.index(
+                "ArgumentValue(commandLine, IosLaunchPlan.GameRootOption)"),
+            "host: shellRoot = GameLaunchHandoff.GameRoot ?? --game-root (the root the shell chose wins)",
+        )
+        self.check(
+            "Both shell routes hand the root over, with one log line",
+            "EngineHandover.Plan(gameRoot, GameLaunchSource.Boot" in boot
+            and "EngineHandover.Plan(entry.Directory, GameLaunchSource.Library" in self.read(
+                str(shell / "GameLibraryScreen.cs"))
+            and "[engine] launch root=" in self.read(str(shell / "EngineHandover.cs")),
+            "boot page and [Enter] both plan the hand-off; EngineHandover logs [engine] launch root=… source=…",
+        )
+        self.check(
+            "The gate proves the hand-off, the nested form and the refusal",
+            'handover="library"' in smoke and 'handover="boot"' in smoke
+            and "game_link_depth=1" in smoke and "def check_handover(" in smoke,
+            "cases I/J/K + check_handover: source=shell-arg, the inner root, and nothing handed over when unusable",
         )
         self.check(
             "The fatal page shows the log path",

@@ -234,7 +234,10 @@ public static class IosHost
         IosPlatform platform = Platform ?? Start();
 
         string gamesFolder = platform.Layout.Folder(SandboxFolder.Games);
-        string? shellRoot = ArgumentValue(commandLine, IosLaunchPlan.GameRootOption);
+        // The shell runs in this process and hands its resolved root over here (#W225): a running process cannot rewrite
+        // its own command line, so the shell's choice takes exactly the place the --game-root argument would have.
+        string? shellRoot = GameLaunchHandoff.GameRoot
+                            ?? ArgumentValue(commandLine, IosLaunchPlan.GameRootOption);
         string? requested = gameId is { Length: > 0 } named ? named : GameIdFrom(commandLine);
 
         StartupDecision decision = StartupResolver.Resolve(
@@ -242,6 +245,11 @@ public static class IosHost
 
         // The line a device report reads first: which root the port believed in, how many installs it saw, what it chose and
         // where that came from. It sits beside the decision's own tokens so "engine looked in the wrong place" is one grep.
+        if (GameLaunchHandoff.Pending is { } handoff)
+        {
+            platform.Log.Info("startup", $"handoff root={handoff.GameRoot} source={handoff.SourceName}");
+        }
+
         platform.Log.Write(decision.CanStart ? LogLevel.Info : LogLevel.Warning, "startup",
                            $"root={gamesFolder} games={decision.GamesCount} chosen={decision.Root ?? "<none>"} "
                            + $"source={decision.Source}");
