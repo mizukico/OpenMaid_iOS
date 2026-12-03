@@ -30,6 +30,11 @@
     <!-- 3. FFmpeg: a static archive in the app image instead of a file search. -->
     <Compile Include="$(OmeUpstreamEngineDir)Ome.Engine.Frontend\FfmpegLibraryBinding.cs"
              Link="Patched\Frontend\FfmpegLibraryBinding.cs" />
+    <!-- 4. Text: the loose layer's strings are GBK, the archive's stay CP932 (W235 patch 0007). -->
+    <Compile Include="$(OmeUpstreamEngineDir)Ome.Engine\Sys4\Sys4StringCodec.cs"
+             Link="Patched\Sys4\Sys4StringCodec.cs" />
+    <Compile Include="$(OmeUpstreamEngineDir)Ome.Engine\Sys4\Sys4TextEncoding.cs"
+             Link="Patched\Sys4\Sys4TextEncoding.cs" />
   </ItemGroup>
 
   <ItemGroup>

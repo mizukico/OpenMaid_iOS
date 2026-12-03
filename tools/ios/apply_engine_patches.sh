@@ -14,6 +14,7 @@
 #   0004  FfmpegMovieNative              the shim is linked into the image, not opened from a file (blocker 3)
 #   0005  IWindowDevice, Main.ScreenMode one screen means no window work (blocker 2)
 #   0006  godot/OME.csproj               imports platform/ios/Ome.Ios.Native.props on iOS (blocker 3's link side)
+#   0007  engine Sys4 text               the loose layer's scripts are decoded as GBK, the archive's stay CP932 (W235)
 #
 # Idempotent: a patch that is already applied is reported and skipped, so a re-run after a partial failure is safe.
 set -euo pipefail
@@ -64,6 +65,8 @@ for patch in "${patches[@]}"; do
   if ! git -C "$upstream" apply --check "$patch" 2>/dev/null; then
     echo "error: $name does not apply to $upstream." >&2
     echo "       The checkout is probably not at the pinned commit, or a local edit conflicts with the patch." >&2
+    # Print the refusing hunk: a silent "Skipped patch" once dropped 0003-0006 without anyone noticing.
+    git -C "$upstream" apply --check -v "$patch" 2>&1 | sed 's/^/       /' >&2 || true
     exit 1
   fi
   git -C "$upstream" apply "$patch"
