@@ -29,6 +29,7 @@ Cases:
      the wrapped title keeps the row's width, [Enter] intersects no label, nothing is clipped
   J. a package nested one folder deeper: the shell hands the engine the inner root (source=shell-arg)
   K. the boot route (--game-root): the same hand-off, before the engine scene is attached
+  L. the single package: res://Main.tscn inside the app, no bridge yet, [Enter] starts it in-process
 
 Usage:
     py -3 tools/shell/smoke-shell.py                 # build + every case
@@ -67,6 +68,10 @@ FATAL = ("SCRIPT ERROR:", "Unhandled exception", "System.InvalidOperationExcepti
 
 #: Godot prints engine errors with this prefix; the shell must produce none.
 ERROR_PREFIX = "ERROR:"
+
+#: A bare "engine" scene for the single-package case (#W228). The shell-only project cannot carry the real Main.tscn, and
+#: what that case proves is the shell's decision and its log lines, not the engine itself.
+FAKE_ENGINE_SCENE = '[gd_scene format=3]\n\n[node name="Main" type="Control"]\n'
 
 #: The lines the gate may waive — each only when the same run's probe reproduced **that** pattern. Both are symptoms of
 #: the same thing on a runner with no usable font: Godot's default theme starts with an empty font path, the font fails
@@ -186,6 +191,10 @@ class Case:
     game_link_depth: int = 0
     #: Which route the case exercises for the shell → engine root hand-off (#W225): "library", "boot" or None.
     handover: str | None = None
+    #: Whether the run's project carries res://Main.tscn (the single package, #W228).
+    packaged_engine: bool = False
+    #: Whether the run triggers the library's [Enter] path (headless has no pointer).
+    enter: bool = False
 
 
 CASES = {
@@ -215,6 +224,10 @@ CASES = {
     # The boot route (#W225): the app is started with --game-root and goes straight to the engine.
     "K": Case("K: the boot route hands over the same root", logical_size="1565x720", safe_area="111,0,111,35.8",
               expect_guidance=False, card_geometry=True, handover="boot"),
+    # The single package (#W228): res://Main.tscn is inside the app, no launcher bridge exists yet, and the tap on
+    # [Enter] must start the engine in-process. app-v0.3.5 showed "引擎：未接入" and a tap that did nothing.
+    "L": Case("L: single package enters the engine on [Enter]", expect_guidance=False, card_geometry=True,
+              packaged_engine=True, enter=True),
 }
 
 
@@ -412,6 +425,13 @@ class Smoke:
                 # The boot route starts from the argument the build hands the app, so the case gives the same one.
                 arguments.append(f"--game-root={self.card_fixture_root}")
 
+        if case.enter:
+            arguments.append("--smoke-enter")
+
+        if case.packaged_engine:
+            # The single package: res://Main.tscn is inside the app before the player taps anything.
+            (self.run.shell / "Main.tscn").write_text(FAKE_ENGINE_SCENE, encoding="utf-8")
+
         if case.expect_import:
             junk = self.run.junk(key)
             junk.mkdir(parents=True, exist_ok=True)
@@ -438,8 +458,12 @@ class Smoke:
             completed = subprocess.run(arguments, cwd=str(self.run.shell), capture_output=True, text=True,
                                        encoding="utf-8", errors="replace", timeout=self.timeout)
         except subprocess.TimeoutExpired:
+            self.clear_engine_scene(case)
             self.check(f"{key} finished", False, f"timeout after {self.timeout}s")
             return
+
+        # The next case must not inherit this one's package shape.
+        self.clear_engine_scene(case)
 
         output = (completed.stdout or "") + (completed.stderr or "")
         lines = [line for line in output.splitlines() if line.strip()]
@@ -579,6 +603,9 @@ class Smoke:
         if case.handover:
             self.check_handover(key, lines, case)
 
+        # 6d. Where the engine is, and the single package's [Enter] (#W228).
+        self.check_enter(key, lines, case)
+
         # 7. The status page's evidence: the summary shape, the log file on disk, and the field count.
         self.check_status(key, lines)
 
@@ -661,6 +688,38 @@ class Smoke:
         self.check(f"{key} [Enter] never covers the card's text", overlaps == 0, card[:220])
         self.check(f"{key} the card's text is not clipped", clipped == 0, card[:220])
         self.check(f"{key} the card stays inside the safe area", "inside=1" in card and "ok=true" in card, card[:220])
+
+    def clear_engine_scene(self, case: Case) -> None:
+        """Removes the case's stand-in res://Main.tscn so the next case sees a shell-only package again (#W228)."""
+        if case.packaged_engine:
+            try:
+                (self.run.shell / "Main.tscn").unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def check_enter(self, key: str, lines: list[str], case: Case) -> None:
+        """Asserts the library's engine decision and — in the single package — the [Enter] start (#W228)."""
+        availability = next((line for line in lines if line.startswith("[library] engine-availability=")), "")
+        expected = "packaged" if case.packaged_engine else "missing"
+        self.check(f"{key} the library says where the engine is",
+                   f"engine-availability={expected}" in availability,
+                   availability or "no [library] engine-availability line")
+
+        attached = [line for line in lines if line.startswith("[engine] attach scene=")]
+        if not case.packaged_engine:
+            # Reverse: without res://Main.tscn nothing may pretend it can start the engine.
+            self.check(f"{key} nothing pretends to start an engine this package does not carry", not attached,
+                       attached[0][:200] if attached else "no [engine] attach line")
+            return
+
+        launched = next((line for line in lines
+                         if line.startswith("[engine] launch root=") and "source=library" in line), "")
+        entered = "[smoke] enter-result=activated" in "\n".join(lines)
+        started = any(line.startswith("[library] launch") and "status=Started" in line for line in lines)
+        self.check(f"{key} [Enter] hands the root over and attaches the engine scene",
+                   bool(launched) and bool(attached) and entered and started,
+                   (launched or "no launch line") + " | " + (attached[0] if attached else "no attach line")
+                   + f" | enter={entered} started={started}")
 
     def check_layout(self, key: str, output: str, lines: list[str], case: Case) -> None:
         """Asserts the smoke's layout lines: fixed chrome inside the safe area, the nav above the inset."""

@@ -401,10 +401,42 @@ class Checker:
         self.check(
             "Both shell routes hand the root over, with one log line",
             "EngineHandover.Plan(gameRoot, GameLaunchSource.Boot" in boot
-            and "EngineHandover.Plan(entry.Directory, GameLaunchSource.Library" in self.read(
-                str(shell / "GameLibraryScreen.cs"))
+            and "EngineHandover.Launcher(this)" in self.read(str(shell / "GameLibraryScreen.cs"))
+            and "GameLaunchSource.Library" in self.read(str(shell / "EngineHandover.cs"))
             and "[engine] launch root=" in self.read(str(shell / "EngineHandover.cs")),
-            "boot page and [Enter] both plan the hand-off; EngineHandover logs [engine] launch root=… source=…",
+            "boot page plans directly; [Enter] goes through EngineHandover.Launcher → Plan; one launch line",
+        )
+        # 17. "Can I play?" is a fact about the package, not about a bridge an already-running engine registered (#W228).
+        library_page = self.read(str(shell / "GameLibraryScreen.cs"))
+        settings_page = self.read(str(shell / "SettingsScreen.cs"))
+        self.check(
+            "The library judges the engine by what the package carries",
+            "bool packaged = EngineHandover.EngineShipped;" in library_page
+            and "引擎：已打进本包（进入时启动）" in library_page
+            and "IEngineLauncher? launcher = EngineHandover.EngineShipped" in library_page,
+            "availability = res://Main.tscn; the tap uses EngineHandover.Launcher, the bridge only as a fallback",
+        )
+        self.check(
+            "The settings page uses the same judgement",
+            "EngineHandover.EngineShipped" in settings_page and "已打进本包" in settings_page,
+            "settings: 已打进本包（… 进入时启动）instead of 未接入",
+        )
+        self.check(
+            "The gate proves the single package and the reverse",
+            "packaged_engine=True" in smoke and '"--smoke-enter"' in smoke and "def check_enter(" in smoke
+            and "FAKE_ENGINE_SCENE" in smoke,
+            "case L: a stand-in res://Main.tscn, [Enter] activated headlessly, status change; every other case asserts 'missing'",
+        )
+        # 18. The engine's own log gets the milestones (#W224): script, first opcode, first text.
+        diagnostics = self.read("overlay/godot/Ios/Diagnostics/Main.Diagnostics.cs")
+        prologue = self.read(str(shell / "PrologueWatch.cs"))
+        self.check(
+            "The engine log records the script, the first opcode and the first drawn sentence",
+            "EnableIosTextMilestone(" in diagnostics and "RecordFirstText(" in diagnostics
+            and "StringDrawn(" in diagnostics
+            and "RecordScriptLoaded(" in prologue and "RecordOpcode(" in prologue
+            and "RecordScriptLoaded" in host and "RecordFirstText" in host,
+            "text listener reports the first draw; the prologue watcher reports the script and its first executed step",
         )
         self.check(
             "The gate proves the hand-off, the nested form and the refusal",

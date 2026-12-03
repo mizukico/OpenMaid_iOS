@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Godot;
 using Ome.Platform.Ios;
 
@@ -28,6 +29,34 @@ internal static class EngineHandover
 
     /// <summary>Whether this package carries the engine.</summary>
     public static bool EngineShipped => ResourceLoader.Exists(EngineScenePath);
+
+    /// <summary>
+    /// The launcher the library uses when the engine is inside this package (#W228): the tap on <c>[Enter]</c> hands the
+    /// root over and instantiates <c>Main.tscn</c>, instead of waiting for a bridge that only an already-running engine
+    /// would have registered.
+    /// </summary>
+    /// <param name="page">The page that hands over (the library).</param>
+    /// <returns>A launcher that never throws; failures come back as a result.</returns>
+    public static IEngineLauncher Launcher(Control page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        return new InProcessLauncher(page);
+    }
+
+    private sealed class InProcessLauncher(Control page) : IEngineLauncher
+    {
+        public EngineLaunchResult Launch(string gameRoot)
+        {
+            if (!Plan(gameRoot, GameLaunchSource.Library, out string problem))
+            {
+                return EngineLaunchResult.Failed($"引擎没有启动：{problem}", problem);
+            }
+
+            return Attach(page, gameRoot)
+                ? EngineLaunchResult.Started($"引擎已启动：{Path.GetFileName(gameRoot)}")
+                : EngineLaunchResult.Failed("引擎场景没有载入，见错误页与日志。", "attach failed");
+        }
+    }
 
     /// <summary>Validates the root and records it for the engine, with the one line a device report greps.</summary>
     /// <param name="gameRoot">The resolved root: the layer that carries the catalog, not the folder the player copied.</param>
@@ -61,6 +90,7 @@ internal static class EngineHandover
             PackedScene? scene = GD.Load<PackedScene>(EngineScenePath);
             if (scene is null)
             {
+                GD.PrintErr($"[engine] attach failed scene={EngineScenePath} reason=the scene could not be loaded");
                 ShellUi.ShowFatal(page, "EngineHandover.Attach",
                     new InvalidOperationException($"{EngineScenePath} is present but could not be loaded"));
                 return false;
@@ -102,12 +132,13 @@ internal static class EngineHandover
             // The engine draws and handles input from here on; the shell must not eat either.
             page.MouseFilter = Control.MouseFilterEnum.Ignore;
             page.SetProcess(false);
-            GD.Print($"[engine] attached scene={EngineScenePath} root={gameRoot}");
-            ShellStatus.Note("engine", $"attached scene={EngineScenePath}");
+            GD.Print($"[engine] attach scene={EngineScenePath} root={gameRoot}");
+            ShellStatus.Note("engine", $"attach scene={EngineScenePath} root={gameRoot}");
             return true;
         }
         catch (Exception error)
         {
+            GD.PrintErr($"[engine] attach failed scene={EngineScenePath} reason={error.GetType().Name}: {error.Message}");
             ShellUi.ShowFatal(page, "EngineHandover.Attach", error);
             return false;
         }

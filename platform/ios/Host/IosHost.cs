@@ -30,6 +30,12 @@ public static class IosHost
     /// <summary>The platform layer for this process; null until <see cref="Start"/>, which the host calls once.</summary>
     public static IosPlatform Platform { get; private set; } = null!;
 
+    /// <summary>
+    /// The engine's own running log (<c>&lt;Documents&gt;/OpenMaidLogs/game-&lt;stamp&gt;.log</c>): a narrative of what the game did, one
+    /// file per launch. Null before <see cref="Start"/>; a failure to write it never stops the game.
+    /// </summary>
+    public static GameLog? Game { get; private set; }
+
     /// <summary>The diagnostics package; null until <see cref="Start"/>, or when the build disables it.</summary>
     public static DiagnosticsSession? Diagnostics { get; private set; }
 
@@ -56,6 +62,14 @@ public static class IosHost
         // Documents, which is the copy a user can drag out of the Files app.
         IosPlatform platform = IosPlatform.Create(environment, mirror: MirrorEverywhere);
         platform.Start();
+        // The engine's own running log: <Documents>/OpenMaidLogs/game-<stamp>.log, one per launch. It mirrors into the
+        // platform log (console + diagnostics) and, if Documents cannot be written, falls back to user://OpenMaidLogs.
+        Game ??= GameLog.Create(
+            Path.Combine(platform.Layout.DocumentsRoot, "OpenMaidLogs"),
+            GameLog.LevelFrom(OS.GetCmdlineUserArgs()),
+            mirror: (level, line) => platform.Log.Write(level, "game", line),
+            fallbackDirectory: ProjectSettings.GlobalizePath("user://OpenMaidLogs"));
+        Game.Info(GameLogComponent.Boot, $"engine host start documents={platform.Layout.DocumentsRoot}");
 
         // Which layout this is, with the evidence that decided it: the bundle location and its writability differ
         // between a system install and LiveContainer, and a support report must show which one it was.
@@ -217,6 +231,35 @@ public static class IosHost
     /// <summary>Takes a memory reading and prints the performance line when the interval allows.</summary>
     public static void SamplePerformance() => PerformanceReporter.Log(Platform!.Log);
 
+    /// <summary>A script was loaded (engine script path).</summary>
+    public static void RecordScriptLoaded(string script, int bytes) => Game?.ScriptLoaded(script, bytes);
+
+    /// <summary>An instruction of interest ran (the prologue's first text instruction).</summary>
+    public static void RecordOpcode(long opcode, long offset) => Game?.Opcode(opcode, offset);
+
+    /// <summary>The prologue's first sentence reached the screen.</summary>
+    public static void RecordFirstText(int chars, string sentence) => Game?.FirstText(chars, sentence);
+
+    /// <summary>A resource could not be read.</summary>
+    public static void RecordResourceFailed(string name, string kind, string reason) =>
+        Game?.ResourceFailed(name, kind, reason);
+
+    /// <summary>A movie could not play (the fallback's warning).</summary>
+    public static void RecordMediaUnavailable(string warning) => Game?.MediaUnavailable(warning);
+
+    /// <summary>A flush pass's sources and step count, for the log's <c>[flush]</c> lines.</summary>
+    public static void RecordFlush(IEnumerable<string> sources, int steps) => Game?.Flush(sources, steps);
+
+    /// <summary>Reads <c>work=</c> back out of a start line, for the scan line.</summary>
+    private static string? WorkOf(string logLine)
+    {
+        int index = logLine.IndexOf("work=", StringComparison.Ordinal);
+        if (index < 0) return null;
+        string rest = logLine[(index + "work=".Length)..];
+        int end = rest.IndexOf(' ');
+        return end < 0 ? rest : rest[..end];
+    }
+
     /// <summary>Records an assertion: logged, and a frame is requested so the scene is captured with it.</summary>
     public static void RecordAssertion(string message) => Diagnostics?.RecordAssertion(message);
 
@@ -254,6 +297,10 @@ public static class IosHost
                            $"root={gamesFolder} games={decision.GamesCount} chosen={decision.Root ?? "<none>"} "
                            + $"source={decision.Source}");
         platform.Log.Write(decision.CanStart ? LogLevel.Info : LogLevel.Warning, "startup", decision.LogLine);
+        Game?.Scan(gamesFolder, decision.GamesCount, decision.Root,
+                   decision.CanStart ? WorkOf(decision.LogLine) : null, decision.Source);
+        if (!decision.CanStart)
+            Game?.NoGame(decision.Detail, gamesFolder, "HOME");
         return decision;
     }
 
@@ -339,6 +386,8 @@ public static class IosHost
         if (Platform is not null) PerformanceReporter.Log(Platform.Log, force: true);
         Diagnostics?.Dispose();
         Diagnostics = null;
+        Game?.Dispose();
+        Game = null;
         Platform?.Log.Close();
         // Clear the state so a later Start() really starts again: keeping Platform non-null made Start() return early,
         // and the launcher then stayed unregistered for the rest of the process (the library's yellow state for ever).
