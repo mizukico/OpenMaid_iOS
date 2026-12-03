@@ -252,6 +252,9 @@ public partial class IosBoot : Control
         GD.Print(asciiGuidance
             ? $"[smoke] guidance=ascii text={ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory()).Replace('\n', ' ')}"
             : "[smoke] guidance=cjk");
+        // The guidance embeds the resolved Documents directory: the gate checks it is the same one the startup line names
+        // and that it is not the app bundle (the v0.2.3 device bug).
+        GD.Print($"[smoke] guidance-documents={ShellPaths.DocumentsDirectory()}");
         GD.Print($"[smoke] boot-page ok engine={(engineShipped ? "yes" : "no")} "
                  + $"data={(dataReady ? "root" : "none")} games={screen.Entries.Count}");
 

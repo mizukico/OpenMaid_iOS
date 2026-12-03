@@ -344,9 +344,9 @@ class Checker:
             "three evidence lines the gate asserts on",
         )
         self.check(
-            "The status page can copy the summary and the log path",
-            "ClipboardSet(" in status and "[Copy summary]" in status and "[Copy log path]" in status,
-            "clipboard actions",
+            "The status page can copy the summary (no copy-path button: the user vetoed it)",
+            "ClipboardSet(" in status and "[Copy summary]" in status and "[Copy log path]" not in status,
+            "copy summary only",
         )
         status_logic = self.read(str(shell / "ShellStatus.cs"))
         self.check(
@@ -429,6 +429,26 @@ class Checker:
             "The smoke's page line names which page failed",
             'failed=' in boot and "_smokeFailures" in boot,
             "[smoke] pages=N/6 failed=none|<page>(where)",
+        )
+
+        # 15. The Documents directory is the sandbox one (#W209): user:// only on iOS, never the .app bundle.
+        paths = self.read(str(shell / "ShellPaths.cs"))
+        self.check(
+            "The Documents directory never comes from GetSystemDir on iOS",
+            "OS.GetUserDataDir" in paths
+            and re.search(r'"iOS", StringComparison\.OrdinalIgnoreCase\)\s*\n?\s*\? null', paths) is not None,
+            "iOS: user-data only; the platform answer is skipped",
+        )
+        policy = self.read("platform/ios/Ome.Platform.Ios/DocumentsPathPolicy.cs")
+        self.check(
+            "A path inside an .app bundle is refused by segment",
+            "DocumentsPathPolicy.Resolve(" in paths and "IsInsideAppBundle" in policy and 'EndsWith(".app"' in policy,
+            "DocumentsPathPolicy refuses any *.app segment",
+        )
+        self.check(
+            "Startup prints the resolved Documents path and its source",
+            "[shell] documents=" in paths and "source=" in paths,
+            "[shell] documents=<path> source=override|user-data|fallback",
         )
 
         return self.report()

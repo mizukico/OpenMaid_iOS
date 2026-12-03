@@ -406,6 +406,21 @@ class Smoke:
             self.check(f"{key} Games folder exists at startup", games_path.is_dir(),
                        f"{games_path.name} ({match.group(2)}) at {games_path}")
 
+        # 4d. The Documents directory is the sandbox one, never the app bundle, and the guidance names the same path.
+        documents_line = next((line for line in lines if line.startswith("[shell] documents=")), "")
+        documents_match = re.match(r"\[shell\] documents=(.+?) source=([\w-]+)$", documents_line)
+        guidance_documents = next(
+            (line.split("=", 1)[1] for line in lines if line.startswith("[smoke] guidance-documents=")), "")
+        if documents_match is None:
+            self.check(f"{key} Documents is not the app bundle", False, "no [shell] documents= line")
+        else:
+            documents, source = documents_match.group(1), documents_match.group(2)
+            in_bundle = re.search(r"[\\/][^\\/]*\.app([\\/]|$)", documents, re.IGNORECASE) is not None
+            self.check(f"{key} Documents is not the app bundle", not in_bundle,
+                       f"source={source} documents={documents}")
+            self.check(f"{key} the guidance names the same Documents directory", guidance_documents == documents,
+                       f"guidance-documents={guidance_documents or '<none>'}")
+
         if case.expect_import:
             rejected = "[smoke] import=rejected message=" in output
             message = next((line for line in lines if line.startswith("[smoke] import=rejected")), "no import result")

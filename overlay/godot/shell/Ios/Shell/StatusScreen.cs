@@ -74,7 +74,6 @@ public partial class StatusScreen : Control
         actions.AddThemeConstantOverride("v_separation", 6);
         layout.AddChild(actions);
         actions.AddChild(ShellUi.Button("[Copy summary]", "摘要", CopySummary));
-        actions.AddChild(ShellUi.Button("[Copy log path]", "日志路径", CopyLogPath));
         actions.AddChild(ShellUi.Button("[Share log]", "分享", ShareLog));
         actions.AddChild(ShellUi.Button("[Refresh]", "刷新", Refresh));
         actions.AddChild(ShellUi.Button("[Back]", "返回", () => GetTree().ChangeSceneToFile("res://IosBoot.tscn")));
@@ -151,19 +150,6 @@ public partial class StatusScreen : Control
         catch (Exception error)
         {
             _state.Text = $"复制失败（{error.GetType().Name}），请截图。";
-        }
-    }
-
-    private void CopyLogPath()
-    {
-        try
-        {
-            DisplayServer.ClipboardSet(ShellStatus.Log?.Path ?? "no log");
-            _state.Text = $"日志路径已复制：{ShellStatus.Log?.Path}";
-        }
-        catch (Exception error)
-        {
-            _state.Text = $"复制失败（{error.GetType().Name}）：{ShellStatus.Log?.Path}";
         }
     }
 

@@ -10,6 +10,16 @@ removed from the first screen and from Settings when the product decision change
 in". What remains is the code: [`GameImportPlanner`/`GameImporter`](../platform/ios/Ome.Platform.Ios/GameLibrary/GameImporter.cs)
 and the panel (`ImportPanel.cs`), which the headless smoke still exercises through `--import-source`.
 
+## Where `Documents` comes from
+
+The shell resolves its Documents directory once, at startup (`ShellPaths.DocumentsDirectory`, policy in
+`DocumentsPathPolicy`): the `--documents=` override (headless runs), then Godot's `user://` — the sandbox Documents
+folder on iOS — and only on a desktop host the platform's own answer. **On iOS the platform answer is never asked**:
+`OS.GetSystemDir(Documents)` returns the app bundle (`…/org.openmaid.ome.app`), which under LiveContainer is writable, so
+accepting it made the shell read and show the application folder (the v0.2.3 device bug). Any candidate inside an
+`*.app` segment is refused, and the startup line names the choice:
+`[shell] documents=<absolute path> source=override|user-data|fallback`.
+
 ## File names: matched without renaming anything
 
 The player copies the package on a Windows machine, so a name can arrive as `data1.alf` instead of `DATA1.ALF`. iOS file
