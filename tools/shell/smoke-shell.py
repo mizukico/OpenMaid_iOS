@@ -27,6 +27,8 @@ Cases:
   H. an arbitrary folder name in Games/ is listed (never skipped for its name)
   I. the phone's geometry (1565x720, insets 111/111/35.8) with one usable entry: the card fills its column,
      the wrapped title keeps the row's width, [Enter] intersects no label, nothing is clipped
+  J. a package nested one folder deeper: the shell hands the engine the inner root (source=shell-arg)
+  K. the boot route (--game-root): the same hand-off, before the engine scene is attached
 
 Usage:
     py -3 tools/shell/smoke-shell.py                 # build + every case
@@ -180,6 +182,10 @@ class Case:
     logical_size: str | None = None
     safe_area: str | None = None
     card_geometry: bool = False
+    #: How deep the game root sits under Games/ (0 = Games/<name>, 1 = Games/<package>/<name>).
+    game_link_depth: int = 0
+    #: Which route the case exercises for the shell → engine root hand-off (#W225): "library", "boot" or None.
+    handover: str | None = None
 
 
 CASES = {
@@ -194,12 +200,21 @@ CASES = {
     "F": Case("F: layout at 844x390 with a 24-unit bottom inset", logical_size="844x390", safe_area="0,0,0,24"),
     # The crash path: the ASCII error page must appear, the facts and stack must reach the run log, and the path shown.
     "G": Case("G: a triggered failure leaves a crash record", ["--smoke-fail=smoke.fail"], expect_fatal="smoke.fail"),
-    #  An arbitrarily named game folder already in Games/ (no header inside): the scan must count it, not skip it.
-    "H": Case("H: an arbitrary folder name in Games/ is listed", expect_unknown_folder=True, expect_guidance=False),
+    # An arbitrarily named game folder already in Games/ (no header inside): the scan must count it, not skip it, and
+    # its root must never be handed to the engine.
+    "H": Case("H: an arbitrary folder name in Games/ is listed", expect_unknown_folder=True, expect_guidance=False,
+              handover="library"),
     # The device geometry (#W213): iPhone 17 in landscape through LiveContainer — 1565x720 logical, notch and Home
     # indicator insets — with one usable entry in Games/, which is where the library card collapsed on the phone.
     "I": Case("I: device geometry 1565x720, one usable library card", logical_size="1565x720",
-              safe_area="111,0,111,35.8", expect_guidance=False, card_geometry=True),
+              safe_area="111,0,111,35.8", expect_guidance=False, card_geometry=True, handover="library"),
+    # The nested package form (#W225): Games/<any name>/<game>/SYSTEM4.BIN — the shell must hand the engine the *inner*
+    # layer (the one with the catalog), not the folder the player copied.
+    "J": Case("J: a package nested one level down hands over the inner root", expect_guidance=False,
+              card_geometry=True, game_link_depth=1, handover="library"),
+    # The boot route (#W225): the app is started with --game-root and goes straight to the engine.
+    "K": Case("K: the boot route hands over the same root", logical_size="1565x720", safe_area="111,0,111,35.8",
+              expect_guidance=False, card_geometry=True, handover="boot"),
 }
 
 
@@ -295,20 +310,27 @@ class Smoke:
         self.case_outputs: dict[str, list[str]] = {}
         #: What the card case put in Games/, printed with the run's evidence.
         self.card_fixture = ""
+        #: The game root the card case linked (None when this host has no game data).
+        self.card_fixture_root: Path | None = None
+        #: Whether the fixture is a real, usable install.
+        self.card_fixture_usable = False
 
     def check(self, name: str, ok: bool, evidence: str) -> None:
         self.results.append((name, bool(ok), evidence))
 
-    def prepare_card_fixture(self, documents: Path) -> None:
-        """Puts one game under ``Games/`` for the card case (#W213).
+    def prepare_card_fixture(self, documents: Path, depth: int = 0) -> None:
+        """Puts one game under ``Games/`` for the card and hand-off cases (#W213, #W225).
 
         The real data directory is linked, not copied and not modified (read-only usage, exactly as a device would read
-        it), so the card is a *usable* entry with the real fingerprint. Without the data on this host the case still runs:
-        an arbitrary folder builds a card too — the geometry under test is the card's, not the validator's.
+        it), so the entry is a *usable* one with the real fingerprint. ``depth=1`` builds the nested package form
+        (``Games/<package>/<game>/SYSTEM4.BIN``), which is what the hand-off must resolve to the inner layer. Without the
+        data on this host the case still runs: an arbitrary folder builds a card too, and the hand-off then has nothing
+        usable to hand over — which the case asserts as well.
         """
         games = documents / "Games"
         games.mkdir(parents=True, exist_ok=True)
-        link = games / "真机几何"
+        link = games / "真机几何" if depth == 0 else games / "我的包" / "創刻の脉动"
+        link.parent.mkdir(parents=True, exist_ok=True)
         source = Path(os.environ.get("OME_GAME_DATA", r"F:\download\CKDDM"))
         made = False
         if source.is_dir():
@@ -328,8 +350,37 @@ class Smoke:
             link.mkdir(parents=True, exist_ok=True)
             (link / "foo.exe").write_text("not a game header", encoding="utf-8")
 
+        self.card_fixture_root = link if made else None
+        self.card_fixture_usable = made
         self.card_fixture = f"{link} -> {source if made else 'synthetic (no game data on this host)'}"
         print(f"  card fixture: {self.card_fixture}")
+
+    def check_handover(self, key: str, lines: list[str], case: Case) -> None:
+        """Asserts the shell hands the engine the resolved root, and the engine's resolver takes it (#W225)."""
+        planned = next((line for line in lines if line.startswith("[smoke] handover route=")), "")
+        decision = next((line for line in lines if line.startswith("[smoke] handover decision")), "")
+        launch = next((line for line in lines if line.startswith("[engine] launch root=")), "")
+
+        def field(line: str, name: str) -> str:
+            match = re.search(rf"{name}=(\S+)", line)
+            return match.group(1) if match else ""
+
+        if self.card_fixture_usable and self.card_fixture_root is not None:
+            root = str(self.card_fixture_root)
+            self.check(f"{key} the shell logs the root it hands over",
+                       bool(launch) and field(launch, "root").lower() == root.lower()
+                       and field(launch, "source") == case.handover,
+                       launch or "no [engine] launch line")
+            self.check(f"{key} the engine's resolver takes the shell's root",
+                       field(decision, "chosen").lower() == root.lower()
+                       and field(decision, "source") == "shell-arg" and "can-start=yes" in decision,
+                       decision or "no handover decision line")
+        else:
+            # No real data on this host: the fixture has no catalog, so nothing may be handed over and the engine
+            # stays on its guidance screen instead of starting on a folder it cannot use.
+            self.check(f"{key} an unusable folder is never handed over",
+                       "planned=no" in planned and not launch and "can-start=no" in decision,
+                       planned or "no handover line")
 
     def run_case(self, key: str) -> None:
         case = CASES[key]
@@ -353,7 +404,13 @@ class Smoke:
             (unknown / 'foo.exe').write_text('not a game header', encoding='utf-8')
 
         if case.card_geometry:
-            self.prepare_card_fixture(documents)
+            self.prepare_card_fixture(documents, case.game_link_depth)
+
+        if case.handover:
+            arguments.append(f"--smoke-handover={case.handover}")
+            if case.handover == "boot" and self.card_fixture_root is not None:
+                # The boot route starts from the argument the build hands the app, so the case gives the same one.
+                arguments.append(f"--game-root={self.card_fixture_root}")
 
         if case.expect_import:
             junk = self.run.junk(key)
@@ -517,6 +574,10 @@ class Smoke:
         # 6b. The library card at the device geometry (#W213).
         if case.card_geometry:
             self.check_cards(key, lines)
+
+        # 6c. The shell hands the engine's startup the root it resolved (#W225).
+        if case.handover:
+            self.check_handover(key, lines, case)
 
         # 7. The status page's evidence: the summary shape, the log file on disk, and the field count.
         self.check_status(key, lines)
@@ -785,7 +846,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
-    parser.add_argument("--case", default="ABCDEFGHI", help="which cases to run, e.g. A or BC")
+    parser.add_argument("--case", default="ABCDEFGHIJK", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--no-probe", action="store_true",

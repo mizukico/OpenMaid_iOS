@@ -113,9 +113,9 @@ public partial class IosBoot : Control
         ShellSelfCheck.Refresh(_selfCheck, "boot",
             $"engine={(engineShipped ? "yes" : "no")} data={(dataReady ? "root" : "none")} games={screen.Entries.Count}");
 
-        if (engineShipped && dataReady)
+        if (engineShipped && dataReady && EngineHandover.Plan(gameRoot, GameLaunchSource.Boot, out _))
         {
-            StartEngine(gameRoot!);
+            EngineHandover.Attach(this, gameRoot!);
             return;
         }
 
@@ -276,6 +276,13 @@ public partial class IosBoot : Control
         GD.Print($"[smoke] import-entry={(importEntry ? "present" : "absent")}");
         GD.Print($"[smoke] rescan-entry={(rescanEntry ? "present" : "missing")}");
         SmokeImport();
+
+        // The shell → engine root hand-off (#W225): run the real library scan, the real hand-off and the engine's real
+        // startup resolution, and print what the engine's own log will say.
+        if (FlagValue("--smoke-handover") is { Length: > 0 } route)
+        {
+            SmokeHandover(route, screen);
+        }
 
         // The pages are instantiated inside the smoke container: the real tree by default, or a fixed-size SubViewport
         // when the run asks for a logical canvas (`--logical-size`), which is how a short phone screen is exercised on a
@@ -712,48 +719,31 @@ public partial class IosBoot : Control
         }
     }
 
-    /// <summary>Instantiates the engine scene as a child and hides the shell's own UI.</summary>
-    /// <param name="gameRoot">The accepted game directory (the engine's <c>--game-root</c>).</param>
-    private void StartEngine(string gameRoot)
+    /// <summary>
+    /// The shell → engine hand-off as the smoke proves it (#W225): the real library scan picks the usable entry, the real
+    /// hand-off records its root, and the engine's own resolver decides on it — the same call the engine's startup makes,
+    /// with the root coming from the hand-off slot instead of the command line.
+    /// </summary>
+    /// <param name="route"><c>library</c> (the card's [Enter]) or <c>boot</c> (started with <c>--game-root</c>).</param>
+    /// <param name="screen">The scan the boot page already ran.</param>
+    private void SmokeHandover(string route, LibraryScreenModel screen)
     {
-        try
-        {
-            PackedScene? scene = GD.Load<PackedScene>(EngineScenePath);
-            if (scene == null)
-            {
-                _status.Text = Say("引擎主场景无法载入", "SHELL FAILED: engine scene could not be loaded");
-                _detail.Text = $"{EngineScenePath} 存在但载入失败：查看 logcat/Console 里的 Godot 错误。";
-                return;
-            }
+        GameLibraryEntry? usable = screen.Entries.FirstOrDefault(entry => entry.Ok);
+        bool boot = string.Equals(route, "boot", StringComparison.OrdinalIgnoreCase);
+        string? candidate = (boot ? ArgumentValue(OS.GetCmdlineUserArgs(), "--game-root") : null)
+                            ?? usable?.Directory;
+        bool planned = candidate is { Length: > 0 }
+                       && EngineHandover.Plan(candidate, boot ? GameLaunchSource.Boot : GameLaunchSource.Library,
+                                              out string problem);
+        GD.Print($"[smoke] handover route={route} planned={(planned ? "yes" : "no")} "
+                 + $"root={GameLaunchHandoff.GameRoot ?? "<none>"}");
 
-            Node engine = scene.Instantiate();
-            AddChild(engine);
-#if OME_IOS_PLATFORM
-            if (engine is Main main)
-            {
-                Ome.Ios.Diagnostics.IosDiagnosticsBootstrap.TryEnable(main);
-
-                // The picture budget follows the work's identity: 《创刻的脉动》 may decode up to 2048×1152 unchanged,
-                // while 《魔导巧壳》 ships 2000×2000 pictures, so one constant cannot serve both.
-                Ome.Platform.Ios.Media.ImageProfile profile = GameTitleProfile.ApplyRoot(gameRoot);
-                GD.Print($"[prologue] picture-profile={profile.Name} max-pixels={profile.MaxPixels} max-edge={profile.MaxLongEdge}");
-
-                // The prologue's six checkpoints: the shell measures the data-side beats and watches the VM's public
-                // trace state for the script entry, the picture loads and the first draw.
-                main.AddChild(new PrologueWatch(main, gameRoot));
-            }
-#endif
-            GetNode<Control>("Layout").Visible = false;
-            GetNode<ColorRect>("Background").Visible = false;
-            // The engine draws and handles input from here on; the shell must not eat either.
-            MouseFilter = MouseFilterEnum.Ignore;
-            SetProcess(false);
-            _status.Text = "引擎已启动";
-        }
-        catch (Exception error)
-        {
-            ShellUi.ShowFatal(this, "IosBoot.StartEngine", error);
-        }
+        // Five seconds of the engine's own decision, without starting it: the same resolver, the same inputs.
+        string gamesFolder = GameLibrary.GamesRoot(ShellPaths.DocumentsDirectory());
+        StartupDecision decision = StartupResolver.Resolve(
+            gamesFolder, GameLaunchHandoff.GameRoot, null, _ => gamesFolder, null);
+        GD.Print($"[smoke] handover decision chosen={decision.Root ?? "<none>"} source={decision.Source} "
+                 + $"can-start={(decision.CanStart ? "yes" : "no")} detail={decision.Detail}");
     }
 
     /// <summary>The value of a <c>--flag=value</c> argument (the form the smoke switches use), or null.</summary>
