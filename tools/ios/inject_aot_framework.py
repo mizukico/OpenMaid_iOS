@@ -26,6 +26,24 @@ import sys
 
 FRAMEWORK = "OME_aot.xcframework"
 LIBRARY = "OME.dylib"
+NAME = "OME"                     # the framework/binary name inside the xcframework, as Godot's own build
+
+FRAMEWORK_INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>%s</string>
+	<key>CFBundleIdentifier</key><string>org.openmaid.ome.OME</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>%s</string>
+	<key>CFBundlePackageType</key><string>FMWK</string>
+	<key>CFBundleShortVersionString</key><string>0.3.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>MinimumOSVersion</key><string>27.0</string>
+</dict>
+</plist>
+"""
 
 OBJECT_HEADER = r"\n\t+([0-9A-F]{24})(?: /\* [^*]*\*/)? = \{"
 PHASE_BLOCK = r"\n\t+%s(?: /\* [^*]*\*/)? = \{\n\t+isa = PBX[A-Za-z]+;(.*?)\n\t+\};"
@@ -82,7 +100,24 @@ def main(argv: list[str]) -> int:
         return 1
     xcframework = os.path.join(source_root, FRAMEWORK)
     if not os.path.isdir(xcframework):
-        result = subprocess.run(["xcodebuild", "-create-xcframework", "-library", library,
+        # The slice must be a *framework*, not a bare dylib: `-create-xcframework -library` produces a
+        # library slice, and Xcode then links it but never copies it into the bundle (run 47049478071:
+        # the app came out with no Frameworks directory at all). Godot's own aot xcframework holds
+        # OME.framework/OME, so the same shape is built here.
+        framework_dir = os.path.join(os.path.dirname(publish_dir), "OME.framework")
+        os.makedirs(os.path.join(framework_dir, "Headers"), exist_ok=True)
+        executable = os.path.join(framework_dir, NAME)
+        with open(library, "rb") as src, open(executable, "wb") as dst:
+            dst.write(src.read())
+        os.chmod(executable, 0o755)
+        installed = subprocess.run(["install_name_tool", "-id", f"@rpath/{NAME}.framework/{NAME}", executable],
+                                   capture_output=True, text=True)
+        if installed.returncode != 0:
+            print(installed.stderr.strip(), file=sys.stderr)
+            print("warning: install_name_tool could not set the framework id", file=sys.stderr)
+        with open(os.path.join(framework_dir, "Info.plist"), "w", encoding="utf-8", newline="\n") as plist:
+            plist.write(FRAMEWORK_INFO_PLIST % NAME)
+        result = subprocess.run(["xcodebuild", "-create-xcframework", "-framework", framework_dir,
                                  "-output", xcframework], capture_output=True, text=True)
         print((result.stdout or result.stderr).strip())
         if result.returncode != 0:
@@ -90,6 +125,13 @@ def main(argv: list[str]) -> int:
             return 1
     slices = sorted(os.listdir(xcframework))
     print(f"xcframework: {xcframework} ({slices})")
+    device_slice = os.path.join(xcframework, "ios-arm64", f"{NAME}.framework")
+    if not os.path.isdir(device_slice):
+        print(f"error: {xcframework} has no ios-arm64/{NAME}.framework slice: "
+              f"{os.listdir(os.path.join(xcframework, 'ios-arm64')) if os.path.isdir(os.path.join(xcframework, 'ios-arm64')) else 'none'}",
+              file=sys.stderr)
+        return 1
+    print(f"device slice: {device_slice} ({sorted(os.listdir(device_slice))})")
 
     # --- the app target: its name, its Frameworks phase and its Embed Frameworks copy phase ----------
     targets = []

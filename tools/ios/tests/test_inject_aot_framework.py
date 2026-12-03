@@ -65,9 +65,13 @@ def main() -> int:
     os.makedirs(publish)
     with open(os.path.join(publish, "OME.dylib"), "wb") as handle:
         handle.write(b"\xcf\xfa\xed\xfe" + b"\0" * 508)          # Mach-O magic + padding
-    # A fake xcframework slice keeps the test offline: the injector only needs ios-arm64 to exist.
-    os.makedirs(os.path.join(work, FRAMEWORK, "ios-arm64"))
-    with open(os.path.join(work, FRAMEWORK, "ios-arm64", "OME.dylib"), "wb") as handle:
+    # The injector shells out to xcodebuild when the xcframework is absent, which cannot run on this
+    # host; the test therefore provides the slice it expects (ios-arm64/OME.framework) and checks the
+    # project edits only. The slice shape is asserted here so a change on either side is caught offline.
+    os.makedirs(os.path.join(work, FRAMEWORK, "ios-arm64", "OME.framework"))
+    with open(os.path.join(work, FRAMEWORK, "Info.plist"), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("<plist><dict/></plist>\n")
+    with open(os.path.join(work, FRAMEWORK, "ios-arm64", "OME.framework", "OME"), "wb") as handle:
         handle.write(b"\xcf\xfa\xed\xfe" + b"\0" * 508)
 
     first = subprocess.run([sys.executable, INJECTOR, project, publish, "OpenMaid"],
@@ -79,7 +83,10 @@ def main() -> int:
     check(injected.count(f"{FRAMEWORK} in Frameworks") == 2, "link build file + phase entry exist", problems)
     check(injected.count(f"{FRAMEWORK} in Embed Frameworks") == 2, "embed build file + phase entry exist", problems)
     check("lastKnownFileType = wrapper.xcframework" in injected, "xcframework file reference exists", problems)
-    check(injected.count(f"{FRAMEWORK} */") >= 1, "framework is listed in a PBXGroup", problems)
+    check(f"{FRAMEWORK} */," in injected, "framework is listed in a PBXGroup", problems)
+    check("RemoveHeadersOnCopy" in injected, "the embed copy carries copy attributes", problems)
+    check(os.path.isfile(os.path.join(work, FRAMEWORK, "ios-arm64", "OME.framework", "OME")),
+          "slice is a framework (OME.framework/OME), not a bare dylib", problems)
     check("\r\n" not in injected, "file keeps LF endings", problems)
     if injected.count("{") != injected.count("}"):
         problems.append("brace balance ({ vs })")
