@@ -44,6 +44,9 @@ internal static class ShellTheme
     /// <summary>Where a bundled font may sit, best (simplified Chinese, full coverage) first.</summary>
     private static readonly string[] BundledCandidates =
     [
+        // The single package puts the font beside the executable as well as in the pack: the exporter
+        // does not always pack a runtime-loaded file into the .pck, and on iOS the bundle path is a
+        // real file the OS can open. Try the pack first, then the bundle.
         "res://Assets/fonts/NotoSansSC-Regular.otf",
         "res://Assets/fonts/NotoSansJP-Regular.otf",
         "res://Assets/NotoSansSC-Regular.otf",
@@ -343,6 +346,19 @@ internal static class ShellTheme
             }
         }
 
+        // The single package also ships the font next to the executable, which is a plain file on
+        // device even when the exporter left it out of the .pck.
+        string besideExecutable = PathOfBundleFont();
+        if (besideExecutable.Length > 0)
+        {
+            Font? bundled = TryLoad(besideExecutable);
+            if (bundled is not null && SafeHasCjk(bundled))
+            {
+                source = besideExecutable;
+                return bundled;
+            }
+        }
+
         return null;
     }
 
@@ -411,6 +427,30 @@ internal static class ShellTheme
         }
     }
 
+
+    /// <summary>
+    /// The bundled font next to the executable, i.e. <c>&lt;App&gt;.app/Assets/fonts/NotoSansSC-Regular.otf</c>.
+    /// Empty when it is not there, so the candidate list stays a plain read on the pack.
+    /// </summary>
+    private static string PathOfBundleFont()
+    {
+        try
+        {
+            string basePath = OS.GetExecutablePath();
+            if (string.IsNullOrEmpty(basePath))
+            {
+                return string.Empty;
+            }
+
+            string directory = Path.GetDirectoryName(basePath) ?? string.Empty;
+            string candidate = Path.Combine(directory, "Assets", "fonts", "NotoSansSC-Regular.otf");
+            return File.Exists(candidate) ? candidate : string.Empty;
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
+    }
 
     private static Font? TryLoad(string path)
     {

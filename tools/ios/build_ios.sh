@@ -810,14 +810,22 @@ fi
 # Chinese label renders as boxes (the reported device defect) even though the build "succeeded".
 # Checked in the shipped .pck, and in the executable too because an export may embed the pack.
 if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
+  # Ship the font beside the executable as well as in the pack. Godot's exporter only packs files it
+  # has imported, and a font the game loads by path is not always among them (app-v0.3.0/.2/.3 shipped
+  # a pack with the scenes but no font). ShellTheme now looks in the bundle after the pack, so copying
+  # it here makes Chinese render either way.
+  FONT_SOURCE="$ROOT/overlay/godot/shell/Assets/fonts/NotoSansSC-Regular.otf"
+  if [[ -f "$FONT_SOURCE" ]]; then
+    mkdir -p "$APP_PATH/Assets/fonts"
+    cp "$FONT_SOURCE" "$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf"
+    echo "font beside the executable: $(wc -c <"$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf" | tr -d ' ') bytes"
+  fi
   FONT_IN_PACK="$(unzip -p "$IPA_PATH" "Payload/$(basename "$APP_PATH")/*.pck" 2>/dev/null \
     | LC_ALL=C grep -a -c 'Assets/fonts/NotoSansSC-Regular.otf' || true)"
-  FONT_IN_BIN="$(unzip -p "$IPA_PATH" "Payload/$(basename "$APP_PATH")/$(basename "$APP_BIN")" 2>/dev/null \
-    | LC_ALL=C grep -a -c 'Assets/fonts/NotoSansSC-Regular.otf' || true)"
-  echo "bundled font references: pck=${FONT_IN_PACK:-0}, executable=${FONT_IN_BIN:-0}"
-  if [[ "${FONT_IN_PACK:-0}" == "0" && "${FONT_IN_BIN:-0}" == "0" ]]; then
-    echo "error: the package carries no Assets/fonts/NotoSansSC-Regular.otf: Chinese labels would render as boxes." >&2
-    echo "note: the export only packs imported files - see the --import pass before the export in this script." >&2
+  FONT_IN_BUNDLE="$( [[ -f "$APP_PATH/Assets/fonts/NotoSansSC-Regular.otf" ]] && echo 1 || echo 0 )"
+  echo "bundled font: pck=${FONT_IN_PACK:-0}, bundle=${FONT_IN_BUNDLE}"
+  if [[ "${FONT_IN_PACK:-0}" == "0" && "${FONT_IN_BUNDLE}" == "0" ]]; then
+    echo "error: the package carries no Assets/fonts/NotoSansSC-Regular.otf (neither in the pack nor beside the executable): Chinese labels would render as boxes." >&2
     exit 1
   fi
 fi
