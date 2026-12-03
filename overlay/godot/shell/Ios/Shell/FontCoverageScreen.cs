@@ -30,6 +30,7 @@ public partial class FontCoverageScreen : Control
     {
         ShellUi.Guard(this, "FontCoverage._Ready", () =>
         {
+            ShellStatus.Note("page", "FontCoverage");
             BuildLayout();
             ShellUi.AddBackground(this);
             ShellSelfCheck.Add(this, "fonts");
@@ -40,10 +41,8 @@ public partial class FontCoverageScreen : Control
 
     private void BuildLayout()
     {
-        var layout = new VBoxContainer { Name = "Layout" };
-        layout.SetAnchorsPreset(LayoutPreset.FullRect);
+        VBoxContainer layout = ShellUi.AddLayout(this);
         layout.AddThemeConstantOverride("separation", 8);
-        AddChild(layout);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);

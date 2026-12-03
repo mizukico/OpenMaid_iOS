@@ -135,7 +135,7 @@ DEFAULT_FONTS = (
     REPO.parent / "artifacts/fonts/NotoSansSC-Regular.otf",
 )
 
-PAGES = ("boot", "library", "fonts", "preview", "settings")
+PAGES = ("boot", "library", "fonts", "preview", "settings", "status")
 
 
 @dataclass
@@ -146,6 +146,9 @@ class Case:
     expect_ascii_guidance: bool = False
     expect_font_family: bool = False
     expect_import: bool = False
+    expect_fatal: str | None = None
+    logical_size: str | None = None
+    safe_area: str | None = None
 
 
 CASES = {
@@ -154,7 +157,18 @@ CASES = {
               expect_ascii_guidance=True),
     "C": Case("C: explicit font file", [], expect_hint="ok", expect_font_family=True),
     "D": Case("D: import entry refuses a folder that is not game data", [], expect_import=True),
+    # The layout cases: a phone-shaped bottom inset (the Home indicator) at the project's logical size and on a short
+    # screen. Every page's column and rows must be inside the safe area, and the boot page's bottom navigation must end
+    # above the inset — the v0.2.3 device report (the nav row was cut off by the Home indicator).
+    "E": Case("E: layout at 1280x720 with a 24-unit bottom inset", logical_size="1280x720", safe_area="0,0,0,24"),
+    "F": Case("F: layout at 844x390 with a 24-unit bottom inset", logical_size="844x390", safe_area="0,0,0,24"),
+    # The crash path: the ASCII error page must appear, the same facts and stack must reach the run log, and the log
+    # path must be printed (the error page shows it).
+    "G": Case("G: a triggered failure leaves a crash record", ["--smoke-fail=smoke.fail"], expect_fatal="smoke.fail"),
 }
+
+#: The pages the layout measurement covers (the boot scene plus its four pages).
+LAYOUT_PAGES = ("IosBoot", "GameLibrary", "FontCoverage", "Preview", "Settings", "Status")
 
 
 class Smoke:
@@ -194,6 +208,11 @@ class Smoke:
             junk.mkdir(parents=True, exist_ok=True)
             (junk / "not-a-game.txt").write_text("not game data\n", encoding="utf-8")
             arguments.append(f"--import-source={junk}")
+
+        if case.logical_size:
+            arguments.append(f"--logical-size={case.logical_size}")
+        if case.safe_area:
+            arguments.append(f"--safe-area={case.safe_area}")
 
         try:
             # Godot writes UTF-8; decoding with the host locale (GBK on a Chinese Windows) would lose the run's
@@ -268,7 +287,8 @@ class Smoke:
         # 5. The font state the case asked for.
         hint_ok = any(f"hint={case.expect_hint}" in line for line in selfcheck)
         self.check(f"{key} hint={case.expect_hint}", hint_ok,
-                   next((line.strip() for line in selfcheck if f"hint={case.expect_hint}" in line), f"no hint={case.expect_hint}"))
+                   next((line for line in selfcheck if f"hint={case.expect_hint}" in line),
+                        f"no hint={case.expect_hint}"))
 
         if case.expect_ascii_guidance:
             ascii_guidance = "[smoke] guidance=ascii" in output and "NO CJK FONT" in output
@@ -288,6 +308,90 @@ class Smoke:
                            for line in selfcheck if "src=" in line), "")
             self.check(f"{key} font source is the given file", "NotoSans" in source or ".otf" in source,
                        f"src={source or '<none>'}")
+
+        # 6. The layout cases: every page inside the safe area, and the bottom navigation above the Home indicator.
+        if case.logical_size:
+            self.check_layout(key, output, lines, case)
+
+        # 7. The status page's evidence: the summary shape, the log file on disk, and the field count.
+        self.check_status(key, lines)
+
+        # 8. The crash path: the ASCII error page, the log record, and the path printed for the page.
+        if case.expect_fatal:
+            self.check_fatal(key, lines, case.expect_fatal)
+
+    def check_fatal(self, key: str, lines: list[str], where: str) -> None:
+        """Asserts that a triggered failure produced the error page, a log record and the log path."""
+        page_shown = any(line.startswith(f"[shell] BOOT FAILED at {where}") for line in lines) \
+                     or f"[shell] BOOT FAILED at {where}" in "\n".join(lines)
+        self.check(f"{key} the failure page appeared", page_shown, f"[shell] BOOT FAILED at {where}")
+
+        log_line = next((line for line in lines if line.startswith("[shell] fatal log=")), "")
+        log_path = Path(log_line.split("=", 1)[1]) if log_line else None
+        if log_path is None or not log_path.is_file():
+            self.check(f"{key} the crash reached the log", False, "no [shell] fatal log= line, or the file is missing")
+            self.check(f"{key} the log path was printed", log_path is not None, log_line or "no fatal log line")
+            return
+
+        content = log_path.read_text(encoding="utf-8", errors="replace")
+        self.check(f"{key} the crash reached the log", f"[fatal] at={where}" in content,
+                   f"{log_path.name}: {'has [fatal] at=' + where if f'[fatal] at={where}' in content else 'no crash record'}")
+        self.check(f"{key} the log path was printed", True, f"log={log_path.name}")
+
+    def check_status(self, key: str, lines: list[str]) -> None:
+        """Asserts the status page's three evidence lines and that the log it names really exists on disk."""
+        shape = re.compile(
+            r"^v?\S+ shell \| .+ \| \d+x\d+ \| Games: \d+ \| font=[^/|]+/(ok|missing-cjk) \| pages: \d+/\d+ (ok|missing)$")
+        summary = next((line.split("=", 1)[1] for line in lines if line.startswith("[status] summary=")), "")
+        self.check(f"{key} status summary has the fixed shape", bool(shape.match(summary)),
+                   summary[:160] if summary else "no [status] summary line")
+
+        log_line = next((line for line in lines if line.startswith("[status] log=")), "")
+        match = re.match(r"\[status\] log=(.+?) bytes=(\d+)$", log_line)
+        if match is None:
+            self.check(f"{key} status log file exists and is not empty", False, "no [status] log line")
+        else:
+            path, reported = Path(match.group(1)), int(match.group(2))
+            on_disk = path.stat().st_size if path.is_file() else 0
+            self.check(f"{key} status log file exists and is not empty",
+                       on_disk > 0 and reported > 0,
+                       f"{path.name} {on_disk} bytes (reported {reported})")
+
+        fields_line = next((line for line in lines if line.startswith("[status] fields=")), "")
+        fields = int(fields_line.split("=", 1)[1]) if fields_line else 0
+        self.check(f"{key} status page lists its fields", fields >= 10, f"fields={fields}")
+
+    def check_layout(self, key: str, output: str, lines: list[str], case: Case) -> None:
+        """Asserts the smoke's layout lines: all pages inside the safe area, the nav above the inset, at the asked size."""
+        pattern = re.compile(
+            r"\[smoke\] layout page=(\S+) viewport=(\d+)x(\d+).*?safe=(\S+) nav_bottom=([-\d.]+) nav_limit=([-\d.]+)")
+        layouts = {match.group(1): (match, line)
+                   for line in lines for match in [pattern.search(line)] if match}
+
+        missing = [page for page in LAYOUT_PAGES if page not in layouts]
+        all_ok = not missing and all("ok=true" in layouts[page][1] for page in LAYOUT_PAGES)
+        self.check(f"{key} every page's layout is inside the safe area", all_ok,
+                   f"pages={len(layouts)}/{len(LAYOUT_PAGES)}" if not missing else f"missing {missing}")
+
+        boot = layouts.get("IosBoot")
+        if boot is None:
+            self.check(f"{key} bottom navigation ends above the inset", False, "no IosBoot layout line")
+        else:
+            match = boot[0]
+            viewport_width, viewport_height = int(match.group(2)), int(match.group(3))
+            nav_bottom, nav_limit = float(match.group(5)), float(match.group(6))
+            self.check(f"{key} bottom navigation ends above the inset", nav_bottom <= nav_limit + 0.5,
+                       f"nav_bottom={nav_bottom:g} nav_limit={nav_limit:g} "
+                       f"(viewport {viewport_width}x{viewport_height}, safe={match.group(4)})")
+            want_width, want_height = (int(value) for value in case.logical_size.split("x"))
+            self.check(f"{key} viewport is the requested logical size",
+                       (viewport_width, viewport_height) == (want_width, want_height),
+                       f"viewport={viewport_width}x{viewport_height} requested={case.logical_size}")
+
+        summary = "[smoke] done pages=6/6 layout_ok=true"
+        self.check(f"{key} layout summary ok", summary in output,
+                   summary if summary in output else next(
+                       (line for line in lines if line.startswith("[smoke] done")), "no [smoke] done line"))
 
     def run_probe(self) -> None:
         """The control experiment: a bare Godot project, default theme font, no font code of ours.
@@ -424,7 +528,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
-    parser.add_argument("--case", default="ABCD", help="which cases to run, e.g. A or BC")
+    parser.add_argument("--case", default="ABCDEFG", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--no-probe", action="store_true",

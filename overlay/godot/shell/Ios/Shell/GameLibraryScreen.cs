@@ -27,6 +27,7 @@ public partial class GameLibraryScreen : Control
         // A page that throws must not take the shell down: the guard covers the page with an ASCII error page instead.
         ShellUi.Guard(this, "GameLibrary._Ready", () =>
         {
+            ShellStatus.Note("page", "GameLibrary");
             BuildLayout();
             ShellUi.AddBackground(this);
             // The ASCII self-check goes above the list: it renders even when the Chinese font is missing, and its

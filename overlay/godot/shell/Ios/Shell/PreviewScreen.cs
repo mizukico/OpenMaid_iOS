@@ -34,6 +34,7 @@ public partial class PreviewScreen : Control
     {
         ShellUi.Guard(this, "Preview._Ready", () =>
         {
+            ShellStatus.Note("page", "Preview");
             BuildLayout();
             ShellUi.AddBackground(this);
             ShellSelfCheck.Add(this, "preview");
@@ -47,10 +48,8 @@ public partial class PreviewScreen : Control
 
     private void BuildLayout()
     {
-        var layout = new VBoxContainer { Name = "Layout" };
-        layout.SetAnchorsPreset(LayoutPreset.FullRect);
+        VBoxContainer layout = ShellUi.AddLayout(this);
         layout.AddThemeConstantOverride("separation", 8);
-        AddChild(layout);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);
