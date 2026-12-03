@@ -88,6 +88,8 @@ def main() -> int:
           in injected, "the framework has a file reference", problems)
     check(f"{FRAMEWORK} in Frameworks" in injected, "the Frameworks link phase references the framework", problems)
     check(RUNTIME_SEARCH in injected, f"LD_RUNPATH_SEARCH_PATHS names {RUNTIME_SEARCH}", problems)
+    check("-Wl,-u,_godotsharp_game_main_init" in injected,
+          "OTHER_LDFLAGS marks the engine entry point undefined (forces the link into the app)", problems)
     check(os.path.isfile(os.path.join(work, FRAMEWORK, "OME")), "the framework was materialised next to the project", problems)
     check("\r\n" not in injected, "the project keeps LF endings", problems)
     check(injected.count("{") == injected.count("}"), "braces stay balanced", problems)

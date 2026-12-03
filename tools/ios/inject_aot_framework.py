@@ -118,6 +118,28 @@ def build_framework(publish_dir: str, source_root: str, xcframework: str) -> str
     return embedded
 
 
+def ensure_force_link(text: str, symbol: str) -> str:
+    """Marks the engine entry point as undefined so the linker must take it from OME.framework.
+
+    A framework listed in the Frameworks phase is only loaded when something needs it. The host
+    resolves godotsharp_game_main_init from the empty shim, so ld dropped OME.framework entirely and
+    the app ended up with no @rpath/OME.framework/OME load command (run 47061670753). `-u` marks the
+    symbol undefined, which forces the link against the framework.
+    """
+    if symbol in text:
+        return text
+    marker = "LD_RUNPATH_SEARCH_PATHS = ("
+    flag = '\n\t\t\t\tOTHER_LDFLAGS = (\n\t\t\t\t\t"-Wl,' + symbol + '",\n\t\t\t\t);'
+    positions = [m.start() for m in re.finditer(re.escape(marker), text)]
+    for pos in reversed(positions):
+        end = text.find(");", pos)
+        if end == -1:
+            continue
+        text = text[:end + 2] + flag + text[end + 2:]
+    print(f"project.pbxproj: OTHER_LDFLAGS marks {symbol} undefined, forcing the link from {FRAMEWORK}")
+    return text
+
+
 def ensure_runpath(text: str, target_id: str, body: str) -> str:
     """Adds @executable_path/Frameworks to every build configuration of this target."""
     config_ids = re.findall(r"([0-9A-F]{24}) /\* (?:Debug|Release|ExportRelease|ExportDebug) \*/", text)
@@ -186,6 +208,7 @@ def main(argv: list[str]) -> int:
         print("error: the target has no Frameworks build phase", file=sys.stderr)
         return 1
     text = ensure_runpath(text, target_id, target_body)
+    text = ensure_force_link(text, "-u,_godotsharp_game_main_init")
 
     used = set(re.findall(r"\b[0-9A-F]{24}\b", text))
     if embed_phase is None:
