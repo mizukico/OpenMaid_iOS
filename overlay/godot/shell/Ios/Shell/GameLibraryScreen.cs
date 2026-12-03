@@ -40,7 +40,9 @@ public partial class GameLibraryScreen : Control
 
     private void BuildLayout()
     {
-        VBoxContainer layout = ShellUi.AddLayout(this);
+        // The page scrolls as a whole: its guidance text is long enough that, with the real font metrics, the column
+        // exceeds a 390-unit-tall screen (the 844x390 gate caught it). One scroll for the page, not a nested one.
+        VBoxContainer layout = ShellUi.AddScrollingLayout(this);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);
@@ -57,11 +59,9 @@ public partial class GameLibraryScreen : Control
         _launch = ShellUi.Label("", ShellUi.Muted);
         layout.AddChild(_launch);
 
-        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        layout.AddChild(scroll);
         _entries = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _entries.AddThemeConstantOverride("separation", 10);
-        scroll.AddChild(_entries);
+        layout.AddChild(_entries);
     }
 
     private void Refresh()

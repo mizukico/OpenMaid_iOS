@@ -174,6 +174,27 @@ fact-gather is guarded per call (a failed viewport read becomes `0x0`, a failed 
 `Documents/OpenMaidLogs` to `user://OpenMaidLogs` with one warning); and every case asserts
 `[smoke] pages=6/6 failed=none`, so a failing page is named in the log instead of surfacing as missing lines.
 
+## Isolation and concurrency
+
+Two smoke runs must be able to execute at the same time, and one run must give the same answer twice. So every
+invocation gets a private work tree under `D:\Open-work\tmp\ome-smoke-<run-id>-…/`:
+
+* `shell/` — a copy of the shell project, with **its own** `.godot` cache and its own `user://` directory
+  (`config/use_custom_user_dir` + a per-run directory name in the copy's `project.godot`);
+* `probe/` — a copy of the bare font probe project, likewise;
+* `documents-<case>/` — a throwaway Documents directory per case;
+* `logs/<case>.log` — each Godot run's raw output.
+
+The one step two runs cannot do at once is `dotnet build` of the source project (same `obj`/`bin`); a cross-process lock
+file (`ome-smoke-build.lock` in the system temp) serialises it, waits for the holder (600 s) and takes over a lock left by
+a crashed holder (900 s). Everything that runs Godot is private, so the runs themselves are genuinely concurrent.
+
+A failing run prints `[smoke] run-dir=<path>` and, for each failed case, the last 20 lines of its output with the path of
+its log file; the work tree is kept on failure (and on `--keep`) for forensics, and removed on success.
+
+Verified: two runs started at the same moment (E at 1280×720, F at 844×390) both pass, and five consecutive full runs
+all print `smoke: PASS (127/127)` with the same E/F numbers.
+
 ## Assertions (127 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.

@@ -317,6 +317,25 @@ class Checker:
             "cases E/F + check_layout",
         )
 
+        # 12b. The smoke run is isolated (#W204): private project copies, private user://, a lock only around the build.
+        self.check(
+            "Each smoke run gets a private work tree and project copies",
+            "def copy_project(" in smoke and "use_custom_user_dir" in smoke
+            and 'root / "shell"' in smoke and 'root / "probe"' in smoke
+            and "documents-{" in smoke,
+            "copy_project + custom user dir + per-case Documents",
+        )
+        self.check(
+            "Only the shared dotnet build is locked, and it waits",
+            "class BuildLock" in smoke and "O_CREAT | os.O_EXCL" in smoke and "time.sleep(0.5)" in smoke,
+            "BuildLock: exclusive create, wait, stale takeover",
+        )
+        self.check(
+            "A failing run prints its work directory and the failing case's output tail",
+            "run-dir=" in smoke and "output line(s)" in smoke,
+            "report(): run-dir + last 20 lines per failed case",
+        )
+
         # 13. The status page and the run log (#W188): readable on a screenshot, written to Documents, crash-traced.
         status = self.read(str(shell / "StatusScreen.cs"))
         self.check(
