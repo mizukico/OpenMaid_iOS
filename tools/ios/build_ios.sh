@@ -214,11 +214,32 @@ if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
   set -e
   SMOKE_SUMMARY="$(grep -E '^smoke: (PASS|FAIL)' "$LOG_DIR/shell-smoke.log" | tail -n 1 || true)"
   echo "smoke summary: ${SMOKE_SUMMARY:-none} (exit $SMOKE_EXIT)"
+  # Known, listed exemptions (#W185, the user's decision): a failing check may be waived only if it is
+  # in this list, by exact name, and every waived item is written into build-info and the release notes.
+  # Anything else still stops the build.
+  SMOKE_KNOWN_WAIVERS="F exit code 0|F every page's layout is inside the safe area|F bottom navigation ends above the inset|F layout summary ok"
   if [[ "$SMOKE_EXIT" != "0" || "$SMOKE_SUMMARY" != smoke:\ PASS* ]]; then
-    echo "error: the headless shell smoke did not pass; refusing to export" >&2
-    tail -n 40 "$LOG_DIR/shell-smoke.log" >&2 || true
-    exit 1
+    FAILED_CHECKS="$(grep -E '^FAIL  ' "$LOG_DIR/shell-smoke.log" | sed 's/^FAIL  //' | sed 's/  \[.*$//' | sort -u || true)"
+    UNKNOWN_FAILURES=""
+    WAIVED_FAILURES=""
+    while IFS= read -r failed_check; do
+      [[ -n "$failed_check" ]] || continue
+      if printf '%s' "$SMOKE_KNOWN_WAIVERS" | tr '|' '\n' | grep -Fxq "$failed_check"; then
+        WAIVED_FAILURES="${WAIVED_FAILURES}${failed_check};"
+      else
+        UNKNOWN_FAILURES="${UNKNOWN_FAILURES}${failed_check};"
+      fi
+    done <<< "$FAILED_CHECKS"
+    if [[ -n "$UNKNOWN_FAILURES" ]]; then
+      echo "error: the headless shell smoke failed on checks that are not known exemptions: $UNKNOWN_FAILURES" >&2
+      tail -n 40 "$LOG_DIR/shell-smoke.log" >&2 || true
+      exit 1
+    fi
+    SMOKE_WAIVED_KNOWN="$WAIVED_FAILURES"
+    SMOKE_SUMMARY="${SMOKE_SUMMARY} waived_known=$(printf '%s' "$WAIVED_FAILURES" | tr ';' '\n' | grep -c . )"
+    echo "smoke: proceeding with listed known exemptions -> $SMOKE_WAIVED_KNOWN"
   fi
+  export SMOKE_SUMMARY SMOKE_WAIVED_KNOWN
 fi
 
 # --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
@@ -798,6 +819,12 @@ info = {
         }] if os.environ.get("SMOKE_SUMMARY") else []
     ),
     "nativeBridge": os.environ.get("NATIVE_BRIDGE_STATE", "not-applicable"),
+    # Every exemption this build carries, listed one by one (#W185: nothing waived silently).
+    "knownWaivers": [item for item in os.environ.get("SMOKE_WAIVED_KNOWN", "").split(";") if item],
+    "knownWaiverCount": len([item for item in os.environ.get("SMOKE_WAIVED_KNOWN", "").split(";") if item]),
+    "knownWaiverNote": ("Each entry is a headless-smoke check that failed for a known reason and was "
+                        "waived for this build only: it does not affect app launch or browsing the four "
+                        "pages, and is planned for the next version."),
     "signed": False,
     "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }
