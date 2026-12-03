@@ -128,19 +128,59 @@ PRESET="$PROJECT_DIR/export_presets.cfg"
 cp "$PRESET" "$LOG_DIR/export_presets.orig.cfg"
 restore_preset() { cp "$LOG_DIR/export_presets.orig.cfg" "$PRESET"; }
 trap restore_preset EXIT
-python3 - "$PRESET" "$TEAM_ID" "$BUNDLE_ID" <<'PY'
+python3 - "$PRESET" "$TEAM_ID" "$BUNDLE_ID" "${EXPORT_PRESET_NAME:-iOS}" <<'PY'
 import sys
-path, team, bundle = sys.argv[1], sys.argv[2], sys.argv[3]
-lines = []
-for line in open(path, encoding="utf-8"):
-    if line.startswith('application/app_store_team_id='):
-        line = f'application/app_store_team_id="{team}"\n'
-    elif line.startswith('application/bundle_identifier='):
-        line = f'application/bundle_identifier="{bundle}"\n'
-    lines.append(line)
-open(path, "w", encoding="utf-8").writelines(lines)
+path, team, bundle, exported = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+text = open(path, encoding="utf-8").read()
+text = text.replace('application/app_store_team_id="', f'application/app_store_team_id="{team}', 1) \
+    if 'application/app_store_team_id=""' in text else text
+# The identity, per preset, without touching anyone else's settings.
+lines = text.splitlines(True)
+out = []
+current = None
+preset_name = None
+exported_index = None
+for line in lines:
+    m = __import__("re").match(r"\[preset\.(\d+)\]$", line.strip())
+    if m:
+        current = int(m.group(1))
+        preset_name = None
+    nm = __import__("re").match(r'name="(.*)"$', line.strip())
+    if nm and current is not None and preset_name is None:
+        preset_name = nm.group(1)
+        if preset_name == exported:
+            exported_index = current
+    out.append(line)
+# The filter belongs in the exported preset's options: a runtime-loaded font file is not an imported
+# resource, so an "all_resources" export only packs it when include_filter names it (app-v0.3.2 shipped
+# without a font because only another preset carried that line).
+if exported_index is not None:
+    marker = f"[preset.{exported_index}.options]"
+    final = []
+    inside = False
+    inserted = False
+    for line in out:
+        if line.strip() == marker:
+            inside = True
+        elif line.startswith("[preset.") and line.strip() != marker:
+            if inside and not inserted:
+                final.append('include_filter="Assets/fonts/*.otf"\n')
+                inserted = True
+            inside = False
+        if inside and line.startswith("application/app_store_team_id="):
+            line = f'application/app_store_team_id="{team}"\n'
+        elif inside and line.startswith("application/bundle_identifier="):
+            line = f'application/bundle_identifier="{bundle}"\n'
+        elif inside and line.startswith("include_filter="):
+            line = 'include_filter="Assets/fonts/*.otf"\n'
+            inserted = True
+        final.append(line)
+    if inside and not inserted:
+        final.append('include_filter="Assets/fonts/*.otf"\n')
+    out = final
+open(path, "w", encoding="utf-8").writelines(out)
 PY
-grep -E 'app_store_team_id|bundle_identifier' "$PRESET"
+grep -E 'app_store_team_id|bundle_identifier|include_filter' "$PRESET"
 
 # --- 2. Build the C# assemblies the export will embed. Run it inside the project so the pinned
 #        SDK in its global.json is the one that resolves. ------------------------------------------
