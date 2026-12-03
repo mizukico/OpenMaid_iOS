@@ -55,7 +55,11 @@ public partial class IosBoot : Control
         GD.Print("[shell] boot begin");
         try
         {
+            // The run log first: everything below is worth a line if the app later fails to show a screen.
+            ShellStatus.Start(ShellPaths.DocumentsDirectory(), DateTimeOffset.Now);
+            ShellStatus.Note("boot", "begin");
             Build();
+            ShellStatus.WriteReport(this, "boot");
             GD.Print("[shell] boot ok");
         }
         catch (Exception error)
@@ -82,8 +86,14 @@ public partial class IosBoot : Control
 
         _smokeFrames = -1;
         MeasureSmokeLayout();
-        GD.Print($"[smoke] done pages={_smokePages}/5 layout_ok={(_smokeLayoutOk ? "true" : "false")}");
-        GetTree().Quit(_smokePages == 5 && _smokeLayoutOk ? 0 : 3);
+        // A smoke case can prove the crash path: the ASCII page, the log record and the log path on screen.
+        if (FlagValue("--smoke-fail") is { Length: > 0 } where)
+        {
+            ShellUi.ShowFatal(this, where, new InvalidOperationException("smoke-triggered failure"));
+        }
+
+        GD.Print($"[smoke] done pages={_smokePages}/6 layout_ok={(_smokeLayoutOk ? "true" : "false")}");
+        GetTree().Quit(_smokePages == 6 && _smokeLayoutOk ? 0 : 3);
     }
 
     /// <summary>Builds the page, then decides which screen the app shows. Runs inside <see cref="_Ready"/>'s guard.</summary>
@@ -224,7 +234,7 @@ public partial class IosBoot : Control
         // when the run asks for a logical canvas (`--logical-size`), which is how a short phone screen is exercised on a
         // headless host whose window has no size of its own.
         Node container = SmokeContainer();
-        string[] pages = ["IosBoot", "GameLibrary", "FontCoverage", "Preview", "Settings"];
+        string[] pages = ["IosBoot", "GameLibrary", "FontCoverage", "Preview", "Settings", "Status"];
         foreach (string page in pages)
         {
             string path = $"res://{page}.tscn";
@@ -461,6 +471,7 @@ public partial class IosBoot : Control
     {
         try
         {
+            ShellStatus.Note("nav", $"scene={scene}");
             Error error = GetTree().ChangeSceneToFile(scene);
             if (error != Error.Ok)
             {

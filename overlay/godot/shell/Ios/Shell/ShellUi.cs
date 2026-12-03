@@ -232,6 +232,20 @@ internal static class ShellUi
             // Logging is not worth failing over.
         }
 
+        // The crash is the one thing the player will need to hand over: write the same facts and the stack to the run
+        // log, and put the path on the error page so a screenshot carries it even when the console is unreachable.
+        string logPath = "no log";
+        try
+        {
+            ShellStatus.RecordFailure(page, where, error);
+            logPath = ShellStatus.Log?.Path ?? "no log";
+            GD.Print($"[shell] fatal log={logPath}");
+        }
+        catch (Exception)
+        {
+            // Recording the failure must not fail the failure page.
+        }
+
         try
         {
             var cover = new ColorRect
@@ -246,7 +260,7 @@ internal static class ShellUi
             var text = new Label
             {
                 Name = "FatalText",
-                Text = Describe(where, error),
+                Text = Describe(where, error) + $"\n\nlog: {logPath}",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 VerticalAlignment = VerticalAlignment.Top,
                 MouseFilter = Control.MouseFilterEnum.Ignore,

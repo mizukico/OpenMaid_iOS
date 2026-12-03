@@ -34,6 +34,7 @@ public partial class PreviewScreen : Control
     {
         ShellUi.Guard(this, "Preview._Ready", () =>
         {
+            ShellStatus.Note("page", "Preview");
             BuildLayout();
             ShellUi.AddBackground(this);
             ShellSelfCheck.Add(this, "preview");

@@ -44,6 +44,7 @@ Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.
 | D | `--import-source=<not game data>` | the import entry exists and refuses a folder that is not game data (`[smoke] import=rejected message=…`) |
 | E | `--logical-size=1280x720 --safe-area=0,0,0,24` | every page's column and rows are inside the safe area, and the bottom navigation ends above the 24-unit Home-indicator inset |
 | F | `--logical-size=844x390 --safe-area=0,0,0,24` | the same on a short screen, where the settings page has to scroll instead of overflowing |
+| G | `--smoke-fail=smoke.fail` | a triggered failure shows the ASCII error page, writes the facts and stack to the run log, and prints the log path |
 
 All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
 page instead of crashing.
@@ -136,7 +137,24 @@ only `UIInterfaceOrientationLandscapeLeft` and `UIInterfaceOrientationLandscapeR
 rotates the shell into a layout the gate has not measured. `UIRequiresFullScreen` may stay `true` to keep the orientation
 lock on iPad.
 
-## Assertions (83 in the current run)
+## The status page and the run log (#W188)
+
+The shell writes its own log to Documents/OpenMaidLogs/shell-<yyyyMMdd-HHmmss>.log (UTF-8, one line per event: startup,
+page changes, exceptions) and shows the path and size on the **status page** (Status.tscn, opened from 设置/调试 →
+[Status]). That page prints, and asserts on:
+
+* one copyable summary: 0.3.0 shell | iOS 27.2.1 | 1280x720 | Games: 0 | font=Noto Sans SC/ok | pages: 4/4 ok
+  (shape fixed by ShellReport.Summary, unit-tested);
+* the labelled fields — version, OS, logical/pixel size, safe area, bundle id, Documents, Games (and its entries), the
+  font in use with its source and glyph probe, the pages state, the log path with its size;
+* the last 40 log lines, selectable;
+* [Copy summary], [Copy log path], [Share log], [Refresh].
+
+Case G triggers a failure through ShellUi.ShowFatal: the ASCII error page must appear, the log must contain
+[fatal] at=<where> plus the facts and the stack, and the log path must be printed (the error page shows
+log: <path>), so a black screen still leaves a screenshottable trail.
+
+## Assertions (118 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
 2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.

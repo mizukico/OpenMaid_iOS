@@ -20,6 +20,7 @@ public partial class SettingsScreen : Control
     {
         ShellUi.Guard(this, "Settings._Ready", () =>
         {
+            ShellStatus.Note("page", "Settings");
             BuildLayout();
             ShellUi.AddBackground(this);
             ShellSelfCheck.Add(this, "settings");
@@ -52,6 +53,10 @@ public partial class SettingsScreen : Control
         var preview = new Button { Text = "正文预览（散文件 → GBK）" };
         preview.Pressed += () => GetTree().ChangeSceneToFile("res://Preview.tscn");
         layout.AddChild(preview);
+
+        var status = new Button { Text = "状态 / 诊断（截图用） [Status]" };
+        status.Pressed += () => GetTree().ChangeSceneToFile("res://Status.tscn");
+        layout.AddChild(status);
 
         // Import lives here as well as on the boot guidance: this is the page a user opens when the library is empty.
         layout.AddChild(new ImportPanel(Refresh));

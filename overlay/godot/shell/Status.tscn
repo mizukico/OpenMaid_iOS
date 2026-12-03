@@ -1,0 +1,14 @@
+[gd_scene load_steps=2 format=3]
+
+; The status page: a bare Control with the script, like every other shell page — all UI is built in code so an edit here
+; cannot take a node the script expects out from under it.
+[ext_resource type="Script" path="res://Ios/Shell/StatusScreen.cs" id="1_status"]
+
+[node name="Status" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_status")

@@ -30,6 +30,7 @@ public partial class FontCoverageScreen : Control
     {
         ShellUi.Guard(this, "FontCoverage._Ready", () =>
         {
+            ShellStatus.Note("page", "FontCoverage");
             BuildLayout();
             ShellUi.AddBackground(this);
             ShellSelfCheck.Add(this, "fonts");

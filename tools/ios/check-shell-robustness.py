@@ -306,6 +306,36 @@ class Checker:
             "cases E/F + check_layout",
         )
 
+        # 13. The status page and the run log (#W188): readable on a screenshot, written to Documents, crash-traced.
+        status = self.read(str(shell / "StatusScreen.cs"))
+        self.check(
+            "The status page prints the summary, the log path and its field count",
+            "[status] summary=" in status and "[status] log=" in status and "[status] fields=" in status,
+            "three evidence lines the gate asserts on",
+        )
+        self.check(
+            "The status page can copy the summary and the log path",
+            "ClipboardSet(" in status and "[Copy summary]" in status and "[Copy log path]" in status,
+            "clipboard actions",
+        )
+        status_logic = self.read(str(shell / "ShellStatus.cs"))
+        self.check(
+            "The run log is opened at startup and crash records include the log path",
+            "ShellLog.Create(" in status_logic and "RecordFailure(" in status_logic
+            and "[fatal] log=" in status_logic,
+            "Start() creates the log; RecordFailure() writes facts, stack and path",
+        )
+        self.check(
+            "The fatal page shows the log path",
+            "ShellStatus.RecordFailure(page" in ui and "[shell] fatal log=" in ui and "log: {logPath}" in ui,
+            "error page carries 'log: <path>'",
+        )
+        self.check(
+            "The settings page opens the status page",
+            'res://Status.tscn' in self.read(str(shell / "SettingsScreen.cs")),
+            "[Status] button in settings",
+        )
+
         return self.report()
 
     def report(self) -> int:

@@ -13,6 +13,7 @@ config_version=5
 [application]
 
 config/name="Open Maid iOS Shell"
+config/version="v0.3.0"
 run/main_scene="res://IosBoot.tscn"
 run/flush_stdout_on_print=true
 
