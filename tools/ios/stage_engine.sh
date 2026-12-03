@@ -190,6 +190,7 @@ marker_checks=(
   "OME_IOS_STATIC_NATIVE|0004 FFmpeg static symbol binding"
   "SupportsWindowedMode|0005 window capabilities"
   "Ome.Ios.Native.props|0006 native static link"
+  "? 936 : 932|0007 SYS4 layered text (loose GBK, archive CP932)"
 )
 for entry in "${marker_checks[@]}"; do
   marker="${entry%%|*}"
