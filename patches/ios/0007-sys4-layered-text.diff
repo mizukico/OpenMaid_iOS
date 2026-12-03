@@ -1,0 +1,97 @@
+diff --git a/engine/Ome.Engine/Sys4/Sys4Loader.cs b/engine/Ome.Engine/Sys4/Sys4Loader.cs
+index 4125cee..1068bf4 100644
+--- a/engine/Ome.Engine/Sys4/Sys4Loader.cs
++++ b/engine/Ome.Engine/Sys4/Sys4Loader.cs
+@@ -5,10 +5,11 @@ public static class Sys4Loader
+ {
+     private const int HeaderSize = 0x3C, BodyOff = 0x3C, NumFields = 13, ArrayOpcode = 0x64;
+ 
+-    public static Script Load(string path, OpcodeTable table)
+-        => Parse(File.ReadAllBytes(path), table, Path.GetFileName(path));
++    public static Script Load(string path, OpcodeTable table, int codePage = 932)
++        => Parse(File.ReadAllBytes(path), table, Path.GetFileName(path), codePage: codePage);
+ 
+-    public static Script Parse(byte[] data, OpcodeTable table, string name = "", uint packedId = 0)
++    public static Script Parse(byte[] data, OpcodeTable table, string name = "", uint packedId = 0,
++                               int codePage = 932)
+     {
+         if (data.Length < HeaderSize) throw new InvalidDataException($"{name}: too small");
+         if (!(data[0] == (byte)'S' && data[1] == (byte)'Y' && data[2] == (byte)'S' && data[3] == (byte)'4'))
+@@ -30,7 +31,7 @@ public static class Sys4Loader
+             || messageTableOffset > nbody || messageCount > nbody - messageTableOffset)
+             throw new InvalidDataException($"{name}: invalid T1 read-message table");
+         var (instrs, idxByOff, strings) = DecodeCode(
+-            dw, fields, nbody, table, engineRevision, name, packedId);
++            dw, fields, nbody, table, engineRevision, name, packedId, StringEncodingFor(codePage));
+         int[] messageOffsets = ReadOffsetTable(dw, messageCount, messageTableOffset, nbody, name, "T1 read-message");
+         int[] scriptCallOffsets = ReadOffsetTable(dw, fields[9], fields[10], nbody, name, "T2 script-call");
+         int[] localCallOffsets = ReadOffsetTable(dw, fields[11], fields[12], nbody, name, "T3 local-call");
+@@ -65,9 +66,19 @@ public static class Sys4Loader
+         return offsets;
+     }
+ 
++    /// <summary>The code page a script's inline strings are decoded with: 932 keeps the engine's byte-exact CP932 form, any
++    /// other code page (936 for the loose, Chinese-patched layer) uses the platform's ordinary decoder.</summary>
++    internal static Encoding StringEncodingFor(int codePage)
++    {
++        if (codePage == 932) return Sys4TextEncoding.Strict;
++        // 936 (GBK) needs the provider registered; a host that loads a script before any other text code does not.
++        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
++        return Encoding.GetEncoding(codePage);
++    }
++
+     private static (List<Instruction>, Dictionary<int, int>, Dictionary<int, string>)
+         DecodeCode(uint[] dw, int[] fields, int nbody, OpcodeTable table,
+-                   string engineRevision, string scriptName, uint packedId)
++                   string engineRevision, string scriptName, uint packedId, Encoding encoding)
+     {
+         int codeEnd = fields[8];                       // F8; shrinks to first inline string/array offset
+         var instrs = new List<Instruction>();
+@@ -98,7 +109,7 @@ public static class Sys4Loader
+                     if (aval < codeEnd) codeEnd = (int)aval;
+                     if (!strings.ContainsKey((int)aval))
+                     {
+-                        var (text, _) = Sys4StringCodec.Decode(dw, (int)aval);
++                        var (text, _) = Sys4StringCodec.Decode(dw, (int)aval, encoding: encoding);
+                         if (text != null) strings[(int)aval] = text;
+                     }
+                 }
+diff --git a/engine/Ome.Engine/Sys4/Sys4ScriptProvider.cs b/engine/Ome.Engine/Sys4/Sys4ScriptProvider.cs
+index cb01dbd..76b7f23 100644
+--- a/engine/Ome.Engine/Sys4/Sys4ScriptProvider.cs
++++ b/engine/Ome.Engine/Sys4/Sys4ScriptProvider.cs
+@@ -66,5 +66,9 @@ public sealed class Sys4ScriptProvider : IScriptProvider
+         => GetByName(name) ?? throw new FileNotFoundException($"script is not in SYS4INI: {name}", name);
+ 
+     private Script Parse(AssetEntry entry)
+-        => Sys4Loader.Parse(_store.ReadAll(entry), _table, entry.Name, unchecked((uint)entry.PackedId));
++    {
++        // The loose layer is the writable one a translation patch rewrites (GBK); the archive's scripts stay CP932.
++        int codePage = _store is Sys4AssetStore store && store.Locate(entry).Loose ? 936 : 932;
++        return Sys4Loader.Parse(_store.ReadAll(entry), _table, entry.Name, unchecked((uint)entry.PackedId), codePage);
++    }
+ }
+diff --git a/engine/Ome.Engine/Sys4/Sys4StringCodec.cs b/engine/Ome.Engine/Sys4/Sys4StringCodec.cs
+index 1f2ad11..ec96d1f 100644
+--- a/engine/Ome.Engine/Sys4/Sys4StringCodec.cs
++++ b/engine/Ome.Engine/Sys4/Sys4StringCodec.cs
+@@ -8,7 +8,8 @@ namespace Ome.Engine.Sys4;
+ /// </summary>
+ public static class Sys4StringCodec
+ {
+-    public static (string? Text, int NDwords) Decode(IReadOnlyList<uint> dwords, int start, int limit = 4096)
++    public static (string? Text, int NDwords) Decode(IReadOnlyList<uint> dwords, int start, int limit = 4096,
++                                                            Encoding? encoding = null)
+     {
+         int n = dwords.Count, end = Math.Min(start + limit, n);
+         var raw = new List<byte>();
+@@ -24,6 +25,8 @@ public static class Sys4StringCodec
+         int nul = raw.IndexOf(0);
+         byte[] s = raw.GetRange(0, nul < 0 ? raw.Count : nul).ToArray();
+         if (s.Length < 1) return ("", 1);
+-        return (Sys4TextEncoding.Strict.GetString(s), (s.Length / 4) + 1);
++        // The port's loose layer (the Chinese patch rewrites those .BIN files) is GBK, while the archive's scripts are
++        // still CP932 — the caller names the code page; CP932 keeps Sys4TextEncoding's byte-exact semantics.
++        return ((encoding ?? Sys4TextEncoding.Strict).GetString(s), (s.Length / 4) + 1);
+     }
+ }
