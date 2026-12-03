@@ -16,6 +16,9 @@ on:
   push:
     tags:
       - "engine-v*"
+      # Single packages (shell + engine in one app) use app-v*; the build step derives
+      # project_kind=engine-ui from the tag, so a tag push alone produces the right shape (#W245).
+      - "app-v*"
   workflow_dispatch:
     inputs:
       runner:
