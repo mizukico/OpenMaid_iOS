@@ -421,7 +421,19 @@ if [[ -n "$INFO_PLIST" ]]; then
     || /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$INFO_PLIST"
   /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$INFO_PLIST" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$INFO_PLIST"
-  echo "patched $(basename "$INFO_PLIST"): Files app can read the sandbox"
+  # Landscape only and full screen (front end #W186): the game canvas is 4:3 landscape, so a portrait
+  # orientation or a slide-over layout puts the shell's bottom bar off screen.
+  /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$INFO_PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationLandscapeLeft" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:1 string UIInterfaceOrientationLandscapeRight" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations~ipad" "$INFO_PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations~ipad array" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations~ipad:0 string UIInterfaceOrientationLandscapeLeft" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations~ipad:1 string UIInterfaceOrientationLandscapeRight" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" "$INFO_PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :UIRequiresFullScreen true" "$INFO_PLIST"
+  echo "patched $(basename "$INFO_PLIST"): Files app + landscape-only + full screen"
 fi
 
 # --- 5. Build the archive. The scheme name comes from the project, not from a guess. -------------
@@ -440,6 +452,12 @@ echo "scheme=$SCHEME configuration=$XCODE_CONFIGURATION"
 
 ARCHIVE_PATH="$OUT_DIR/$APP_NAME-${MODE}.xcarchive"
 rm -rf "$ARCHIVE_PATH"
+# Clean first: the folder-picker bridge is added to the project after the last build in this workspace, and
+# an incremental archive that reuses DerivedData simply does not compile a file it never saw (#W184:
+# injection ran, the archive took 40 s, and the bridge was absent from the product).
+echo "== xcodebuild clean =="
+xcodebuild clean -project "$PROJECT_PATH" -scheme "$SCHEME" -configuration "$XCODE_CONFIGURATION" \
+  2>&1 | tee "$LOG_DIR/xcodebuild-clean.log" | tail -n 5
 echo "== xcodebuild archive (unsigned, arm64) =="
 set -o pipefail
 xcodebuild archive \
@@ -499,6 +517,35 @@ for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
     exit 1
   fi
 done
+
+# Landscape only, and full screen (front end #W186): the game canvas is 4:3 landscape, so a portrait
+# orientation or a slide-over layout squeezes the shell's bottom bar off the screen.
+ORIENTATIONS="$(/usr/libexec/PlistBuddy -c 'Print :UISupportedInterfaceOrientations' "$APP_INFO_PLIST" 2>/dev/null || true)"
+ORIENTATIONS_IPAD="$(/usr/libexec/PlistBuddy -c 'Print :UISupportedInterfaceOrientations~ipad' "$APP_INFO_PLIST" 2>/dev/null || true)"
+FULLSCREEN="$(/usr/libexec/PlistBuddy -c 'Print :UIRequiresFullScreen' "$APP_INFO_PLIST" 2>/dev/null || true)"
+echo "info.plist orientations: $(echo "$ORIENTATIONS" | tr '\n' ' ')"
+echo "info.plist orientations~ipad: $(echo "$ORIENTATIONS_IPAD" | tr '\n' ' ')"
+echo "info.plist UIRequiresFullScreen=$FULLSCREEN"
+for list_name in UISupportedInterfaceOrientations "UISupportedInterfaceOrientations~ipad"; do
+  list_value="$([[ "$list_name" == "UISupportedInterfaceOrientations" ]] && echo "$ORIENTATIONS" || echo "$ORIENTATIONS_IPAD")"
+  if [[ -z "$list_value" ]]; then
+    echo "error: $APP_INFO_PLIST has no $list_name" >&2
+    exit 1
+  fi
+  if printf '%s' "$list_value" | grep -qE 'Portrait'; then
+    echo "error: $list_name contains a portrait orientation; the shell is landscape only." >&2
+    exit 1
+  fi
+  if ! printf '%s' "$list_value" | grep -q 'LandscapeLeft' || ! printf '%s' "$list_value" | grep -q 'LandscapeRight'; then
+    echo "error: $list_name must list LandscapeLeft and LandscapeRight." >&2
+    exit 1
+  fi
+done
+if [[ "$FULLSCREEN" != "true" ]]; then
+  echo "error: $APP_INFO_PLIST has no UIRequiresFullScreen=true" >&2
+  exit 1
+fi
+echo "orientation keys asserted: landscape only, UIRequiresFullScreen=true"
 
 # --- 5c. The engine has to be inside the app, not only beside it: Frameworks/OME.framework/OME,
 #         arm64, exporting the same entry point. A missing embed is exactly the "starts and quits
