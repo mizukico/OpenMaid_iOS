@@ -167,6 +167,7 @@ jobs:
             fi
             if [ "$job_conclusion" = "success" ]; then
               RUN_ID="$candidate"
+              BUILD_JOB_CONCLUSION="$job_conclusion"
               break
             fi
           done
