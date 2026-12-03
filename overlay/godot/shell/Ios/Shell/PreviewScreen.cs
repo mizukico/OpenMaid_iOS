@@ -116,6 +116,9 @@ public partial class PreviewScreen : Control
     private void Load(int skip)
     {
         _root = ShellPaths.GameDataRoot();
+        // One line, so a run proves the page reads through the same Documents resolution as everything else (and never
+        // the .app bundle, which was the v0.2.3 device bug).
+        GD.Print($"[preview] root={_root} file={_currentFile}");
         string path = Path.Combine(_root, _currentFile);
         if (!File.Exists(path))
         {
