@@ -1,10 +1,16 @@
-# Importing the game data inside the app
+> **Status (2026-12-03): the in-app import panel is no longer shown.** The player copies a whole game package into
+> `Documents/Games/` themselves — any folder name, including a wrapper folder — and the app resolves the game root by the
+> `SYSTEM4.BIN` header up to two levels down. Extras (exe, dll, manual, patch backups) are ignored. The code below is kept
+> as a library (the planner, the importer and its tests still run; the smoke drives it headlessly), but no screen offers it.
 
-The app can import a game folder itself; the user does not have to reach into LiveContainer's container from a computer.
-The entry is on the boot page's guidance screen and on the Settings page, labelled **`[Import] 导入游戏数据`** (the
-bracketed token is ASCII, so the button is readable even when no font can draw Chinese).
+# The import library (kept, no longer on screen)
 
-## Flow
+The app *can* import a game folder itself; that entry (`[Import] 导入游戏数据`, a folder picker plus a path field) was
+removed from the first screen and from Settings when the product decision changed to "the player copies the whole package
+in". What remains is the code: [`GameImportPlanner`/`GameImporter`](../platform/ios/Ome.Platform.Ios/GameLibrary/GameImporter.cs)
+and the panel (`ImportPanel.cs`), which the headless smoke still exercises through `--import-source`.
+
+## Flow (of the library, as it stands)
 
 1. **Pick a folder.** `[Import]` asks for the native bridge (`Engine.GetSingleton("OpenMaidDocuments")`, see
    `platform/ios/native/DocumentPicker/README.md`), which presents `UIDocumentPickerViewController` in folder mode.

@@ -45,6 +45,7 @@ Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.
 | E | `--logical-size=1280x720 --safe-area=0,0,0,24` | every page's column and rows are inside the safe area, and the bottom navigation ends above the 24-unit Home-indicator inset |
 | F | `--logical-size=844x390 --safe-area=0,0,0,24` | the same on a short screen, where the settings page has to scroll instead of overflowing |
 | G | `--smoke-fail=smoke.fail` | a triggered failure shows the ASCII error page, writes the facts and stack to the run log, and prints the log path |
+| H | a pre-placed `Games/創刻のテスト/` folder | an arbitrarily named folder is counted by the scan (`games=1`, summary `Games: 1`), never skipped for its name |
 
 All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
 page instead of crashing.
@@ -195,7 +196,7 @@ its log file; the work tree is kept on failure (and on `--keep`) for forensics, 
 Verified: two runs started at the same moment (E at 1280×720, F at 844×390) both pass, and five consecutive full runs
 all print `smoke: PASS (127/127)` with the same E/F numbers.
 
-## Assertions (127 in the current run)
+## Assertions (159 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
 2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.

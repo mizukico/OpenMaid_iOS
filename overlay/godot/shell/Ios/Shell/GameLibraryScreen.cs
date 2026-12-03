@@ -100,7 +100,6 @@ public partial class GameLibraryScreen : Control
 
         string state = entry.Ok ? "可用" : "不可用";
         header.AddChild(ShellUi.Label($"{GameTitleProfile.DisplayName(entry)}  ·  {entry.Id}  ·  {state}", ShellUi.Ink));
-
         var open = ShellUi.Button("[Enter]", "进入", () => OnEntryActivated(entry));
         open.Disabled = !entry.Ok;
         header.AddChild(open);
@@ -109,6 +108,13 @@ public partial class GameLibraryScreen : Control
             ? "指纹：无"
             : $"指纹：{Prefix(entry.Fingerprint.IdentityMagic)} · 索引 {entry.Fingerprint.Records?.ToString() ?? "?"} 条";
         box.AddChild(ShellUi.Label(fingerprint, ShellUi.Muted));
+
+        // A package copied in one folder deeper than the entry: show the relative path so the player can see which
+        // subfolder was taken as the game root.
+        if (entry.SubPath.Length > 0)
+        {
+            box.AddChild(ShellUi.Label($"子目录：{entry.SubPath}", ShellUi.Muted));
+        }
 
         if (!entry.Ok)
         {

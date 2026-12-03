@@ -60,6 +60,8 @@ public partial class IosBoot : Control
             // The run log first: everything below is worth a line if the app later fails to show a screen.
             ShellStatus.Start(ShellPaths.DocumentsDirectory(), DateTimeOffset.Now);
             ShellStatus.Note("boot", "begin");
+            // …and the folder the player copies into, before any screen asks where the data is.
+            EnsureGamesFolder();
             Build();
             ShellStatus.WriteReport(this, "boot");
             GD.Print("[shell] boot ok");
@@ -189,9 +191,9 @@ public partial class IosBoot : Control
         };
         _detail.AddThemeFontSizeOverride("normal_font_size", 14);
 
-        // The detail and the import panel live in a scrolling column, while the navigation row stays pinned to the
-        // bottom of the safe area. Without the split, a taller content (a longer guidance, a bigger font metric) pushes
-        // the nav past the layout's bottom — the 3 px overflow the 844x390 gate run caught.
+        // The detail lives in a scrolling column; the rescan button and the navigation stay below it. No import panel:
+        // the player copies a whole package into Documents/Games themselves (folder name free), so the only action the
+        // first screen needs is "look again".
         var content = new ScrollContainer
         {
             Name = "Content",
@@ -204,10 +206,31 @@ public partial class IosBoot : Control
         content.AddChild(column);
         column.AddChild(_detail);
 
-        // The guidance has to be actionable, not just text: this is where the player imports the 5 GiB through the
-        // app's own document picker instead of fighting LiveContainer's container from a computer.
-        column.AddChild(new ImportPanel(AfterImport));
+        var rescan = ShellUi.Button("[Rescan]", "重新扫描", Rescan);
+        rescan.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
+        column.AddChild(rescan);
+
         layout.AddChild(Navigation());
+    }
+
+    /// <summary>
+    /// Re-reads <c>&lt;Documents&gt;/Games/</c>: a usable entry moves on to the library, otherwise the guidance stays (with
+    /// the count updated on the self-check line).
+    /// </summary>
+    private void Rescan()
+    {
+        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
+        ShellSelfCheck.Refresh(_selfCheck, "boot",
+            $"engine={(ResourceLoader.Exists(EngineScenePath) ? "yes" : "no")} "
+            + $"data={(screen.HasUsable ? "installed" : "guidance")} games={screen.Entries.Count}");
+        if (screen.HasUsable)
+        {
+            SwitchTo("res://GameLibrary.tscn");
+            return;
+        }
+
+        _status.Text = Say("还没有游戏数据", "SHELL OK: no game data yet (this is normal)");
+        _detail.Text = ShellTheme.HasCjk ? screen.Guidance : ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory());
     }
 
     /// <summary>
@@ -232,18 +255,23 @@ public partial class IosBoot : Control
         GD.Print($"[smoke] boot-page ok engine={(engineShipped ? "yes" : "no")} "
                  + $"data={(dataReady ? "root" : "none")} games={screen.Entries.Count}");
 
-        // The import entry must be a visible, clickable control with an ASCII token, not only a sentence.
+        // The import panel is gone from the UI (the player copies a whole package in), so the boot page must offer only
+        // "look again": no [Import] button, and a visible [Rescan].
         bool importEntry = false;
+        bool rescanEntry = false;
         foreach (Node node in FindChildren("*", "Button", owned: false, recursive: true))
         {
-            if (node is Button button && button.Text.StartsWith("[Import]", StringComparison.Ordinal))
+            if (node is not Button button)
             {
-                importEntry = true;
-                break;
+                continue;
             }
+
+            importEntry |= button.Text.StartsWith("[Import]", StringComparison.Ordinal);
+            rescanEntry |= button.Text.StartsWith("[Rescan]", StringComparison.Ordinal);
         }
 
-        GD.Print($"[smoke] import-entry={(importEntry ? "present" : "missing")}");
+        GD.Print($"[smoke] import-entry={(importEntry ? "present" : "absent")}");
+        GD.Print($"[smoke] rescan-entry={(rescanEntry ? "present" : "missing")}");
         SmokeImport();
 
         // The pages are instantiated inside the smoke container: the real tree by default, or a fixed-size SubViewport
@@ -582,20 +610,24 @@ public partial class IosBoot : Control
     private void OpenLibrary() => SwitchTo("res://GameLibrary.tscn");
 
     /// <summary>
-    /// After a successful import: rescan; a usable entry now exists, so move straight to the library (which shows it
-    /// as available). A failure to switch keeps the boot page, whose self-check line now says what is on disk.
+    /// Makes sure <c>&lt;Documents&gt;/Games</c> exists at startup, so the player has somewhere to copy a package into. A
+    /// failure (a sandbox that refuses the write) is one log line and one warning — never a blocked UI.
     /// </summary>
-    private void AfterImport()
+    private void EnsureGamesFolder()
     {
-        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
-        ShellSelfCheck.Refresh(_selfCheck, "boot", $"engine=no data={(screen.HasUsable ? "installed" : "guidance")} games={screen.Entries.Count}");
-        if (screen.HasUsable)
+        string documents = ShellPaths.DocumentsDirectory();
+        string games = GameLibrary.GamesRoot(documents);
+        bool existed = Directory.Exists(games);
+        bool created = GameLibrary.EnsureGamesRoot(documents);
+        if (created)
         {
-            SwitchTo("res://GameLibrary.tscn");
+            GD.Print($"[shell] games-folder={games} {(existed ? "exists" : "created")}");
+            ShellStatus.Note("boot", $"games-folder={games} {(existed ? "exists" : "created")}");
         }
         else
         {
-            _status.Text = Say("导入完成，但数据仍不可用：看这一行的原因。", "Import finished but the data is still not usable.");
+            GD.PushWarning($"[shell] games-folder could not be created under {documents}");
+            ShellStatus.Note("boot", $"games-folder failed under {documents}");
         }
     }
 

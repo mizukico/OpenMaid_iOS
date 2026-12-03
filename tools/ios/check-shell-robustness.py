@@ -368,8 +368,29 @@ class Checker:
         self.check(
             "The boot navigation is pinned outside the scrolling column",
             'Name = "Content"' in boot and "new ScrollContainer" in boot
-            and re.search(r'column\.AddChild\(new ImportPanel\(AfterImport\)\);\s*\n\s*layout\.AddChild\(Navigation\(\)\);', boot) is not None,
-            "detail + import scroll; the nav row is the last child of the layout",
+            and re.search(r'column\.AddChild\(_detail\);\s*\n[\s\S]{0,600}?layout\.AddChild\(Navigation\(\)\);', boot) is not None,
+            "detail + rescan scroll; the nav row is the last child of the layout",
+        )
+        self.check(
+            "The boot page has no import panel and offers [Rescan] instead",
+            'new ImportPanel(' not in boot and '"[Rescan]"' in boot,
+            "no ImportPanel on the page; a [Rescan] button is present",
+        )
+        self.check(
+            "The Games folder is created at startup",
+            "GameLibrary.EnsureGamesRoot(" in boot and "games-folder=" in boot,
+            "EnsureGamesFolder() in _Ready, one log line either way",
+        )
+        self.check(
+            "A game folder may be any name: the scan resolves the header, two levels deep",
+            "GameLibraryLayout.FindGameRoot(" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibrary.cs")
+            and "MaxDepth = 2" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibraryLayout.cs"),
+            "FindGameRoot(entry) with MaxDepth 2",
+        )
+        self.check(
+            "The guidance never names a fixed game folder",
+            "arterial" not in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibraryFlow.cs").split("Guidance(")[-1],
+            "Guidance() mentions the Games folder and the two magic values, not 'arterial'",
         )
 
         # 14. The status evidence must not depend on the page's chrome or on a writable Documents (#W200 determinism).

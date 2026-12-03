@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Godot;
 using Ome.Platform.Ios;
 
@@ -38,9 +39,16 @@ internal static class ShellPaths
         return ProjectSettings.GlobalizePath("user://");
     }
 
-    /// <summary>Where the imported game must sit: <c>&lt;Documents&gt;/Games/arterial</c>.</summary>
-    public static string ImportPath() => GameLibraryFlow.ImportPath(DocumentsDirectory());
-
-    /// <summary>The <c>&lt;Documents&gt;/Games</c> root the importer writes into.</summary>
+    /// <summary>The <c>&lt;Documents&gt;/Games</c> root the player copies packages into (folder names inside are free).</summary>
     public static string GamesRoot() => GameLibrary.GamesRoot(DocumentsDirectory());
+
+    /// <summary>
+    /// Where the preview page reads scripts from: the first usable game found by the library scan, whatever its folder is
+    /// called; the Games root when nothing is installed yet (so the page still explains where to look).
+    /// </summary>
+    public static string GameDataRoot() =>
+        GameLibraryFlow.Scan(DocumentsDirectory())
+            .Entries
+            .FirstOrDefault(entry => entry.Ok)?.Directory
+        ?? GamesRoot();
 }

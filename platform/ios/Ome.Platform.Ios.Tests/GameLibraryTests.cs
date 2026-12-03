@@ -177,8 +177,9 @@ public sealed class GameLibraryTests
             Assert.All(entries, e => Assert.False(e.Ok));
             Assert.Equal("index.sys4ini.present", entries[0].FailedChecks[0]);
             Assert.Equal("缺 SYS4INI.BIN（资源索引）：只有 ALF 没有索引，游戏无法定位任何资源。", entries[0].UserMessage);
-            Assert.Contains("identity.system4.bytes", entries[1].FailedChecks);
-            Assert.Equal("SYSTEM4.BIN 大小不对，这份数据不是 v2.00 原版/不是本作。", entries[1].UserMessage);
+            // A folder without any SYSTEM4.BIN within two levels is kept and explained as "no header", not skipped.
+            Assert.Equal("identity.system4.present", entries[1].FailedChecks[0]);
+            Assert.Contains("没有 SYSTEM4.BIN", entries[1].UserMessage);
             Assert.Equal(Path.Combine(games, "arterial"), entries[0].Directory);
         }
         finally

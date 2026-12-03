@@ -28,13 +28,13 @@ public sealed record LibraryScreenModel(LibraryScreenState State, IReadOnlyList<
 /// </summary>
 public static class GameLibraryFlow
 {
-    /// <summary>Path the guidance text names, under the app's Documents directory.</summary>
+    /// <summary>The folder a player copies games into, under the app's Documents directory.</summary>
     /// <param name="documentsDirectory">The app's Documents directory.</param>
-    /// <returns><c>&lt;documents&gt;/Games/arterial</c>.</returns>
+    /// <returns><c>&lt;documents&gt;/Games</c> — the folder's name is fixed, the game folders inside are not.</returns>
     public static string ImportPath(string documentsDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(documentsDirectory);
-        return Path.Combine(Path.GetFullPath(documentsDirectory), GameLibrary.GamesFolderName, GameLibrary.ArterialId);
+        return Path.Combine(Path.GetFullPath(documentsDirectory), GameLibrary.GamesFolderName);
     }
 
     /// <summary>Scans the games root and decides which screen the app shows.</summary>
@@ -87,13 +87,15 @@ public static class GameLibraryFlow
         }
     }
 
-    /// <summary>The guidance text: where the data goes and what it must contain (IMPORT-SPEC wording).</summary>
+    /// <summary>The guidance text: where the data goes and how the app recognises it (IMPORT-SPEC wording, folder name free).</summary>
     /// <param name="documentsDirectory">The app's Documents directory.</param>
     /// <returns>Multi-line text for the empty-library screen.</returns>
     public static string Guidance(string documentsDirectory) =>
-        "还没有导入游戏数据。\n"
-        + $"把数据平铺放到：{ImportPath(documentsDirectory)}/\n"
-        + "（不要建子目录，文件直接平铺；共 923 个文件、约 5.08 GiB）\n"
-        + "至少要有：SYSTEM4.BIN、SYS4INI.BIN、DATA1~6.ALF，以及 APPEND0N.AAI 与同名 .ALF。\n"
-        + "放好后回到这一页点「重新扫描」；导入规格见 IMPORT-SPEC.md。";
+        "还没有游戏数据。\n"
+        + $"把整个游戏文件夹拷到：{ImportPath(documentsDirectory)}/\n"
+        + "文件夹名字随意：中文、日文、英文、空格、括号、符号都可以（例如「创刻的脉动」「母爛漫」「My Game (2024)!」）。\n"
+        + "不需要按清单挑文件：整包拷进来即可，多出来的 exe / dll / 说明书 / 备份目录都会被忽略。\n"
+        + "作品是读 SYSTEM4.BIN 的头判断的：创刻 SYS4438、巧壳 SYS4443。\n"
+        + "也可以在外面再套一层文件夹（例如 Games/我的包/创刻/），只要 SYSTEM4.BIN 在下两层之内就能找到。\n"
+        + "放好后点「重新扫描」。";
 }

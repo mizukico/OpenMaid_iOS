@@ -172,6 +172,8 @@ class Case:
     expect_font_family: bool = False
     expect_import: bool = False
     expect_fatal: str | None = None
+    expect_unknown_folder: bool = False
+    expect_guidance: bool = True
     logical_size: str | None = None
     safe_area: str | None = None
 
@@ -188,6 +190,8 @@ CASES = {
     "F": Case("F: layout at 844x390 with a 24-unit bottom inset", logical_size="844x390", safe_area="0,0,0,24"),
     # The crash path: the ASCII error page must appear, the facts and stack must reach the run log, and the path shown.
     "G": Case("G: a triggered failure leaves a crash record", ["--smoke-fail=smoke.fail"], expect_fatal="smoke.fail"),
+    # An arbitrarily named game folder already in Games/ (no header inside): the scan must count it, not skip it.
+    "H": Case("H: an arbitrary folder name in Games/ is listed", expect_unknown_folder=True, expect_guidance=False),
 }
 
 
@@ -300,6 +304,12 @@ class Smoke:
             arguments.append(f"--font-file={font}")
             self.check(f"{key} font file present", True, str(font))
 
+        if case.expect_unknown_folder:
+            # An arbitrarily named folder (Japanese, no header) already in Games/: the scan must count it and keep it.
+            unknown = documents / 'Games' / '創刻のテスト'
+            unknown.mkdir(parents=True, exist_ok=True)
+            (unknown / 'foo.exe').write_text('not a game header', encoding='utf-8')
+
         if case.expect_import:
             junk = self.run.junk(key)
             junk.mkdir(parents=True, exist_ok=True)
@@ -374,15 +384,27 @@ class Smoke:
         self.check(f"{key} all four pages ran", not missing, pages_line if not missing else f"missing {missing}")
         self.check(f"{key} every page completed (none failed)", "[smoke] pages=6/6 failed=none" in output, pages_line)
 
-        # 4. Empty Documents stops on the import guidance.
-        guidance = any("data=guidance" in line for line in selfcheck) or any("data=guidance" in line for line in lines)
-        self.check(f"{key} empty data stops on guidance", guidance,
-                   "data=guidance in the self-check" if guidance else "no data=guidance line")
+        # 4. Empty Documents stops on the import guidance (a case that pre-places a folder goes to the library instead).
+        if case.expect_guidance:
+            guidance = any("data=guidance" in line for line in selfcheck) or any("data=guidance" in line for line in lines)
+            self.check(f"{key} empty data stops on guidance", guidance,
+                       "data=guidance in the self-check" if guidance else "no data=guidance line")
 
-        # 4b. The import entry is a visible button with an ASCII token.
-        entry = "[smoke] import-entry=present" in output
-        self.check(f"{key} import entry present", entry,
-                   "import-entry=present" if entry else "no [Import] button found")
+        # 4b. No import panel in the UI (the player copies a whole package in); the boot page offers [Rescan] instead.
+        self.check(f"{key} no import panel in the UI", "[smoke] import-entry=absent" in output,
+                   "import-entry=absent" if "[smoke] import-entry=absent" in output else "an [Import] button was found")
+        self.check(f"{key} rescan entry present", "[smoke] rescan-entry=present" in output,
+                   "rescan-entry=present" if "[smoke] rescan-entry=present" in output else "no [Rescan] button")
+
+        # 4c. The Games folder exists at startup (created when missing), so the player has somewhere to copy into.
+        games_line = next((line for line in lines if line.startswith("[shell] games-folder=")), "")
+        match = re.match(r"\[shell\] games-folder=(.+?) (created|exists)$", games_line)
+        if match is None:
+            self.check(f"{key} Games folder exists at startup", False, "no [shell] games-folder line")
+        else:
+            games_path = Path(match.group(1))
+            self.check(f"{key} Games folder exists at startup", games_path.is_dir(),
+                       f"{games_path.name} ({match.group(2)}) at {games_path}")
 
         if case.expect_import:
             rejected = "[smoke] import=rejected message=" in output
@@ -424,6 +446,14 @@ class Smoke:
         # 8. The crash path: the ASCII error page, the log record, and the path printed for the page.
         if case.expect_fatal:
             self.check_fatal(key, lines, case.expect_fatal)
+
+        # 9. A folder the player named themselves is counted (never skipped for its name).
+        if case.expect_unknown_folder:
+            self.check(f"{key} an arbitrary folder name is counted", any("games=1" in line for line in selfcheck),
+                       next((line for line in selfcheck if "games=" in line), "no games= count in the self-check"))
+            summary = next((line for line in lines if line.startswith("[status] summary=")), "")
+            self.check(f"{key} the status summary counts it", "Games: 1" in summary,
+                       summary[:160] if summary else "no [status] summary line")
 
     def check_fatal(self, key: str, lines: list[str], where: str) -> None:
         """Asserts that a triggered failure produced the error page, a log record and the log path."""
@@ -650,7 +680,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
-    parser.add_argument("--case", default="ABCDEFG", help="which cases to run, e.g. A or BC")
+    parser.add_argument("--case", default="ABCDEFGH", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--no-probe", action="store_true",
