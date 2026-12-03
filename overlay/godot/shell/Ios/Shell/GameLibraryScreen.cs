@@ -177,6 +177,15 @@ public partial class GameLibraryScreen : Control
             _ => new Color(1.0f, 0.45f, 0.45f),
         };
         GD.Print($"[library] launch id={entry.Id} status={result.Status} message={result.Message} detail={result.Detail}");
+
+        // A started engine is handed the root the library resolved — the layer that carries SYSTEM4.BIN, not the folder
+        // the player copied — so the engine's startup uses it instead of scanning (#W225).
+        if (result.Status == EngineLaunchStatus.Started
+            && EngineHandover.Plan(entry.Directory, GameLaunchSource.Library, out _)
+            && EngineHandover.Attach(this, entry.Directory))
+        {
+            GD.Print($"[library] engine-attached id={entry.Id} root={entry.Directory}");
+        }
     }
 
     private static string Prefix(string value) => value.Length <= 8 ? value : value[..8];

@@ -165,6 +165,17 @@ public static class IosHost
     public static void ReportPrologueCheckpoint(PrologueCheckpoint checkpoint, bool ok, string? detail = null)
         => Prologue?.Checkpoint(checkpoint, ok, detail);
 
+    /// <summary>
+    /// Observes the prologue's <c>audio-start</c> beat and reports it: the movie sink's heard time or the mixer's master-bus
+    /// peak must prove sound, otherwise the beat is reported as unproven rather than as a pass.
+    /// </summary>
+    /// <param name="movieSink">The movie sink in use, when the prologue's sound is a movie's.</param>
+    /// <param name="busName">The mixer bus the game's sound goes through (default <c>Master</c>).</param>
+    /// <returns>Whether sound was observed, and the evidence line.</returns>
+    public static Ome.Platform.Ios.Diagnostics.AudioStartProbe.Evidence ProbeAudioStart(
+        Ome.Platform.Ios.Media.IAudioSink? movieSink = null, string busName = "Master")
+        => AudioStartProbeHost.Probe(movieSink, busName);
+
     /// <summary>Attaches the imported game's identity to <c>build.txt</c> (e.g. <c>SYS4438/v2.00/APPEND01-03</c>).</summary>
     public static void AttachGame(string dataVersion) => Diagnostics?.AttachGame(dataVersion);
 
@@ -208,6 +219,58 @@ public static class IosHost
 
     /// <summary>Records an assertion: logged, and a frame is requested so the scene is captured with it.</summary>
     public static void RecordAssertion(string message) => Diagnostics?.RecordAssertion(message);
+
+    /// <summary>
+    /// Resolves what startup should do: start the engine on the installed game, stay on a "no data" screen, or fail with a
+    /// reason. It never throws for missing data — an exception here used to abort the process before any UI existed
+    /// (audit #W152 H1).
+    /// </summary>
+    /// <param name="gameId">The game the caller wants, or null to use <c>--game</c> and then the only install.</param>
+    /// <param name="commandLine">Godot's user arguments, read for <c>--game &lt;id&gt;</c>.</param>
+    /// <returns>The decision, with its sentence and its log line; the log line is written before returning.</returns>
+    public static StartupDecision ResolveStartup(string? gameId, IReadOnlyList<string> commandLine)
+    {
+        ArgumentNullException.ThrowIfNull(commandLine);
+        IosPlatform platform = Platform ?? Start();
+
+        string gamesFolder = platform.Layout.Folder(SandboxFolder.Games);
+        // The shell runs in this process and hands its resolved root over here (#W225): a running process cannot rewrite
+        // its own command line, so the shell's choice takes exactly the place the --game-root argument would have.
+        string? shellRoot = GameLaunchHandoff.GameRoot
+                            ?? ArgumentValue(commandLine, IosLaunchPlan.GameRootOption);
+        string? requested = gameId is { Length: > 0 } named ? named : GameIdFrom(commandLine);
+
+        StartupDecision decision = StartupResolver.Resolve(
+            gamesFolder, shellRoot, requested, platform.Layout.ProfilePath, platform.Names);
+
+        // The line a device report reads first: which root the port believed in, how many installs it saw, what it chose and
+        // where that came from. It sits beside the decision's own tokens so "engine looked in the wrong place" is one grep.
+        if (GameLaunchHandoff.Pending is { } handoff)
+        {
+            platform.Log.Info("startup", $"handoff root={handoff.GameRoot} source={handoff.SourceName}");
+        }
+
+        platform.Log.Write(decision.CanStart ? LogLevel.Info : LogLevel.Warning, "startup",
+                           $"root={gamesFolder} games={decision.GamesCount} chosen={decision.Root ?? "<none>"} "
+                           + $"source={decision.Source}");
+        platform.Log.Write(decision.CanStart ? LogLevel.Info : LogLevel.Warning, "startup", decision.LogLine);
+        return decision;
+    }
+
+    /// <summary>The value of <c>--name=value</c> or <c>--name value</c> in the user's arguments, or null.</summary>
+    private static string? ArgumentValue(IReadOnlyList<string> commandLine, string name)
+    {
+        for (int index = 0; index < commandLine.Count; index++)
+        {
+            string argument = commandLine[index];
+            if (argument.StartsWith(name + "=", StringComparison.Ordinal))
+                return argument[(name.Length + 1)..];
+            if (argument == name && index + 1 < commandLine.Count)
+                return commandLine[index + 1];
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// The launch arguments for the single game this build plays: <c>--game-root</c> and <c>--data-root</c> from the

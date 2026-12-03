@@ -47,6 +47,8 @@ Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.
 | G | `--smoke-fail=smoke.fail` | a triggered failure shows the ASCII error page, writes the facts and stack to the run log, and prints the log path |
 | H | a pre-placed `Games/創刻のテスト/` folder | an arbitrarily named folder is counted by the scan (`games=1`, summary `Games: 1`), never skipped for its name |
 | I | `--logical-size=1565x720 --safe-area=111,0,111,35.8` + one game in `Games/` | the phone's own geometry (iPhone 17 landscape through LiveContainer): the library card fills the content column, its wrapped title keeps the row's width, `[Enter]` intersects no text and no card label is clipped (`[smoke] card …`) |
+| J | `Games/<package>/<game>/SYSTEM4.BIN` + `--smoke-handover=library` | a package copied one folder deeper: the shell hands over the **inner** layer (the one with the catalog), the engine's resolver answers `source=shell-arg` |
+| K | `--smoke-handover=boot --game-root=<game>` | the boot route hands over the same root before the engine scene is attached (`[engine] launch root=… source=boot`) |
 
 All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
 page instead of crashing.
