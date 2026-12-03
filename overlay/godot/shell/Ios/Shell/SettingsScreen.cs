@@ -30,10 +30,8 @@ public partial class SettingsScreen : Control
 
     private void BuildLayout()
     {
-        var layout = new VBoxContainer { Name = "Layout" };
-        layout.SetAnchorsPreset(LayoutPreset.FullRect);
+        VBoxContainer layout = ShellUi.AddScrollingLayout(this);
         layout.AddThemeConstantOverride("separation", 10);
-        AddChild(layout);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);

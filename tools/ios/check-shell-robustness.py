@@ -170,9 +170,9 @@ class Checker:
 
         # 8. The headless smoke path exists and is fully disclosed (docs/SHELL-SMOKE.md lists every switch).
         self.check(
-            "IosBoot has a --smoke mode that instantiates all four pages and quits with a code",
-            '--smoke' in boot and "RunSmoke" in boot and "FinishSmoke" in boot and "GetTree().Quit(" in boot,
-            "RunSmoke + FinishSmoke + Quit(code)",
+            "IosBoot has a --smoke mode that instantiates all pages, measures, and quits with a code",
+            '--smoke' in boot and "RunSmoke" in boot and "MeasureSmokeLayout" in boot and "GetTree().Quit(" in boot,
+            "RunSmoke + MeasureSmokeLayout + Quit(code)",
         )
         paths = self.read(str(shell / "ShellPaths.cs"))
         self.check(
@@ -265,6 +265,45 @@ class Checker:
             "def judge_run(" in smoke and "verdict.generic_ok" in smoke
             and re.search(r"generic_errors = \[line for line in lines\s*\n\s*if line\.lstrip\(\)\.startswith\(ERROR_PREFIX\) and line not in waived_lines\]", smoke) is not None,
             "one Verdict, one waived set, used by all three checks",
+        )
+
+        # 12. Screen adaptation: logical units, a safe-area inset, and a gate that measures the layout.
+        project = self.read("overlay/godot/shell/project.godot")
+        self.check(
+            "The shell project stretches a logical canvas and locks landscape",
+            'window/stretch/mode="canvas_items"' in project
+            and 'window/stretch/aspect="expand"' in project
+            and "window/size/viewport_width=1280" in project
+            and "window/size/viewport_height=720" in project
+            and "window/handheld/orientation=0" in project,
+            "canvas_items + expand + 1280x720 + landscape",
+        )
+        safe = self.read(str(shell / "ShellSafeArea.cs"))
+        self.check(
+            "The safe area is read once, with an empty-rect fallback and a logged reason",
+            "GetDisplaySafeArea()" in safe and "Vector4.Zero" in safe and "safe-area source=" in safe,
+            "Insets() converts device pixels and logs its source",
+        )
+        self.check(
+            "Every page's column is inset by the safe area",
+            self.read(str(shell / "ShellUi.cs")).count("ShellSafeArea.Insets(page)") == 2
+            and all("ShellUi.AddLayout(this)" in source or "ShellUi.AddScrollingLayout(this)" in source
+                    for source in [self.read(str(shell / f"{name}.cs"))
+                                   for name in ("GameLibraryScreen", "SettingsScreen", "PreviewScreen",
+                                                "FontCoverageScreen")]),
+            "AddLayout / AddScrollingLayout used by all pages",
+        )
+        self.check(
+            "The smoke measures the layout and asserts the bottom navigation",
+            "MeasureSmokeLayout" in boot and "nav_bottom=" in boot and "nav_limit" in boot
+            and "SubViewport" in boot,
+            "MeasureSmokeLayout: rects, nav_bottom vs nav_limit, at the requested logical size",
+        )
+        self.check(
+            "The gate runs the layout cases at two logical sizes",
+            'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
+            and "def check_layout(" in smoke and "every page's layout is inside the safe area" in smoke,
+            "cases E/F + check_layout",
         )
 
         return self.report()

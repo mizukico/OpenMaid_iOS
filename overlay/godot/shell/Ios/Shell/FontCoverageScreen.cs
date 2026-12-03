@@ -40,10 +40,8 @@ public partial class FontCoverageScreen : Control
 
     private void BuildLayout()
     {
-        var layout = new VBoxContainer { Name = "Layout" };
-        layout.SetAnchorsPreset(LayoutPreset.FullRect);
+        VBoxContainer layout = ShellUi.AddLayout(this);
         layout.AddThemeConstantOverride("separation", 8);
-        AddChild(layout);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);

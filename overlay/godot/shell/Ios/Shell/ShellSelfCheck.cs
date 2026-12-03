@@ -99,7 +99,8 @@ internal static class ShellSelfCheck
             label.AddThemeFontSizeOverride("font_size", 14);
             ShellTheme.Install(page);
 
-            Control? layout = page.GetNodeOrNull<Control>("Layout");
+            Control? layout = (Control?)page.GetNodeOrNull<Control>("Layout")
+                              ?? page.FindChild("Layout", recursive: true, owned: false) as Control;
             if (layout is not null)
             {
                 layout.AddChild(label);

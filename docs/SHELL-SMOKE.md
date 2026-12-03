@@ -42,6 +42,8 @@ Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.
 | B | `--font-none` | the "no CJK font at all" state: the ASCII guidance is shown, `hint=font-missing-cjk`, `sys=none`, nothing throws |
 | C | `--font-file=<Noto Sans SC>` | an explicit font file resolves and is named in `font=` / `src=` |
 | D | `--import-source=<not game data>` | the import entry exists and refuses a folder that is not game data (`[smoke] import=rejected message=…`) |
+| E | `--logical-size=1280x720 --safe-area=0,0,0,24` | every page's column and rows are inside the safe area, and the bottom navigation ends above the 24-unit Home-indicator inset |
+| F | `--logical-size=844x390 --safe-area=0,0,0,24` | the same on a short screen, where the settings page has to scroll instead of overflowing |
 
 All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
 page instead of crashing.
@@ -108,7 +110,33 @@ self-test: PASS (7/7)
 version that fixes it), the same case line becomes a hard failure again and the gate says so — at which point the shell
 is expected to be clean anyway.
 
-## Assertions (53 in the current run)
+## Screen adaptation (what the layout cases assert)
+
+The shell lays out in **logical units** and the project scales them to the phone:
+`window/size/viewport_width=1280`, `viewport_height=720`, `window/stretch/mode="canvas_items"`,
+`window/stretch/aspect="expand"`, `window/handheld/orientation=0` (landscape, like the game).
+
+`ShellSafeArea.Insets` reads `DisplayServer.GetDisplaySafeArea()` (device pixels) and converts it to logical units by the
+ratio of the logical viewport to the screen; a platform that reports nothing yields zero insets and one log line. Every
+page's column is inset by that (`ShellUi.AddLayout`), and the settings page scrolls inside it
+(`ShellUi.AddScrollingLayout`) because its rows do not fit a 390-unit-tall screen.
+
+The smoke instantiates the boot scene and the four pages inside a `SubViewport` of the requested logical size (the
+headless window has no size of its own), lets the containers settle, and prints one line per page:
+
+```
+[smoke] layout page=IosBoot viewport=844x390 ... safe=0,0,0,24 nav_bottom=354 nav_limit=366 scroll=ok rows_outside=0 outside=0 outside_safe=0 ok=true
+```
+
+The gate requires `ok=true` for all five pages, `layout_ok=true`, and `nav_bottom <= nav_limit`. `--safe-area` is a
+smoke-only override (logical units); on a device the real safe area is read.
+
+**Build side (Info.plist):** `UISupportedInterfaceOrientations` and `UISupportedInterfaceOrientations~ipad` must list
+only `UIInterfaceOrientationLandscapeLeft` and `UIInterfaceOrientationLandscapeRight` — no portrait entries — so iOS never
+rotates the shell into a layout the gate has not measured. `UIRequiresFullScreen` may stay `true` to keep the orientation
+lock on iPad.
+
+## Assertions (83 in the current run)
 
 1. No `SCRIPT ERROR:`, no `ERROR:`, no unhandled exception; process exit code 0; `[shell] boot ok` printed.
 2. The ASCII self-check line is printed (`SHELL OK | page=…`), and never in its `selfcheck-failed` form.
