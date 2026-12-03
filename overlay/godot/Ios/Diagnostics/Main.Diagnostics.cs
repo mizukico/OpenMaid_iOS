@@ -66,6 +66,50 @@ public partial class Main
     /// <summary>The newest executed step (script, offset, depth), for scene-change detection and the scene field.</summary>
     internal GodotTraceStepSnapshot? DiagnosticsLatestStep() => _trace?.LatestStep;
 
+    /// <summary>
+    /// Attaches the text milestone (#W224): the first sentence the text native actually draws goes to the engine's own
+    /// log (<c>[text] first-text chars=… sentence="…"</c>), which is the fact the prologue test judges. The engine exposes
+    /// <see cref="Ome.Engine.Natives.TextManager.Listen"/>, so this needs no upstream change and no new field of its own.
+    /// </summary>
+    internal void EnableIosTextMilestone()
+    {
+        if (_textMilestoneWired || _text is null)
+        {
+            return;
+        }
+
+        _textMilestoneWired = true;
+        _text.Listen(new IosTextMilestone());
+    }
+
+    private bool _textMilestoneWired;
+
+    /// <summary>Reports the first drawn sentence once; a repeat would flood the log the prologue test reads.</summary>
+    private sealed class IosTextMilestone : Ome.Engine.Natives.ITextListener
+    {
+        private bool _reported;
+
+        public void StringDrawn(int surfaceSlot, int x, int y, string text, Ome.Engine.Model.AdvTextStyle style,
+                                Ome.Engine.Localization.PresentedText? presented) => Report(text);
+
+        public void VerticalStringDrawn(int surfaceSlot, int x, int y, string text, Ome.Engine.Model.AdvTextStyle style,
+                                        Ome.Engine.Localization.PresentedText? presented) => Report(text);
+
+        public void TextLayoutCreated(int layoutSlot, string text, Ome.Engine.Localization.PresentedText? presented)
+            => Report(text);
+
+        private void Report(string? text)
+        {
+            if (_reported || string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            _reported = true;
+            Ome.Platform.Ios.Host.IosHost.RecordFirstText(text.Length, text);
+        }
+    }
+
     /// <summary>The triggers, for whoever drives them (the runtime, a debug key, an assert hook).</summary>
     public DiagnosticsTriggers? IosDiagnostics => _diagnostics;
 

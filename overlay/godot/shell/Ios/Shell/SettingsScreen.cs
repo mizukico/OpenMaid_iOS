@@ -113,9 +113,13 @@ public partial class SettingsScreen : Control
     private void Refresh()
     {
         string documents = ShellPaths.DocumentsDirectory();
-        string engine = EngineLaunchBridge.Current is null
-            ? "未接入（本包只有壳）"
-            : $"已注册（{EngineLaunchBridge.Current.GetType().Name}）";
+        // Same rule as the library (#W228): the engine's presence is a fact about this package, not about a bridge that
+        // only an already-running engine registers.
+        string engine = EngineHandover.EngineShipped
+            ? $"已打进本包（{EngineHandover.EngineScenePath}，进入时启动）"
+            : EngineLaunchBridge.Current is null
+                ? "未接入（本包只有壳）"
+                : $"已注册（{EngineLaunchBridge.Current.GetType().Name}）";
         _status.Text = $"引擎入口：{engine}\n"
                        + $"Documents：{documents}\n"
                        + $"游戏数据应放：{ShellPaths.GamesRoot()}/（游戏文件夹名字随意）\n"

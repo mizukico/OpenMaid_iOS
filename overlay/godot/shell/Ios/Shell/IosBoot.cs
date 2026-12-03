@@ -90,6 +90,13 @@ public partial class IosBoot : Control
 
         _smokeFrames = -1;
         MeasureSmokeLayout();
+        // The single package starts the engine from the library's [Enter] (#W228); a headless run has no finger, so the
+        // gate triggers the same path here and asserts the same lines the button prints.
+        if (HasArgument("--smoke-enter"))
+        {
+            SmokeEnter();
+        }
+
         // A smoke case can prove the crash path: the ASCII page, the log record and the log path on screen.
         if (FlagValue("--smoke-fail") is { Length: > 0 } where)
         {
@@ -744,6 +751,40 @@ public partial class IosBoot : Control
             gamesFolder, GameLaunchHandoff.GameRoot, null, _ => gamesFolder, null);
         GD.Print($"[smoke] handover decision chosen={decision.Root ?? "<none>"} source={decision.Source} "
                  + $"can-start={(decision.CanStart ? "yes" : "no")} detail={decision.Detail}");
+    }
+
+    /// <summary>
+    /// Runs the library's <c>[Enter]</c> path for the first usable entry (#W228). The smoke has no pointer, so this is
+    /// how "the player taps a card" is proven headlessly: the same method the button calls, the same log lines.
+    /// </summary>
+    private void SmokeEnter()
+    {
+        foreach ((string name, Control page) in _smokeInstances)
+        {
+            if (name == "GameLibrary" && page is GameLibraryScreen library)
+            {
+                bool activated = library.EnterFirstUsable();
+                GD.Print($"[smoke] enter-result={(activated ? "activated" : "none")}");
+                return;
+            }
+        }
+
+        GD.Print("[smoke] enter-result=no-library-page");
+    }
+
+    /// <summary>Whether a bare argument (a switch with no value, e.g. <c>--smoke-enter</c>) is present.</summary>
+    /// <param name="flag">The argument.</param>
+    /// <returns>Whether it is there.</returns>
+    private static bool HasArgument(string flag)
+    {
+        try
+        {
+            return Array.IndexOf(OS.GetCmdlineUserArgs(), flag) >= 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>The value of a <c>--flag=value</c> argument (the form the smoke switches use), or null.</summary>

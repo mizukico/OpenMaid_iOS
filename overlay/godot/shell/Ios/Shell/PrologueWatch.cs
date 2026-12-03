@@ -72,6 +72,9 @@ public partial class PrologueWatch : Node
         // The picture and draw beats ride the graphics native's public op trace; composing here also keeps the
         // runtime's own prologue trace (PrologueOps) fed, because it wraps whatever inner action this leaves.
         _main.EnableIosPrologueOps(ObserveOp);
+        // The first sentence the text native draws goes to the engine's own log (#W224): that line is what tells a
+        // device report whether the prologue reached the screen, so it must come from the real draw, not from a decode.
+        _main.EnableIosTextMilestone();
     }
 
     public override void _Process(double delta)
@@ -83,10 +86,20 @@ public partial class PrologueWatch : Node
 
         if (!_prologueSeen)
         {
-            string? script = _main.DiagnosticsLatestStep()?.Script;
+            var step = _main.DiagnosticsLatestStep();
+            string? script = step?.Script;
             if (script is { Length: > 0 } && IsPrologueScript(script))
             {
                 _prologueSeen = true;
+                // The engine's own log gets the two facts a device report needs before the text can be judged (#W224):
+                // the script ("[vm] script=SC0000.BIN loaded bytes=…") and the first instruction of it
+                // ("[vm] exec opcode=0x… at=0x…"). Both come from the trace's newest step — the real executed one.
+                if (step is { } first)
+                {
+                    IosHost.RecordScriptLoaded(first.Script, ScriptBytes(first.Script));
+                    IosHost.RecordOpcode(first.Opcode, first.Offset);
+                }
+
                 // "Before the prologue runs" is exactly here: the first step inside the prologue script. The host's own
                 // BeginPrologue writes the script-load line and arms the jump trace; the shell's own report below names
                 // the script it actually saw.
@@ -119,6 +132,29 @@ public partial class PrologueWatch : Node
         string name = Path.GetFileName(script.Trim());
         return name.Equals(PrologueTextProbe.PrologueScript, StringComparison.OrdinalIgnoreCase)
                || name.Equals(Path.GetFileNameWithoutExtension(PrologueTextProbe.PrologueScript), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The script's size, read from the game root's loose layer (the layer the prologue's first script is in). A script
+    /// only present in an archive reports <c>0</c>: the line still names it, and the engine's own read count follows.
+    /// </summary>
+    /// <param name="script">The script name the trace reported.</param>
+    /// <returns>The loose file's size in bytes, or 0.</returns>
+    private int ScriptBytes(string script)
+    {
+        try
+        {
+            string path = Path.Combine(_gameRoot, Path.GetFileName(script));
+            return File.Exists(path) ? (int)new FileInfo(path).Length : 0;
+        }
+        catch (IOException)
+        {
+            return 0;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return 0;
+        }
     }
 
     private void ProbeData()
