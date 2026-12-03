@@ -28,16 +28,19 @@ public partial class PreviewScreen : Control
     private Button _next = null!;
 
     private string _currentFile = ScriptPreviewBuilder.KnownFiles[0];
+    private string _root = string.Empty;
     private int _skip;
 
     public override void _Ready()
     {
         ShellUi.Guard(this, "Preview._Ready", () =>
         {
+            ShellStatus.Note("page", "Preview");
             BuildLayout();
             ShellUi.AddBackground(this);
             ShellSelfCheck.Add(this, "preview");
             ShellUi.StyleAll(this);
+            _root = ShellPaths.GameDataRoot();
             string firstAvailable = ScriptPreviewBuilder.KnownFiles.FirstOrDefault(Exists) ?? _currentFile;
             _currentFile = firstAvailable;
             SelectInDropdown(firstAvailable);
@@ -47,10 +50,12 @@ public partial class PreviewScreen : Control
 
     private void BuildLayout()
     {
-        var layout = new VBoxContainer { Name = "Layout" };
-        layout.SetAnchorsPreset(LayoutPreset.FullRect);
+        // The page scrolls as a whole, exactly like the library and settings pages: with the real font metrics the
+        // column is taller than a 390-unit screen (the 844x390 gate caught the Layout at 371 units, 17 past the
+        // inset), and a container is never allowed to shrink below its children's combined minimum. One scroll for the
+        // page, no nested scroll: the body text below grows the column instead of owning a second scroll view.
+        VBoxContainer layout = ShellUi.AddScrollingLayout(this);
         layout.AddThemeConstantOverride("separation", 8);
-        AddChild(layout);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);
@@ -87,16 +92,16 @@ public partial class PreviewScreen : Control
         locate.Pressed += LocateKnownSample;
         pager.AddChild(locate);
 
-        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        layout.AddChild(scroll);
+        // FitContent: the label is exactly as tall as its lines, so the page's scroll (not a second one) reaches them.
         _body = new RichTextLabel
         {
             BbcodeEnabled = true,
             FitContent = true,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SelectionEnabled = true,
         };
-        scroll.AddChild(_body);
+        layout.AddChild(_body);
     }
 
     private void SelectInDropdown(string name)
@@ -110,11 +115,15 @@ public partial class PreviewScreen : Control
 
     private void Load(int skip)
     {
-        string path = Path.Combine(ShellPaths.ImportPath(), _currentFile);
+        _root = ShellPaths.GameDataRoot();
+        // One line, so a run proves the page reads through the same Documents resolution as everything else (and never
+        // the .app bundle, which was the v0.2.3 device bug).
+        GD.Print($"[preview] root={_root} file={_currentFile}");
+        string path = Path.Combine(_root, _currentFile);
         if (!File.Exists(path))
         {
-            _header.Text = $"文件：{_currentFile}（{ShellPaths.ImportPath()}/）";
-            _status.Text = $"找不到这个脚本。把导入规格的文件平铺放到：\n{ShellPaths.ImportPath()}/\n"
+            _header.Text = $"文件：{_currentFile}（{_root}/）";
+            _status.Text = $"找不到这个脚本。把游戏文件夹放到：\n{_root}/\n"
                            + "至少需要 SYSTEM4.BIN、SYS4INI.BIN、DATA1~6.ALF、APPEND0N.AAI 与同名 .ALF。";
             _body.Text = string.Empty;
             _prev.Disabled = true;
@@ -183,7 +192,7 @@ public partial class PreviewScreen : Control
     /// <summary>Jumps to the page holding the calibration sample.</summary>
     private void LocateKnownSample()
     {
-        string path = Path.Combine(ShellPaths.ImportPath(), ScriptPreview.KnownFile);
+        string path = Path.Combine(_root, ScriptPreview.KnownFile);
         if (!File.Exists(path))
         {
             _status.Text = $"没有 {ScriptPreview.KnownFile}，无法定位已知样本。";
@@ -197,5 +206,5 @@ public partial class PreviewScreen : Control
         Load(index < 0 ? 0 : index / PageSize * PageSize);
     }
 
-    private static bool Exists(string name) => File.Exists(Path.Combine(ShellPaths.ImportPath(), name));
+    private bool Exists(string name) => File.Exists(Path.Combine(_root, name));
 }

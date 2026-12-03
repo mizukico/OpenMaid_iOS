@@ -20,6 +20,7 @@ public partial class SettingsScreen : Control
     {
         ShellUi.Guard(this, "Settings._Ready", () =>
         {
+            ShellStatus.Note("page", "Settings");
             BuildLayout();
             ShellUi.AddBackground(this);
             ShellSelfCheck.Add(this, "settings");
@@ -30,10 +31,8 @@ public partial class SettingsScreen : Control
 
     private void BuildLayout()
     {
-        var layout = new VBoxContainer { Name = "Layout" };
-        layout.SetAnchorsPreset(LayoutPreset.FullRect);
+        VBoxContainer layout = ShellUi.AddScrollingLayout(this);
         layout.AddThemeConstantOverride("separation", 10);
-        AddChild(layout);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);
@@ -55,8 +54,9 @@ public partial class SettingsScreen : Control
         preview.Pressed += () => GetTree().ChangeSceneToFile("res://Preview.tscn");
         layout.AddChild(preview);
 
-        // Import lives here as well as on the boot guidance: this is the page a user opens when the library is empty.
-        layout.AddChild(new ImportPanel(Refresh));
+        var status = new Button { Text = "状态 / 诊断（截图用） [Status]" };
+        status.Pressed += () => GetTree().ChangeSceneToFile("res://Status.tscn");
+        layout.AddChild(status);
 
         // Diagnostics actions (contract §6): capture one frame, and export the zip the user can hand over.
         var diagnostics = new HBoxContainer();
@@ -118,7 +118,7 @@ public partial class SettingsScreen : Control
             : $"已注册（{EngineLaunchBridge.Current.GetType().Name}）";
         _status.Text = $"引擎入口：{engine}\n"
                        + $"Documents：{documents}\n"
-                       + $"游戏数据应放：{ShellPaths.ImportPath()}/\n"
+                       + $"游戏数据应放：{ShellPaths.GamesRoot()}/（游戏文件夹名字随意）\n"
                        + $"user://：{ProjectSettings.GlobalizePath("user://")}";
     }
 }

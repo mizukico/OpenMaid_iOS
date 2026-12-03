@@ -26,10 +26,11 @@ namespace IosShell;
 /// The decision itself lives in <see cref="FontSourcePolicy"/>, which a desktop test can exercise without Godot.
 /// </para>
 /// <para>
-/// <b>Nothing here may throw.</b> A package with no font files, a broken font file, an unreadable <c>user://</c> and a
-/// system font that resolves to nothing are all ordinary states: each is caught, logged and answered with the next
-/// candidate, and the last answer is always a <see cref="SystemFont"/> object — the UI keeps drawing with Latin glyphs
-/// instead of the scene dying half-built.
+/// <b>Nothing here may throw, and nothing may create a font that cannot load.</b> A package with no font files, a broken
+/// font file and an unreadable <c>user://</c> are all ordinary states: each is caught, logged and answered with the next
+/// candidate, and the last answer is the engine's own default font. No <see cref="SystemFont"/> is ever constructed: it
+/// resolves its family lazily, and a family the platform names but cannot load makes FreeType log
+/// <c>Error loading font: ''</c> — the exact line that failed the v0.3.0 headless gate.
 /// </para>
 /// </remarks>
 internal static class ShellTheme
@@ -57,6 +58,9 @@ internal static class ShellTheme
     private static string _source = "unresolved";
     private static bool? _hasCjk;
     private static bool _usingEngineDefault;
+    private static Font? _systemFont;
+    private static string _systemFamily = string.Empty;
+    private static bool _systemProbeDone;
 
     /// <summary>The UI font; never null, never throws — the system font is the last candidate.</summary>
     public static Font Font
@@ -244,15 +248,24 @@ internal static class ShellTheme
     }
 
     /// <summary>
-    /// A system font, but only when the platform resolves one of <see cref="SystemNames"/> to a real file. Returns null
-    /// when none does — then no <see cref="SystemFont"/> object exists at all, so nothing can log a FreeType error for an
-    /// empty path.
+    /// A system font, loaded from the font file the platform names — never a <see cref="SystemFont"/> object. A
+    /// <c>SystemFont</c> resolves its family lazily, and when the platform names a family it cannot actually load, the
+    /// load fails with an empty path and FreeType logs <c>Error loading font: ''</c> (the CI runner's state). Reading
+    /// the file ourselves means a family is used only when a real file exists, and no empty-path load can happen.
     /// </summary>
-    /// <returns>A working system font, or null.</returns>
-    public static Font? TrySystemFont()
+    /// <param name="family">The family name that resolved, or an empty string.</param>
+    /// <returns>A loaded font, or null when no family resolves to a readable file.</returns>
+    public static Font? TrySystemFont(out string family)
     {
-        // The smoke's "no font anywhere" switch covers this too: the CI runner the gate runs on has no font that
-        // resolves, so the case has to be exercisable on a host where one would.
+        family = _systemFamily;
+        if (_systemProbeDone)
+        {
+            return _systemFont;
+        }
+
+        _systemProbeDone = true;
+        // The smoke's "no font anywhere" switch covers this too: the CI runner the gate runs on may name a family it
+        // cannot load, so the state has to be exercisable on a host where one would.
         if (HasArgument("--font-none"))
         {
             return null;
@@ -262,12 +275,17 @@ internal static class ShellTheme
         {
             try
             {
-                if (string.IsNullOrEmpty(OS.GetSystemFontPath(name)))
+                string path = OS.GetSystemFontPath(name);
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
                 {
                     continue;
                 }
 
-                return new SystemFont { FontNames = [name], AllowSystemFallback = true };
+                Font font = new FontFile { Data = File.ReadAllBytes(path) };
+                _systemFont = font;
+                _systemFamily = name;
+                family = name;
+                return font;
             }
             catch (Exception error)
             {
@@ -277,6 +295,10 @@ internal static class ShellTheme
 
         return null;
     }
+
+    /// <summary>A system font, or null when none resolves (see the out-parameter overload).</summary>
+    /// <returns>A loaded font, or null.</returns>
+    public static Font? TrySystemFont() => TrySystemFont(out _);
 
     /// <summary>The engine's own default font: the UI keeps it when no custom font could be resolved.</summary>
     private static Font EngineDefaultFont()
@@ -389,10 +411,6 @@ internal static class ShellTheme
         }
     }
 
-    private static Font NewSystemFont()
-    {
-        return TrySystemFont() ?? EngineDefaultFont();
-    }
 
     private static Font? TryLoad(string path)
     {

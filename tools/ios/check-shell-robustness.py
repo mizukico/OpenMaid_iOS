@@ -98,14 +98,19 @@ class Checker:
         )
         self.check(
             "No SystemFont is created unless the platform resolves a real family",
-            "OS.GetSystemFontPath(" in theme and "return null;" in theme
-            and re.search(r"public static Font\? TrySystemFont\(\)[\s\S]{0,900}?return null;", theme) is not None,
-            "TrySystemFont() checks GetSystemFontPath and returns null",
+            "OS.GetSystemFontPath(" in theme and "File.Exists(path)" in theme
+            and re.search(r"public static Font\? TrySystemFont\(out string family\)[\s\S]{0,1200}?return null;", theme) is not None,
+            "TrySystemFont() checks GetSystemFontPath + File.Exists and returns null",
+        )
+        self.check(
+            "The shell never constructs a SystemFont (the empty-path FreeType source)",
+            "new SystemFont" not in theme and "new SystemFont" not in selfcheck,
+            "no 'new SystemFont' in ShellTheme.cs or ShellSelfCheck.cs",
         )
         self.check(
             "The self-check probes the system font through the guarded lookup",
-            "ShellTheme.TrySystemFont()" in selfcheck and "new SystemFont" not in selfcheck,
-            "shell self-check has no SystemFont construction",
+            "ShellTheme.TrySystemFont(out" in selfcheck and "new SystemFont" not in selfcheck,
+            "shell self-check reads the guarded system font and constructs none",
         )
         self.check(
             "ShellTheme resolves through FontSourcePolicy and always has a default",
@@ -165,9 +170,9 @@ class Checker:
 
         # 8. The headless smoke path exists and is fully disclosed (docs/SHELL-SMOKE.md lists every switch).
         self.check(
-            "IosBoot has a --smoke mode that instantiates all four pages and quits with a code",
-            '--smoke' in boot and "RunSmoke" in boot and "FinishSmoke" in boot and "GetTree().Quit(" in boot,
-            "RunSmoke + FinishSmoke + Quit(code)",
+            "IosBoot has a --smoke mode that instantiates all pages, measures, and quits with a code",
+            '--smoke' in boot and "RunSmoke" in boot and "MeasureSmokeLayout" in boot and "GetTree().Quit(" in boot,
+            "RunSmoke + MeasureSmokeLayout + Quit(code)",
         )
         paths = self.read(str(shell / "ShellPaths.cs"))
         self.check(
@@ -216,6 +221,241 @@ class Checker:
             "UIDocumentPickerViewController" in bridge and "UIFileSharingEnabled" in bridge
             and "reference implementation" in bridge,
             "bridge contract, plist keys, and its status",
+        )
+
+        # 10. The font-noise control experiment is in the tree, so the gate can always answer "whose noise is it".
+        try:
+            probe = self.read("tools/shell/font-probe/probe.gd")
+            self.check(
+                "The font control probe exists (bare project, default theme font)",
+                "Label.new()" in probe and "get_system_font_path" in probe and "quit(0)" in probe,
+                "tools/shell/font-probe/probe.gd",
+            )
+        except FileNotFoundError:
+            self.check("The font control probe exists (bare project, default theme font)", False,
+                       "missing tools/shell/font-probe/probe.gd")
+
+        # 11. The FreeType waiver is conditional: per pattern, empty path only, and only with this run's probe evidence.
+        smoke = self.read("tools/shell/smoke-shell.py")
+        self.check(
+            "The FreeType waiver is conditional on the same run's probe, per pattern",
+            "def judge_waivable(" in smoke
+            and "for name, pattern in WAIVABLE.items()" in smoke
+            and "if kind not in reproduced:" in smoke
+            and "self.waived_counts" in smoke,
+            "judge_waivable(reproduced patterns) + per-pattern waived counters",
+        )
+        self.check(
+            "A FreeType line with a named path is never waived",
+            re.search(r'if "FreeType" in line:\s*\n\s*unwaived\.append\(line\)', smoke) is not None,
+            "every non-waivable FreeType line lands in unwaived",
+        )
+        self.check(
+            "The font-cache companion needs its cause in the same output",
+            "require_freetype_sibling" in smoke and "has_empty_path_sibling" in smoke,
+            "companion waived only next to an empty-path line",
+        )
+        self.check(
+            "The summary counts both waiver kinds",
+            'f"{name}={self.waived_counts[name]}"' in smoke,
+            "waived: freetype-empty-path=N, ensure-cache-for-size=M",
+        )
+        self.check(
+            "The generic ERROR check subtracts the same waived set as the dedicated ones",
+            "def judge_run(" in smoke and "verdict.generic_ok" in smoke
+            and re.search(r"generic_errors = \[line for line in lines\s*\n\s*if line\.lstrip\(\)\.startswith\(ERROR_PREFIX\) and line not in waived_lines\]", smoke) is not None,
+            "one Verdict, one waived set, used by all three checks",
+        )
+
+        # 12. Screen adaptation: logical units, a safe-area inset, and a gate that measures the layout.
+        project = self.read("overlay/godot/shell/project.godot")
+        self.check(
+            "The shell project stretches a logical canvas and locks landscape",
+            'window/stretch/mode="canvas_items"' in project
+            and 'window/stretch/aspect="expand"' in project
+            and "window/size/viewport_width=1280" in project
+            and "window/size/viewport_height=720" in project
+            and "window/handheld/orientation=0" in project,
+            "canvas_items + expand + 1280x720 + landscape",
+        )
+        safe = self.read(str(shell / "ShellSafeArea.cs"))
+        self.check(
+            "The safe area is read once, with an empty-rect fallback and a logged reason",
+            "GetDisplaySafeArea()" in safe and "Vector4.Zero" in safe and "safe-area source=" in safe,
+            "Insets() converts device pixels and logs its source",
+        )
+        self.check(
+            "Every page's column is inset by the safe area",
+            self.read(str(shell / "ShellUi.cs")).count("ShellSafeArea.Insets(page)") == 2
+            and all("ShellUi.AddLayout(this)" in source or "ShellUi.AddScrollingLayout(this)" in source
+                    for source in [self.read(str(shell / f"{name}.cs"))
+                                   for name in ("GameLibraryScreen", "SettingsScreen", "PreviewScreen",
+                                                "FontCoverageScreen")]),
+            "AddLayout / AddScrollingLayout used by all pages",
+        )
+        self.check(
+            "The smoke measures the layout and asserts the bottom navigation",
+            "MeasureSmokeLayout" in boot and "nav_bottom=" in boot and "nav_limit" in boot
+            and "SubViewport" in boot,
+            "MeasureSmokeLayout: rects, nav_bottom vs nav_limit, at the requested logical size",
+        )
+        self.check(
+            "The layout rule judges fixed chrome and only the width of scroll content",
+            "JudgeFixed(" in boot and "JudgeScroll(" in boot and "content-too-wide" in boot
+            and "layout-violation" in boot,
+            "fixed rows must be inside the safe area; scrolled rows are judged by width, and violations are named",
+        )
+        self.check(
+            "The status page's action row wraps on a narrow screen",
+            "HFlowContainer" in self.read(str(shell / "StatusScreen.cs")),
+            "HFlowContainer for the five actions",
+        )
+        self.check(
+            "The preview page scrolls as a whole (no nested scroll)",
+            "ShellUi.AddScrollingLayout(this)" in self.read(str(shell / "PreviewScreen.cs"))
+            and "new ScrollContainer" not in self.read(str(shell / "PreviewScreen.cs"))
+            and "FitContent = true" in self.read(str(shell / "PreviewScreen.cs")),
+            "PreviewScreen: AddScrollingLayout, the body label grows the column instead of owning a second scroll",
+        )
+        self.check(
+            "The gate runs the layout cases at two logical sizes",
+            'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
+            and "def check_layout(" in smoke and "every page's layout is inside the safe area" in smoke,
+            "cases E/F + check_layout",
+        )
+
+        # 12b. The smoke run is isolated (#W204): private project copies, private user://, a lock only around the build.
+        self.check(
+            "Each smoke run gets a private work tree and project copies",
+            "def copy_project(" in smoke and "use_custom_user_dir" in smoke
+            and 'root / "shell"' in smoke and 'root / "probe"' in smoke
+            and "documents-{" in smoke,
+            "copy_project + custom user dir + per-case Documents",
+        )
+        self.check(
+            "Only the shared dotnet build is locked, and it waits",
+            "class BuildLock" in smoke and "O_CREAT | os.O_EXCL" in smoke and "time.sleep(0.5)" in smoke,
+            "BuildLock: exclusive create, wait, stale takeover",
+        )
+        self.check(
+            "A failing run prints its work directory and the failing case's output tail",
+            "run-dir=" in smoke and "output line(s)" in smoke,
+            "report(): run-dir + last 20 lines per failed case",
+        )
+
+        # 13. The status page and the run log (#W188): readable on a screenshot, written to Documents, crash-traced.
+        status = self.read(str(shell / "StatusScreen.cs"))
+        self.check(
+            "The status page prints the summary, the log path and its field count",
+            "[status] summary=" in status and "[status] log=" in status and "[status] ready fields=" in status,
+            "three evidence lines the gate asserts on",
+        )
+        self.check(
+            "The status page can copy the summary (no copy-path button: the user vetoed it)",
+            "ClipboardSet(" in status and "[Copy summary]" in status and "[Copy log path]" not in status,
+            "copy summary only",
+        )
+        status_logic = self.read(str(shell / "ShellStatus.cs"))
+        self.check(
+            "The run log is opened at startup and crash records include the log path",
+            "ShellLog.Create(" in status_logic and "RecordFailure(" in status_logic
+            and "[fatal] log=" in status_logic,
+            "Start() creates the log; RecordFailure() writes facts, stack and path",
+        )
+        self.check(
+            "The fatal page shows the log path",
+            "ShellStatus.RecordFailure(page" in ui and "[shell] fatal log=" in ui and "log: {logPath}" in ui,
+            "error page carries 'log: <path>'",
+        )
+        self.check(
+            "The settings page opens the status page",
+            'res://Status.tscn' in self.read(str(shell / "SettingsScreen.cs")),
+            "[Status] button in settings",
+        )
+        self.check(
+            "The boot navigation is pinned outside the scrolling column",
+            'Name = "Content"' in boot and "new ScrollContainer" in boot
+            and re.search(r'column\.AddChild\(_detail\);\s*\n[\s\S]{0,600}?layout\.AddChild\(Navigation\(\)\);', boot) is not None,
+            "detail + rescan scroll; the nav row is the last child of the layout",
+        )
+        self.check(
+            "The boot page has no import panel and offers [Rescan] instead",
+            'new ImportPanel(' not in boot and '"[Rescan]"' in boot,
+            "no ImportPanel on the page; a [Rescan] button is present",
+        )
+        self.check(
+            "The Games folder is created at startup",
+            "GameLibrary.EnsureGamesRoot(" in boot and "games-folder=" in boot,
+            "EnsureGamesFolder() in _Ready, one log line either way",
+        )
+        self.check(
+            "A game folder may be any name: the scan resolves the header, two levels deep",
+            "GameLibraryLayout.FindGameRoot(" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibrary.cs")
+            and "MaxDepth = 2" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibraryLayout.cs"),
+            "FindGameRoot(entry) with MaxDepth 2",
+        )
+        self.check(
+            "The guidance never names a fixed game folder",
+            "arterial" not in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameLibraryFlow.cs").split("Guidance(")[-1],
+            "Guidance() mentions the Games folder and the two magic values, not 'arterial'",
+        )
+
+        # 15. File names are matched case-insensitively on the read side only (#W207): exact first, real name opened.
+        lookup = self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameFileLookup.cs")
+        self.check(
+            "A file name is resolved exactly first, then by a unique lowercase match",
+            "if (_files.FileExists(exact))" in lookup and "ToLowerInvariant()" in lookup
+            and "names.Count > 1" in lookup,
+            "exact probe -> lowercase index -> ambiguity (never a choice)",
+        )
+        self.check(
+            "The fallback opens the real name, never the constructed one, and never changes anything",
+            "match.UsedFallback" in lookup or "UsedFallback: true" in lookup,
+            "GameFileMatch carries the disk name; the lookup only maps",
+        )
+        self.check(
+            "The validator and the provider both go through the lookup",
+            "GameFileLookup(root, files)" in self.read("platform/ios/Ome.Platform.Ios/GameLibrary/GameDataValidator.cs")
+            and "GameFileLookup.FindIn(root, \"SYS4INI.BIN\")" in
+                self.read("platform/ios/Ome.Platform.Ios/Assets/ResourceProvider.cs"),
+            "validator + provider resolve names through GameFileLookup",
+        )
+
+        # 14. The status evidence must not depend on the page's chrome or on a writable Documents (#W200 determinism).
+        self.check(
+            "The status evidence is printed before the page's UI is built",
+            re.search(r"Report\(facts\);\s*\n\s*ShellUi\.Guard\(this, \"Status\._Ready\"", status) is not None,
+            "Report(facts) runs first; the UI build is guarded afterwards",
+        )
+        self.check(
+            "The run log falls back to user:// when Documents cannot be written",
+            "user://" in status_logic and "cannot write the log under" in status_logic,
+            "Start() tries Documents, then user://, and logs the failure",
+        )
+        self.check(
+            "The smoke's page line names which page failed",
+            'failed=' in boot and "_smokeFailures" in boot,
+            "[smoke] pages=N/6 failed=none|<page>(where)",
+        )
+
+        # 15. The Documents directory is the sandbox one (#W209): user:// only on iOS, never the .app bundle.
+        paths = self.read(str(shell / "ShellPaths.cs"))
+        self.check(
+            "The Documents directory never comes from GetSystemDir on iOS",
+            "OS.GetUserDataDir" in paths
+            and re.search(r'"iOS", StringComparison\.OrdinalIgnoreCase\)\s*\n?\s*\? null', paths) is not None,
+            "iOS: user-data only; the platform answer is skipped",
+        )
+        policy = self.read("platform/ios/Ome.Platform.Ios/DocumentsPathPolicy.cs")
+        self.check(
+            "A path inside an .app bundle is refused by segment",
+            "DocumentsPathPolicy.Resolve(" in paths and "IsInsideAppBundle" in policy and 'EndsWith(".app"' in policy,
+            "DocumentsPathPolicy refuses any *.app segment",
+        )
+        self.check(
+            "Startup prints the resolved Documents path and its source",
+            "[shell] documents=" in paths and "source=" in paths,
+            "[shell] documents=<path> source=override|user-data|fallback",
         )
 
         return self.report()

@@ -1,0 +1,10 @@
+﻿config_version=5
+
+[application]
+
+config/name="FontProbe"
+run/main_scene="res://probe.tscn"
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)

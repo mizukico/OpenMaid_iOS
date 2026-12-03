@@ -65,7 +65,10 @@ internal static class ShellUi
         page.MoveChild(background, 0);
     }
 
-    /// <summary>A page's main column: full rect, small margins, a fixed separation.</summary>
+    /// <summary>The page margin in logical units, kept inside the safe area on top of the device insets.</summary>
+    public const float Margin = 12f;
+
+    /// <summary>A page's main column: the safe area inset, a small margin, and a fixed separation.</summary>
     /// <param name="page">The page being built.</param>
     /// <returns>The container, already added as the last child.</returns>
     public static VBoxContainer AddLayout(Control page)
@@ -73,12 +76,38 @@ internal static class ShellUi
         ArgumentNullException.ThrowIfNull(page);
         var layout = new VBoxContainer { Name = "Layout" };
         layout.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-        layout.OffsetLeft = 16;
-        layout.OffsetTop = 12;
-        layout.OffsetRight = -16;
-        layout.OffsetBottom = -12;
+        // The notch and the Home indicator are carved out first, then the page margin: in logical units, so the
+        // bottom navigation can never sit under the indicator (the v0.2.3 device report).
+        Vector4 safe = ShellSafeArea.Insets(page);
+        layout.OffsetLeft = Margin + safe.X;
+        layout.OffsetTop = Margin + safe.Y;
+        layout.OffsetRight = -(Margin + safe.Z);
+        layout.OffsetBottom = -(Margin + safe.W);
         layout.AddThemeConstantOverride("separation", 8);
         page.AddChild(layout);
+        return layout;
+    }
+
+    /// <summary>
+    /// A page whose rows can exceed a short screen (the settings page): the column scrolls inside the safe area instead
+    /// of pushing its last row under the Home indicator.
+    /// </summary>
+    /// <param name="page">The page being built.</param>
+    /// <returns>The scrolling column, already added.</returns>
+    public static VBoxContainer AddScrollingLayout(Control page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        var scroll = new ScrollContainer { Name = "Scroll", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        Vector4 safe = ShellSafeArea.Insets(page);
+        scroll.OffsetLeft = Margin + safe.X;
+        scroll.OffsetTop = Margin + safe.Y;
+        scroll.OffsetRight = -(Margin + safe.Z);
+        scroll.OffsetBottom = -(Margin + safe.W);
+        page.AddChild(scroll);
+
+        var layout = new VBoxContainer { Name = "Layout", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(layout);
         return layout;
     }
 
@@ -203,6 +232,20 @@ internal static class ShellUi
             // Logging is not worth failing over.
         }
 
+        // The crash is the one thing the player will need to hand over: write the same facts and the stack to the run
+        // log, and put the path on the error page so a screenshot carries it even when the console is unreachable.
+        string logPath = "no log";
+        try
+        {
+            ShellStatus.RecordFailure(page, where, error);
+            logPath = ShellStatus.Log?.Path ?? "no log";
+            GD.Print($"[shell] fatal log={logPath}");
+        }
+        catch (Exception)
+        {
+            // Recording the failure must not fail the failure page.
+        }
+
         try
         {
             var cover = new ColorRect
@@ -217,7 +260,7 @@ internal static class ShellUi
             var text = new Label
             {
                 Name = "FatalText",
-                Text = Describe(where, error),
+                Text = Describe(where, error) + $"\n\nlog: {logPath}",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 VerticalAlignment = VerticalAlignment.Top,
                 MouseFilter = Control.MouseFilterEnum.Ignore,

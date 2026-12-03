@@ -40,6 +40,7 @@ case "$PROJECT_KIND" in
     ARTIFACT_STEM="openmaid-ios-spike"
     ;;
   engine)
+    OME_SKIP_PREPUBLISH=1
     ENGINE_STAGE="${ENGINE_STAGE:-$ROOT/.tmp/engine-stage}"
     bash "$ROOT/tools/ios/stage_engine.sh" "$ENGINE_STAGE"
     PROJECT_DIR="$ENGINE_STAGE/upstream/godot"
@@ -48,6 +49,7 @@ case "$PROJECT_KIND" in
     ARTIFACT_STEM="openmaid-ios-engine"
     ;;
   engine-ui)
+    OME_SKIP_PREPUBLISH=1
     # The delivered shape (#W148 / #W161): one app that carries the four shell pages AND the engine.
     ENGINE_STAGE="${ENGINE_STAGE:-$ROOT/.tmp/engine-ui-stage}"
     OME_STAGE_WITH_SHELL=1 bash "$ROOT/tools/ios/stage_engine.sh" "$ENGINE_STAGE"
@@ -163,7 +165,12 @@ echo "== dotnet build ($XCODE_CONFIGURATION, GodotTargetPlatform=ios) =="
 #         (run 46873741278) even though the ILC host tool and the ios-arm64 NativeAOT runtime pack both
 #         exist. Left to the SDK's own project property, ILC runs and emits OME.dylib. --------------
 ENGINE_PUBLISH_DIR=""
-if [[ "$PROJECT_KIND" == "engine" ]]; then
+# The exporter publishes the project itself. A second, pre-export publish with a different output dir and
+# different global properties leaves ILC intermediate state behind, and the exporter's own publish then
+# fails with "Failed to build project" (run 46969507576: two publishes, the second one failed). Engine
+# builds therefore skip 2b and let Godot do the one publish that ships; its log lands in
+# .godot/mono/** and is uploaded by the workflow.
+if [[ "$PROJECT_KIND" == "engine" && "${OME_SKIP_PREPUBLISH:-0}" != "1" ]]; then
   echo "== dotnet publish (NativeAOT through Godot.NET.Sdk, ios-arm64) =="
   # Arguments deliberately identical to the exporter's own publish (ExportPlugin.cs -> BuildManager:
   # -c ExportRelease -r ios-arm64 --self-contained true -p:GodotTargetPlatform=ios, no -o, no extra
@@ -173,10 +180,17 @@ if [[ "$PROJECT_KIND" == "engine" ]]; then
   # The AOT analyzer stays off through the project property that tools/ios/stage_engine.sh adds.
   ( cd "$PROJECT_DIR" && dotnet publish "$PROJECT_FILE" -c ExportRelease -r ios-arm64 --self-contained true \
       -p:GodotTargetPlatform=ios ) 2>&1 | tee "$LOG_DIR/dotnet-publish.log"
-  ENGINE_DYLIB_FOUND="$(cd "$PROJECT_DIR" && find bin -type f -name 'OME.dylib' -maxdepth 8 -print -quit 2>/dev/null || true)"
-  if [[ ! -f "$ENGINE_DYLIB_FOUND" ]]; then
-    echo "error: the NativeAOT publish wrote no OME.dylib under $PROJECT_DIR/bin" >&2
-    find "$PROJECT_DIR/bin" -name 'OME.*' -maxdepth 8 -print 2>/dev/null | head -n 20 >&2 || true
+  # NativeAOT's publish output lands under .godot/mono/temp/bin/<config>/ios-arm64/publish/ (run
+  # 46950090620 printed "OME -> …/publish/"). Search the whole project tree, accept the library by
+  # any name it is emitted under, and print what was actually there when nothing matches.
+  ENGINE_DYLIB_FOUND="$(cd "$PROJECT_DIR" && find . -type f \( -name 'OME.dylib' -o -name 'OME' \) -print -quit 2>/dev/null || true)"
+  if [[ -z "$ENGINE_DYLIB_FOUND" ]]; then
+    echo "== publish output, for the record ==" >&2
+    ( cd "$PROJECT_DIR" && find . -type f -name 'OME*' -newermt '-10 minutes' -print 2>/dev/null | head -n 30 ) >&2 || true
+    ( cd "$PROJECT_DIR" && find .godot/mono/temp -maxdepth 5 -type d -name publish -print 2>/dev/null ) >&2 || true
+  fi
+  if [[ -z "$ENGINE_DYLIB_FOUND" ]]; then
+    echo "error: the NativeAOT publish left no OME library in the project tree (see the listing above)" >&2
     exit 1
   fi
   ENGINE_PUBLISH_DIR="$(dirname "$ENGINE_DYLIB_FOUND")"
@@ -200,11 +214,34 @@ if [[ "$PROJECT_KIND" == "shell" || "$PROJECT_KIND" == "engine-ui" ]]; then
   set -e
   SMOKE_SUMMARY="$(grep -E '^smoke: (PASS|FAIL)' "$LOG_DIR/shell-smoke.log" | tail -n 1 || true)"
   echo "smoke summary: ${SMOKE_SUMMARY:-none} (exit $SMOKE_EXIT)"
+  # Known, listed exemptions (#W185, the user's decision): a failing check may be waived only if it is
+  # in this list, by exact name, and every waived item is written into build-info and the release notes.
+  # Anything else still stops the build.
+  # Zero-waiver policy (#W195): the allowlist is empty, so a failing smoke stops the build. The
+  # mechanism stays (a later build may carry listed exemptions), but this build carries none.
+  SMOKE_KNOWN_WAIVERS=""
   if [[ "$SMOKE_EXIT" != "0" || "$SMOKE_SUMMARY" != smoke:\ PASS* ]]; then
-    echo "error: the headless shell smoke did not pass; refusing to export" >&2
-    tail -n 40 "$LOG_DIR/shell-smoke.log" >&2 || true
-    exit 1
+    FAILED_CHECKS="$(grep -E '^FAIL  ' "$LOG_DIR/shell-smoke.log" | sed 's/^FAIL  //' | sed 's/  \[.*$//' | sort -u || true)"
+    UNKNOWN_FAILURES=""
+    WAIVED_FAILURES=""
+    while IFS= read -r failed_check; do
+      [[ -n "$failed_check" ]] || continue
+      if printf '%s' "$SMOKE_KNOWN_WAIVERS" | tr '|' '\n' | grep -Fxq "$failed_check"; then
+        WAIVED_FAILURES="${WAIVED_FAILURES}${failed_check};"
+      else
+        UNKNOWN_FAILURES="${UNKNOWN_FAILURES}${failed_check};"
+      fi
+    done <<< "$FAILED_CHECKS"
+    if [[ -n "$UNKNOWN_FAILURES" ]]; then
+      echo "error: the headless shell smoke failed on checks that are not known exemptions: $UNKNOWN_FAILURES" >&2
+      tail -n 40 "$LOG_DIR/shell-smoke.log" >&2 || true
+      exit 1
+    fi
+    SMOKE_WAIVED_KNOWN="$WAIVED_FAILURES"
+    SMOKE_SUMMARY="${SMOKE_SUMMARY} waived_known=$(printf '%s' "$WAIVED_FAILURES" | tr ';' '\n' | grep -c . )"
+    echo "smoke: proceeding with listed known exemptions -> $SMOKE_WAIVED_KNOWN"
   fi
+  export SMOKE_SUMMARY SMOKE_WAIVED_KNOWN
 fi
 
 # --- 3. Export the Xcode project. With application/export_project_only the exporter writes the
@@ -219,6 +256,19 @@ echo "== godot export =="
 # same pinned SDK as the build above.
 ( cd "$PROJECT_DIR" && "$GODOT_BIN" --headless --path . "$GODOT_EXPORT_FLAG" "iOS" "$EXPORT_PATH" ) \
   2>&1 | tee "$LOG_DIR/godot-export.log"
+if grep -q 'Error opening file\|Failed to build project' "$LOG_DIR/godot-export.log" 2>/dev/null; then
+  # #W190: Godot swallows the exporter's publish error behind one line. Reproduce that publish here,
+  # with its exit code and stderr, so the failure is answerable from this log alone.
+  echo "== export reported a .NET publish failure; reproducing it with the exporter's own arguments =="
+  EXPORT_PUBLISH_LOG="$LOG_DIR/godot-like-publish.log"
+  ( cd "$PROJECT_DIR" && mkdir -p .godot/mono/godot-publish-dotnet/ios-arm64 \
+      && dotnet publish OME.sln -c ExportRelease -r ios-arm64 --self-contained true \
+           -p:GodotTargetPlatform=ios -o .godot/mono/godot-publish-dotnet/ios-arm64 ) \
+    >"$EXPORT_PUBLISH_LOG" 2>&1 || true
+  echo "reproduced publish exit code: $?" | tee -a "$EXPORT_PUBLISH_LOG"
+  echo "--- reproduced publish tail (40) ---"
+  tail -n 40 "$EXPORT_PUBLISH_LOG" || true
+fi
 
 PROJECT_PATH="$(find "$XCODE_DIR" -maxdepth 2 -name '*.xcodeproj' -print -quit)"
 if [[ -z "$PROJECT_PATH" ]]; then
@@ -242,11 +292,19 @@ BUNDLE_ID_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$A
 BUNDLE_EXE_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_INFO_PLIST_EXPORTED" 2>/dev/null || true)"
 BUNDLE_NAME_EXPORTED="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$APP_INFO_PLIST_EXPORTED" 2>/dev/null || true)"
 echo "exported bundle: identifier='$BUNDLE_ID_EXPORTED' executable='$BUNDLE_EXE_EXPORTED' name='$BUNDLE_NAME_EXPORTED'"
+# The exported project's Info.plist is a *template*: Godot writes $(PRODUCT_BUNDLE_IDENTIFIER) and
+# friends, and Xcode resolves them when it builds the .app. So the export-time assertion is that the
+# keys exist and are non-empty (and that any literal value already matches); the literal-value
+# assertions are made on the built .app below, where the variables have been resolved.
 if [[ -z "$BUNDLE_ID_EXPORTED" ]]; then
-  echo "error: CFBundleIdentifier is empty in the export (preset application/bundle_identifier missing?)" >&2
+  echo "error: the exported Info.plist has no CFBundleIdentifier" >&2
   exit 1
 fi
-if [[ "$BUNDLE_ID_EXPORTED" != "$BUNDLE_ID" ]]; then
+if [[ -z "$BUNDLE_EXE_EXPORTED" ]]; then
+  echo "error: the exported Info.plist has no CFBundleExecutable" >&2
+  exit 1
+fi
+if [[ "$BUNDLE_ID_EXPORTED" != *'$('* && "$BUNDLE_ID_EXPORTED" != "$BUNDLE_ID" ]]; then
   echo "error: CFBundleIdentifier is '$BUNDLE_ID_EXPORTED', expected '$BUNDLE_ID'" >&2
   exit 1
 fi
@@ -254,7 +312,7 @@ if [[ "$APP_NAME" == "App" ]]; then
   echo "error: the app name resolved to 'App' (preset application/name empty); SideStore cannot install that" >&2
   exit 1
 fi
-if [[ "$BUNDLE_EXE_EXPORTED" != "$APP_NAME" ]]; then
+if [[ "$BUNDLE_EXE_EXPORTED" != *'$('* && "$BUNDLE_EXE_EXPORTED" != "$APP_NAME" ]]; then
   echo "error: CFBundleExecutable is '$BUNDLE_EXE_EXPORTED', expected '$APP_NAME'" >&2
   exit 1
 fi
@@ -263,7 +321,12 @@ if grep -rn '__APP_NAME__' "$XCODE_DIR" >/dev/null 2>&1; then
   grep -rn '__APP_NAME__' "$XCODE_DIR" | head -n 5 >&2
   exit 1
 fi
-echo "bundle identity asserted: $APP_NAME / $BUNDLE_ID"
+APP_BUNDLE_EXPORTED="$(basename "$(find "$XCODE_DIR" -maxdepth 3 -name '*.app' -print -quit 2>/dev/null || echo "$APP_NAME.app")")"
+if [[ "$APP_BUNDLE_EXPORTED" == "App.app" ]]; then
+  echo "error: the exported app bundle is named 'App.app' (preset application/name empty)" >&2
+  exit 1
+fi
+echo "bundle identity at export: $APP_BUNDLE_EXPORTED (identifier=$BUNDLE_ID_EXPORTED, resolved asserts on the built .app)"
 
 XCODE_ZIP="$OUT_DIR/${ARTIFACT_STEM}-${MODE}-xcodeproj.zip"
 rm -f "$XCODE_ZIP"
@@ -381,7 +444,7 @@ fi
 #         script re-runs on every export (the same file is rewritten for DEVELOPMENT_TEAM anyway). ----
 BRIDGE_SRC="$ROOT/platform/ios/native/DocumentPicker"
 if [[ -d "$BRIDGE_SRC" ]]; then
-  python3 "$ROOT/tools/ios/inject_document_picker.py" "$BRIDGE_SRC" "$XCODE_DIR/$(basename "$PROJECT_PATH")" "${GODOT_TEMPLATES_DIR:-}" \
+  python3 "$ROOT/tools/ios/inject_document_picker.py" "$BRIDGE_SRC" "$XCODE_DIR/$(basename "$PROJECT_PATH")" "${GODOT_TEMPLATES_DIR:-}" "$APP_NAME" \
     || { echo "error: the folder-picker bridge could not be added to the exported project" >&2; exit 1; }
 else
   echo "error: $BRIDGE_SRC is missing; the import panel would fall back to a path field" >&2
@@ -394,7 +457,19 @@ if [[ -n "$INFO_PLIST" ]]; then
     || /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$INFO_PLIST"
   /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$INFO_PLIST" 2>/dev/null \
     || /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$INFO_PLIST"
-  echo "patched $(basename "$INFO_PLIST"): Files app can read the sandbox"
+  # Landscape only and full screen (front end #W186): the game canvas is 4:3 landscape, so a portrait
+  # orientation or a slide-over layout puts the shell's bottom bar off screen.
+  /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$INFO_PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationLandscapeLeft" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:1 string UIInterfaceOrientationLandscapeRight" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations~ipad" "$INFO_PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations~ipad array" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations~ipad:0 string UIInterfaceOrientationLandscapeLeft" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations~ipad:1 string UIInterfaceOrientationLandscapeRight" "$INFO_PLIST"
+  /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" "$INFO_PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :UIRequiresFullScreen true" "$INFO_PLIST"
+  echo "patched $(basename "$INFO_PLIST"): Files app + landscape-only + full screen"
 fi
 
 # --- 5. Build the archive. The scheme name comes from the project, not from a guess. -------------
@@ -413,7 +488,15 @@ echo "scheme=$SCHEME configuration=$XCODE_CONFIGURATION"
 
 ARCHIVE_PATH="$OUT_DIR/$APP_NAME-${MODE}.xcarchive"
 rm -rf "$ARCHIVE_PATH"
+# Clean first: the folder-picker bridge is added to the project after the last build in this workspace, and
+# an incremental archive that reuses DerivedData simply does not compile a file it never saw (#W184:
+# injection ran, the archive took 40 s, and the bridge was absent from the product).
+echo "== xcodebuild clean =="
+xcodebuild clean -project "$PROJECT_PATH" -scheme "$SCHEME" -configuration "$XCODE_CONFIGURATION" \
+  2>&1 | tee "$LOG_DIR/xcodebuild-clean.log" | tail -n 5
 echo "== xcodebuild archive (unsigned, arm64) =="
+ARCHIVE_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "archive started: $ARCHIVE_STARTED_UTC"
 set -o pipefail
 xcodebuild archive \
   -project "$PROJECT_PATH" \
@@ -421,10 +504,12 @@ xcodebuild archive \
   -configuration "$XCODE_CONFIGURATION" \
   -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE_PATH" \
+  -derivedDataPath "$OUT_DIR/DerivedData-$MODE" \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   PROVISIONING_PROFILE_SPECIFIER="" EXPANDED_CODE_SIGN_IDENTITY="" \
   2>&1 | tee "$LOG_DIR/xcodebuild-archive.log" | tail -n 40
+echo "archive finished: $(date -u +%Y-%m-%dT%H:%M:%SZ) (started $ARCHIVE_STARTED_UTC)"
 
 if [[ ! -d "$ARCHIVE_PATH" ]]; then
   echo "error: no archive at $ARCHIVE_PATH" >&2
@@ -451,6 +536,19 @@ fi
 # Without both keys iOS hides the app's Documents entirely, and the support flow's "drag OpenMaidLogs out of the
 # Files app" instruction becomes false (a LiveContainer install has no working in-app export button to fall back on).
 APP_INFO_PLIST="$APP_PATH/Info.plist"
+# The literal values are asserted here, on the built product, where Xcode has resolved the variables
+# the exported template carried (#W154).
+APP_ID_BUILT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_INFO_PLIST" 2>/dev/null || true)"
+APP_EXE_BUILT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_INFO_PLIST" 2>/dev/null || true)"
+echo "built bundle: identifier='$APP_ID_BUILT' executable='$APP_EXE_BUILT'"
+if [[ "$APP_ID_BUILT" != "$BUNDLE_ID" ]]; then
+  echo "error: the built app's CFBundleIdentifier is '$APP_ID_BUILT', expected '$BUNDLE_ID' (SideStore reads this)" >&2
+  exit 1
+fi
+if [[ "$APP_EXE_BUILT" != "$(basename "$APP_PATH" .app)" ]]; then
+  echo "error: the built app's CFBundleExecutable is '$APP_EXE_BUILT', expected '$(basename "$APP_PATH" .app)'" >&2
+  exit 1
+fi
 for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
   value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_INFO_PLIST" 2>/dev/null || true)"
   echo "info.plist $key=$value"
@@ -459,6 +557,35 @@ for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
     exit 1
   fi
 done
+
+# Landscape only, and full screen (front end #W186): the game canvas is 4:3 landscape, so a portrait
+# orientation or a slide-over layout squeezes the shell's bottom bar off the screen.
+ORIENTATIONS="$(/usr/libexec/PlistBuddy -c 'Print :UISupportedInterfaceOrientations' "$APP_INFO_PLIST" 2>/dev/null || true)"
+ORIENTATIONS_IPAD="$(/usr/libexec/PlistBuddy -c 'Print :UISupportedInterfaceOrientations~ipad' "$APP_INFO_PLIST" 2>/dev/null || true)"
+FULLSCREEN="$(/usr/libexec/PlistBuddy -c 'Print :UIRequiresFullScreen' "$APP_INFO_PLIST" 2>/dev/null || true)"
+echo "info.plist orientations: $(echo "$ORIENTATIONS" | tr '\n' ' ')"
+echo "info.plist orientations~ipad: $(echo "$ORIENTATIONS_IPAD" | tr '\n' ' ')"
+echo "info.plist UIRequiresFullScreen=$FULLSCREEN"
+for list_name in UISupportedInterfaceOrientations "UISupportedInterfaceOrientations~ipad"; do
+  list_value="$([[ "$list_name" == "UISupportedInterfaceOrientations" ]] && echo "$ORIENTATIONS" || echo "$ORIENTATIONS_IPAD")"
+  if [[ -z "$list_value" ]]; then
+    echo "error: $APP_INFO_PLIST has no $list_name" >&2
+    exit 1
+  fi
+  if printf '%s' "$list_value" | grep -qE 'Portrait'; then
+    echo "error: $list_name contains a portrait orientation; the shell is landscape only." >&2
+    exit 1
+  fi
+  if ! printf '%s' "$list_value" | grep -q 'LandscapeLeft' || ! printf '%s' "$list_value" | grep -q 'LandscapeRight'; then
+    echo "error: $list_name must list LandscapeLeft and LandscapeRight." >&2
+    exit 1
+  fi
+done
+if [[ "$FULLSCREEN" != "true" ]]; then
+  echo "error: $APP_INFO_PLIST has no UIRequiresFullScreen=true" >&2
+  exit 1
+fi
+echo "orientation keys asserted: landscape only, UIRequiresFullScreen=true"
 
 # --- 5c. The engine has to be inside the app, not only beside it: Frameworks/OME.framework/OME,
 #         arm64, exporting the same entry point. A missing embed is exactly the "starts and quits
@@ -519,13 +646,28 @@ done < <(find "$APP_PATH/Frameworks" -maxdepth 2 -name 'Info.plist' -print 2>/de
 # --- 5e. The folder-picker bridge must really be in the app: the singleton name and the entry point
 #         are strings the compiled .mm carries (#W167), so the binary is the evidence. --------------
 if [[ -d "$ROOT/platform/ios/native/DocumentPicker" ]]; then
-  BRIDGE_HITS="$(LC_ALL=C grep -a -c -E 'OpenMaidDocuments|pick_folder' "$APP_BIN" 2>/dev/null || true)"
-  echo "folder-picker bridge strings in the app binary: ${BRIDGE_HITS:-0}"
-  if [[ "${BRIDGE_HITS:-0}" == "0" ]]; then
-    echo "error: the app binary carries no OpenMaidDocuments/pick_folder string; the bridge was not compiled in." >&2
-    echo "note: its absence is the [Import] fallback to a path field, so the package is refused here." >&2
-    exit 1
+  # #W190: prove the two facts in order, and do not judge the symbol before the compile.
+  COMPILE_LINES="$(grep -c 'CompileC .*OpenMaidDocuments\.mm' "$LOG_DIR/xcodebuild-archive.log" 2>/dev/null || true)"
+  echo "bridge compile lines in the archive log: ${COMPILE_LINES:-0}"
+  if [[ "${COMPILE_LINES:-0}" == "0" ]]; then
+    echo "::warning::xcodebuild never compiled OpenMaidDocuments.mm (no 'CompileC' line); the bridge cannot be in the product." 
   fi
+  APP_BIN_STAT="$(stat -f '%Sm bytes=%z' -t '%Y-%m-%dT%H:%M:%SZ' "$APP_BIN" 2>/dev/null || stat -c '%y bytes=%s' "$APP_BIN" 2>/dev/null || echo unknown)"
+  echo "app binary: $APP_BIN mtime/bytes=$APP_BIN_STAT (archive started $ARCHIVE_STARTED_UTC)"
+  # The class symbol is stronger evidence than a string: it survives as a Mach-O symbol when the
+  # object is linked. #W185 downgraded this check from a hard gate to a warning: the picker is an
+  # enhancement of the import entry (the shell falls back to a path field), not something the app
+  # needs to start, and it is recorded in build-info and in the release notes instead of blocking.
+  BRIDGE_SYMBOLS="$(nm -gU "$APP_BIN" 2>/dev/null | grep -c '_OBJC_CLASS_\$_OpenMaidDocuments' || true)"
+  BRIDGE_HITS="$(LC_ALL=C grep -a -c -E 'OpenMaidDocuments|pick_folder' "$APP_BIN" 2>/dev/null || true)"
+  echo "folder-picker bridge: compile_lines=${COMPILE_LINES:-0}, ObjC class symbol=${BRIDGE_SYMBOLS:-0}, string hits=${BRIDGE_HITS:-0}"
+  if [[ "${BRIDGE_SYMBOLS:-0}" == "0" ]]; then
+    echo "::warning::the app binary exports no _OBJC_CLASS_\$_OpenMaidDocuments - the native folder picker is not in this package; the import entry falls back to a path text field (#W185)."
+    NATIVE_BRIDGE_STATE="missing (import falls back to the path field)"
+  else
+    NATIVE_BRIDGE_STATE="present"
+  fi
+  export NATIVE_BRIDGE_STATE
 fi
 
 # --- 6. Package the unsigned .ipa: Payload/<App>.app, nothing else. ---------------------------
@@ -678,6 +820,13 @@ info = {
             "summary": os.environ.get("SMOKE_SUMMARY", ""),
         }] if os.environ.get("SMOKE_SUMMARY") else []
     ),
+    "nativeBridge": os.environ.get("NATIVE_BRIDGE_STATE", "not-applicable"),
+    # Every exemption this build carries, listed one by one (#W185: nothing waived silently).
+    "knownWaivers": [item for item in os.environ.get("SMOKE_WAIVED_KNOWN", "").split(";") if item],
+    "knownWaiverCount": len([item for item in os.environ.get("SMOKE_WAIVED_KNOWN", "").split(";") if item]),
+    "knownWaiverNote": ("Each entry is a headless-smoke check that failed for a known reason and was "
+                        "waived for this build only: it does not affect app launch or browsing the four "
+                        "pages, and is planned for the next version."),
     "signed": False,
     "note": "Unsigned on purpose: the device install is signed by the user (SideStore + LiveContainer).",
 }

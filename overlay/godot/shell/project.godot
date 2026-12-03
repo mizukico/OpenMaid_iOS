@@ -13,15 +13,23 @@ config_version=5
 [application]
 
 config/name="OpenMaid"
+config/version="v0.3.0"
 run/main_scene="res://IosBoot.tscn"
 run/flush_stdout_on_print=true
 
 [display]
 
-; The game is a 4:3 landscape canvas; the shell fixes the orientation before anything measures the viewport.
-window/size/viewport_width=640
-window/size/viewport_height=480
+; Landscape only, like the game itself: the shell and the engine must not reflow against each other when the
+; engine takes over. 0 is DisplayServer.SCREEN_LANDSCAPE.
 window/handheld/orientation=0
+
+; Logical size: every coordinate, font size and margin below is in these units, never in device pixels. The
+; stretch mode scales the logical canvas to the phone and `expand` lets the canvas grow on a wider/taller
+; screen instead of letterboxing, so the extra width of a modern iPhone becomes layout room.
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
 
 [dotnet]
 

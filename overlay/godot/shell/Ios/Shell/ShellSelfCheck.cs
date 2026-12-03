@@ -41,13 +41,13 @@ internal static class ShellSelfCheck
         {
             Font font = ShellTheme.Font;
             (int covered, int total) = ShellTheme.GlyphCount(font);
-            // The system font is only asked for, never created blind: an unresolved SystemFont would log a FreeType
-            // error for its empty path, which the headless gate rightly treats as a failure.
-            Font? system = ShellTheme.TrySystemFont();
+            // The system font is only asked for, never created as a SystemFont: an unresolved SystemFont logs a
+            // FreeType error for its empty path, which the headless gate rightly treats as a failure.
+            Font? system = ShellTheme.TrySystemFont(out string systemFamily);
             (int systemCovered, int systemTotal) = system is null
                 ? (0, ShellTheme.GlyphProbe.Length)
                 : ShellTheme.GlyphCount(system);
-            string systemName = system is null ? "none" : DescribeFamily(system);
+            string systemName = system is null ? "none" : systemFamily;
 
             var line = new StringBuilder(160);
             line.Append(Prefix)
@@ -99,7 +99,8 @@ internal static class ShellSelfCheck
             label.AddThemeFontSizeOverride("font_size", 14);
             ShellTheme.Install(page);
 
-            Control? layout = page.GetNodeOrNull<Control>("Layout");
+            Control? layout = (Control?)page.GetNodeOrNull<Control>("Layout")
+                              ?? page.FindChild("Layout", recursive: true, owned: false) as Control;
             if (layout is not null)
             {
                 layout.AddChild(label);
@@ -162,16 +163,5 @@ internal static class ShellSelfCheck
         + "Required: SYSTEM4.BIN, SYS4INI.BIN, DATA1.ALF..DATA6.ALF, and APPEND0N.AAI with its APPEND0N.ALF.\n"
         + "The shell itself needs no game data to open; the library lists whatever is there and explains what is missing.";
 
-    private static string DescribeFamily(Font font)
-    {
-        try
-        {
-            string name = font.GetFontName();
-            return string.IsNullOrWhiteSpace(name) ? "?" : name;
-        }
-        catch (Exception)
-        {
-            return "?";
-        }
-    }
+
 }

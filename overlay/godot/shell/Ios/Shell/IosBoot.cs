@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Godot;
 using Ome.Platform.Ios;
 
@@ -37,14 +38,32 @@ public partial class IosBoot : Control
     private Label _status = null!;
     private RichTextLabel _detail = null!;
     private Label _selfCheck = null!;
+    private readonly List<(string Name, Control Instance)> _smokeInstances = new();
+    private readonly List<string> _smokeFailures = new();
     private int _smokePages;
+    private SubViewport? _smokeViewport;
+    private int _smokeFrames = -1;
+    private bool _smokeLayoutOk = true;
 
     public override void _Ready()
     {
+        if (HasMeta("layout_probe"))
+        {
+            // The smoke's size probe: chrome only — no library scan, no engine, no second smoke run, no quit.
+            BuildChrome();
+            return;
+        }
+
         GD.Print("[shell] boot begin");
         try
         {
+            // The run log first: everything below is worth a line if the app later fails to show a screen.
+            ShellStatus.Start(ShellPaths.DocumentsDirectory(), DateTimeOffset.Now);
+            ShellStatus.Note("boot", "begin");
+            // …and the folder the player copies into, before any screen asks where the data is.
+            EnsureGamesFolder();
             Build();
+            ShellStatus.WriteReport(this, "boot");
             GD.Print("[shell] boot ok");
         }
         catch (Exception error)
@@ -53,36 +72,38 @@ public partial class IosBoot : Control
         }
     }
 
+    /// <summary>
+    /// Runs the smoke's layout measurement once the containers have settled (a container sorts its children at the end
+    /// of a frame, so measuring in <c>_Ready</c> would read pre-layout rectangles).
+    /// </summary>
+    public override void _Process(double delta)
+    {
+        if (_smokeFrames < 0)
+        {
+            return;
+        }
+
+        if (_smokeFrames++ < 3)
+        {
+            return;
+        }
+
+        _smokeFrames = -1;
+        MeasureSmokeLayout();
+        // A smoke case can prove the crash path: the ASCII page, the log record and the log path on screen.
+        if (FlagValue("--smoke-fail") is { Length: > 0 } where)
+        {
+            ShellUi.ShowFatal(this, where, new InvalidOperationException("smoke-triggered failure"));
+        }
+
+        GD.Print($"[smoke] done pages={_smokePages}/6 layout_ok={(_smokeLayoutOk ? "true" : "false")}");
+        GetTree().Quit(_smokePages == 6 && _smokeLayoutOk ? 0 : 3);
+    }
+
     /// <summary>Builds the page, then decides which screen the app shows. Runs inside <see cref="_Ready"/>'s guard.</summary>
     private void Build()
     {
-        // A 4:3 landscape game: fix this before the engine measures anything.
-        DisplayServer.ScreenSetOrientation(DisplayServer.ScreenOrientation.Landscape);
-        ShellTheme.Install(this);
-        ShellUi.AddBackground(this);
-
-        VBoxContainer layout = ShellUi.AddLayout(this);
-        layout.AddChild(ShellUi.Label("Open Maid iOS", ShellUi.Ink, 22, wrap: false));
-        // The ASCII line that tells "font has no CJK glyphs" apart from "nothing was drawn at all".
-        _selfCheck = ShellSelfCheck.Add(this, "boot");
-        _status = ShellUi.Label("starting...", ShellUi.Ink, 16);
-        layout.AddChild(_status);
-
-        _detail = new RichTextLabel
-        {
-            Name = "Detail",
-            BbcodeEnabled = true,
-            ScrollFollowing = true,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-            MouseFilter = MouseFilterEnum.Ignore,
-        };
-        _detail.AddThemeFontSizeOverride("normal_font_size", 14);
-        layout.AddChild(_detail);
-
-        // The guidance has to be actionable, not just text: this is where the player imports the 5 GiB through the
-        // app's own document picker instead of fighting LiveContainer's container from a computer.
-        layout.AddChild(new ImportPanel(AfterImport));
-        layout.AddChild(Navigation());
+        BuildChrome();
 
         string[] args = OS.GetCmdlineUserArgs();
         string? gameRoot = ArgumentValue(args, "--game-root");
@@ -142,6 +163,77 @@ public partial class IosBoot : Control
     }
 
     /// <summary>
+    /// The page's chrome, built once: title, self-check line, status, detail, import panel and the ASCII-labelled
+    /// navigation. Kept separate from the boot decision so a layout probe can build it at another size without scanning
+    /// the library, starting the engine or arming the smoke run.
+    /// </summary>
+    private void BuildChrome()
+    {
+        // A 4:3 landscape game: fix this before the engine measures anything.
+        DisplayServer.ScreenSetOrientation(DisplayServer.ScreenOrientation.Landscape);
+        ShellTheme.Install(this);
+        ShellUi.AddBackground(this);
+
+        VBoxContainer layout = ShellUi.AddLayout(this);
+        layout.AddChild(ShellUi.Label("Open Maid iOS", ShellUi.Ink, 22, wrap: false));
+        // The ASCII line that tells "font has no CJK glyphs" apart from "nothing was drawn at all".
+        _selfCheck = ShellSelfCheck.Add(this, "boot");
+        _status = ShellUi.Label("starting...", ShellUi.Ink, 16);
+        layout.AddChild(_status);
+
+        _detail = new RichTextLabel
+        {
+            Name = "Detail",
+            BbcodeEnabled = true,
+            ScrollFollowing = true,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _detail.AddThemeFontSizeOverride("normal_font_size", 14);
+
+        // The detail lives in a scrolling column; the rescan button and the navigation stay below it. No import panel:
+        // the player copies a whole package into Documents/Games themselves (folder name free), so the only action the
+        // first screen needs is "look again".
+        var content = new ScrollContainer
+        {
+            Name = "Content",
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        layout.AddChild(content);
+        var column = new VBoxContainer { Name = "Column", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        column.AddThemeConstantOverride("separation", 8);
+        content.AddChild(column);
+        column.AddChild(_detail);
+
+        var rescan = ShellUi.Button("[Rescan]", "重新扫描", Rescan);
+        rescan.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
+        column.AddChild(rescan);
+
+        layout.AddChild(Navigation());
+    }
+
+    /// <summary>
+    /// Re-reads <c>&lt;Documents&gt;/Games/</c>: a usable entry moves on to the library, otherwise the guidance stays (with
+    /// the count updated on the self-check line).
+    /// </summary>
+    private void Rescan()
+    {
+        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
+        ShellSelfCheck.Refresh(_selfCheck, "boot",
+            $"engine={(ResourceLoader.Exists(EngineScenePath) ? "yes" : "no")} "
+            + $"data={(screen.HasUsable ? "installed" : "guidance")} games={screen.Entries.Count}");
+        if (screen.HasUsable)
+        {
+            SwitchTo("res://GameLibrary.tscn");
+            return;
+        }
+
+        _status.Text = Say("还没有游戏数据", "SHELL OK: no game data yet (this is normal)");
+        _detail.Text = ShellTheme.HasCjk ? screen.Guidance : ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory());
+    }
+
+    /// <summary>
     /// The headless smoke run (<c>--smoke</c>): prove the boot page built and every page can be instantiated and run its
     /// <c>_Ready</c>, then quit with a code the driver reads. It runs the same code a device run does — nothing is
     /// stubbed inside the pages — only the Documents directory is pointed at a throwaway path and the font may be named
@@ -160,24 +252,36 @@ public partial class IosBoot : Control
         GD.Print(asciiGuidance
             ? $"[smoke] guidance=ascii text={ShellSelfCheck.AsciiGuidance(ShellPaths.DocumentsDirectory()).Replace('\n', ' ')}"
             : "[smoke] guidance=cjk");
+        // The guidance embeds the resolved Documents directory: the gate checks it is the same one the startup line names
+        // and that it is not the app bundle (the v0.2.3 device bug).
+        GD.Print($"[smoke] guidance-documents={ShellPaths.DocumentsDirectory()}");
         GD.Print($"[smoke] boot-page ok engine={(engineShipped ? "yes" : "no")} "
                  + $"data={(dataReady ? "root" : "none")} games={screen.Entries.Count}");
 
-        // The import entry must be a visible, clickable control with an ASCII token, not only a sentence.
+        // The import panel is gone from the UI (the player copies a whole package in), so the boot page must offer only
+        // "look again": no [Import] button, and a visible [Rescan].
         bool importEntry = false;
+        bool rescanEntry = false;
         foreach (Node node in FindChildren("*", "Button", owned: false, recursive: true))
         {
-            if (node is Button button && button.Text.StartsWith("[Import]", StringComparison.Ordinal))
+            if (node is not Button button)
             {
-                importEntry = true;
-                break;
+                continue;
             }
+
+            importEntry |= button.Text.StartsWith("[Import]", StringComparison.Ordinal);
+            rescanEntry |= button.Text.StartsWith("[Rescan]", StringComparison.Ordinal);
         }
 
-        GD.Print($"[smoke] import-entry={(importEntry ? "present" : "missing")}");
+        GD.Print($"[smoke] import-entry={(importEntry ? "present" : "absent")}");
+        GD.Print($"[smoke] rescan-entry={(rescanEntry ? "present" : "missing")}");
         SmokeImport();
 
-        string[] pages = ["GameLibrary", "FontCoverage", "Preview", "Settings"];
+        // The pages are instantiated inside the smoke container: the real tree by default, or a fixed-size SubViewport
+        // when the run asks for a logical canvas (`--logical-size`), which is how a short phone screen is exercised on a
+        // headless host whose window has no size of its own.
+        Node container = SmokeContainer();
+        string[] pages = ["IosBoot", "GameLibrary", "FontCoverage", "Preview", "Settings", "Status"];
         foreach (string page in pages)
         {
             string path = $"res://{page}.tscn";
@@ -187,40 +291,261 @@ public partial class IosBoot : Control
                 if (!ResourceLoader.Exists(path))
                 {
                     GD.Print($"[smoke] page={page} missing ({path})");
+                    _smokeFailures.Add($"{page}(missing)");
                     continue;
                 }
 
                 PackedScene scene = GD.Load<PackedScene>(path);
                 Node instance = scene.Instantiate();
-                AddChild(instance);
-                RemoveChild(instance);
-                instance.QueueFree();
+                if (page == "IosBoot")
+                {
+                    instance.SetMeta("layout_probe", true);
+                }
+
+                container.AddChild(instance);
+                if (instance is not Control control)
+                {
+                    GD.PrintErr($"[smoke] page={page} root is not a Control");
+                    _smokeFailures.Add($"{page}(not-a-control)");
+                    continue;
+                }
 
                 if (ShellUi.FailureCount != failuresBefore)
                 {
                     GD.PrintErr($"[smoke] page={page} failed at {ShellUi.LastFailureWhere}");
+                    _smokeFailures.Add($"{page}({ShellUi.LastFailureWhere})");
                     continue;
                 }
 
+                _smokeInstances.Add((page, control));
                 _smokePages++;
                 GD.Print($"[smoke] page={page} ok");
             }
             catch (Exception error)
             {
                 GD.PrintErr($"[smoke] page={page} threw {error.GetType().Name}: {error.Message}");
+                _smokeFailures.Add($"{page}({error.GetType().Name})");
             }
         }
 
-        GD.Print($"[smoke] pages={_smokePages}/{pages.Length}");
-        CallDeferred(nameof(FinishSmoke));
+        // One line names how many pages ran and which ones did not: a flaky run must say whose fault it is.
+        GD.Print($"[smoke] pages={_smokePages}/{pages.Length} failed="
+                 + (_smokeFailures.Count == 0 ? "none" : string.Join(",", _smokeFailures)));
+        // Measurement happens after the layout has settled (see _Process); the run ends there.
+        _smokeFrames = 0;
     }
 
-    /// <summary>Ends the smoke run with 0 only when all four pages loaded; the driver also checks the log lines.</summary>
-    private void FinishSmoke()
+    /// <summary>
+    /// Where the smoke instantiates the pages: a fixed-size <see cref="SubViewport"/> when <c>--logical-size=WxH</c> is
+    /// given (the layout then lays out against exactly those units), otherwise the real tree.
+    /// </summary>
+    private Node SmokeContainer()
     {
-        GD.Print($"[smoke] done pages={_smokePages}/4");
-        GetTree().Quit(_smokePages == 4 ? 0 : 3);
+        if (FlagValue("--logical-size") is not { Length: > 0 } text || !TryParseSize(text, out Vector2I size))
+        {
+            return this;
+        }
+
+        _smokeViewport = new SubViewport
+        {
+            Name = "SmokeViewport",
+            Size = size,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
+        };
+        AddChild(_smokeViewport);
+        GD.Print($"[smoke] logical-size={size.X}x{size.Y}");
+        return _smokeViewport;
     }
+
+    /// <summary>Parses <c>1280x720</c> into a size.</summary>
+    private static bool TryParseSize(string text, out Vector2I size)
+    {
+        size = Vector2I.Zero;
+        string[] parts = text.Split('x', 'X');
+        if (parts.Length != 2
+            || !int.TryParse(parts[0], System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int width)
+            || !int.TryParse(parts[1], System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int height)
+            || width <= 0 || height <= 0)
+        {
+            GD.PushWarning($"[smoke] ignoring --logical-size={text}");
+            return false;
+        }
+
+        size = new Vector2I(width, height);
+        return true;
+    }
+
+    /// <summary>
+    /// The layout assertion of the smoke run. Judged (must be inside the safe area): the page's outermost container, its
+    /// fixed chrome rows, and the boot page's bottom navigation. Not judged vertically: anything inside a
+    /// <see cref="ScrollContainer"/> — a row that only becomes visible after scrolling is not a defect. Scroll content is
+    /// still judged for width, because no amount of scrolling makes a row wider than the screen reachable.
+    /// </summary>
+    private void MeasureSmokeLayout()
+    {
+        Rect2 viewport = _smokeViewport?.GetVisibleRect() ?? GetViewport().GetVisibleRect();
+        Vector4 safe = ShellSafeArea.Insets(this);
+        var safeRect = new Rect2(
+            new Vector2(safe.X, safe.Y),
+            viewport.Size - new Vector2(safe.X + safe.Z, safe.Y + safe.W));
+        _smokeLayoutOk = true;
+
+        foreach ((string name, Control page) in _smokeInstances)
+        {
+            var violations = new List<string>();
+            int judged = 0;
+
+            Control? layout = page.GetNodeOrNull<Control>("Layout");
+            Control? scroll = page.GetNodeOrNull<Control>("Scroll");
+            Control? outermost = layout is not null && layout.GetParent() == page ? layout : scroll;
+
+            void JudgeFixed(Control control)
+            {
+                judged++;
+                Rect2 rect = control.GetGlobalRect();
+                if (!Inside(viewport, rect))
+                {
+                    violations.Add($"{Chain(control, page)} rect={Rect(rect)} out-of-viewport");
+                }
+                else if (!Inside(safeRect, rect))
+                {
+                    violations.Add($"{Chain(control, page)} rect={Rect(rect)} out-of-safe");
+                }
+            }
+
+            void JudgeScroll(ScrollContainer container)
+            {
+                judged++;
+                Rect2 rect = container.GetGlobalRect();
+                if (!Inside(safeRect, rect))
+                {
+                    violations.Add($"{Chain(container, page)} rect={Rect(rect)} scroll-out-of-safe");
+                }
+
+                // Inside a scroll only the width is judged: a taller column is what scrolling is for.
+                foreach (Node child in container.GetChildren())
+                {
+                    if (child is not Control content)
+                    {
+                        continue;
+                    }
+
+                    Rect2 contentRect = content.GetGlobalRect();
+                    if (contentRect.Position.X < safeRect.Position.X - 0.5f
+                        || contentRect.End.X > safeRect.End.X + 0.5f)
+                    {
+                        violations.Add($"{Chain(content, page)} rect={Rect(contentRect)} content-too-wide");
+                    }
+                }
+            }
+
+            foreach (Node child in page.GetChildren())
+            {
+                if (child is not Control control || control == outermost)
+                {
+                    continue;
+                }
+
+                // The background is meant to cover the whole screen (it is behind the safe area on purpose).
+                if (control.Name == "Background")
+                {
+                    judged++;
+                    if (!Inside(viewport, control.GetGlobalRect()))
+                    {
+                        violations.Add($"{Chain(control, page)} rect={Rect(control.GetGlobalRect())} background-out-of-viewport");
+                    }
+
+                    continue;
+                }
+
+                if (control is ScrollContainer pageScroll)
+                {
+                    JudgeScroll(pageScroll);
+                    continue;
+                }
+
+                JudgeFixed(control);
+            }
+
+            if (outermost is ScrollContainer outermostScroll)
+            {
+                JudgeScroll(outermostScroll);
+            }
+            else if (outermost is not null)
+            {
+                JudgeFixed(outermost);
+            }
+
+            if (layout is not null && outermost == layout)
+            {
+                foreach (Node child in layout.GetChildren())
+                {
+                    if (child is not Control row || row == outermost)
+                    {
+                        continue;
+                    }
+
+                    if (row is ScrollContainer rowScroll)
+                    {
+                        JudgeScroll(rowScroll);
+                        continue;
+                    }
+
+                    JudgeFixed(row);
+                }
+            }
+
+            Control? navigation = page.FindChild("Navigation", true, false) as Control;
+            float navBottom = navigation?.GetGlobalRect().End.Y ?? 0f;
+            float navLimit = viewport.Size.Y - safe.W;
+            if (navigation is not null && navBottom > navLimit + 0.5f)
+            {
+                violations.Add($"Navigation rect={Rect(navigation.GetGlobalRect())} below nav_limit={navLimit:0.#}");
+            }
+
+            bool ok = violations.Count == 0;
+            _smokeLayoutOk &= ok;
+            GD.Print($"[smoke] layout page={name} viewport={viewport.Size.X:0}x{viewport.Size.Y:0} "
+                     + $"window={DisplayServer.WindowGetSize().X}x{DisplayServer.WindowGetSize().Y} "
+                     + $"safe={safe.X:0.#},{safe.Y:0.#},{safe.Z:0.#},{safe.W:0.#} nav_bottom={navBottom:0.#} "
+                     + $"nav_limit={navLimit:0.#} judged={judged} violations={violations.Count} "
+                     + $"first={(violations.Count == 0 ? "none" : violations[0].Replace(' ', '_'))} ok={(ok ? "true" : "false")}");
+            foreach (string violation in violations.Take(4))
+            {
+                GD.PrintErr($"[smoke] layout-violation page={name} {violation}");
+            }
+        }
+    }
+
+    /// <summary>A rect as <c>(x,y,w,h)</c> with one decimal, for the violation lines.</summary>
+    private static string Rect(Rect2 rect) =>
+        $"({rect.Position.X:0.#},{rect.Position.Y:0.#},{rect.Size.X:0.#},{rect.Size.Y:0.#})";
+
+    /// <summary>A control's path under its page, and whether a scroll container wraps it.</summary>
+    private static string Chain(Control control, Control page)
+    {
+        var names = new List<string>();
+        bool inScroll = false;
+        Node? node = control;
+        while (node is not null && node != page)
+        {
+            names.Add(node.Name);
+            inScroll |= node is ScrollContainer;
+            node = node.GetParent();
+        }
+
+        names.Reverse();
+        return $"{string.Join("/", names)} in_scroll={(inScroll ? "1" : "0")}";
+    }
+
+    /// <summary>Whether <paramref name="inner"/> lies inside <paramref name="outer"/>, with half-pixel slack.</summary>
+    private static bool Inside(Rect2 outer, Rect2 inner) =>
+        inner.Position.X >= outer.Position.X - 0.5f
+        && inner.Position.Y >= outer.Position.Y - 0.5f
+        && inner.End.X <= outer.End.X + 0.5f
+        && inner.End.Y <= outer.End.Y + 0.5f;
 
     /// <summary>
     /// Runs one real import decision when the smoke run names a folder (<c>--import-source=</c>): the same planner, the
@@ -270,6 +595,7 @@ public partial class IosBoot : Control
     {
         try
         {
+            ShellStatus.Note("nav", $"scene={scene}");
             Error error = GetTree().ChangeSceneToFile(scene);
             if (error != Error.Ok)
             {
@@ -287,20 +613,24 @@ public partial class IosBoot : Control
     private void OpenLibrary() => SwitchTo("res://GameLibrary.tscn");
 
     /// <summary>
-    /// After a successful import: rescan; a usable entry now exists, so move straight to the library (which shows it
-    /// as available). A failure to switch keeps the boot page, whose self-check line now says what is on disk.
+    /// Makes sure <c>&lt;Documents&gt;/Games</c> exists at startup, so the player has somewhere to copy a package into. A
+    /// failure (a sandbox that refuses the write) is one log line and one warning — never a blocked UI.
     /// </summary>
-    private void AfterImport()
+    private void EnsureGamesFolder()
     {
-        LibraryScreenModel screen = GameLibraryFlow.Scan(ShellPaths.DocumentsDirectory());
-        ShellSelfCheck.Refresh(_selfCheck, "boot", $"engine=no data={(screen.HasUsable ? "installed" : "guidance")} games={screen.Entries.Count}");
-        if (screen.HasUsable)
+        string documents = ShellPaths.DocumentsDirectory();
+        string games = GameLibrary.GamesRoot(documents);
+        bool existed = Directory.Exists(games);
+        bool created = GameLibrary.EnsureGamesRoot(documents);
+        if (created)
         {
-            SwitchTo("res://GameLibrary.tscn");
+            GD.Print($"[shell] games-folder={games} {(existed ? "exists" : "created")}");
+            ShellStatus.Note("boot", $"games-folder={games} {(existed ? "exists" : "created")}");
         }
         else
         {
-            _status.Text = Say("导入完成，但数据仍不可用：看这一行的原因。", "Import finished but the data is still not usable.");
+            GD.PushWarning($"[shell] games-folder could not be created under {documents}");
+            ShellStatus.Note("boot", $"games-folder failed under {documents}");
         }
     }
 

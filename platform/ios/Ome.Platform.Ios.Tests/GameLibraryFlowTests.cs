@@ -25,12 +25,14 @@ public sealed class GameLibraryFlowTests
             Assert.Equal(LibraryScreenState.Guidance, screen.State);
             Assert.Empty(screen.Entries);
             Assert.False(screen.HasUsable);
+            // The guidance names the Games folder, not a fixed game folder name: the player chooses the folder name.
             Assert.Contains("Games", screen.Guidance);
-            Assert.Contains(Path.Combine("Games", "arterial"), screen.Guidance);
+            Assert.DoesNotContain("arterial", screen.Guidance, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("SYSTEM4.BIN", screen.Guidance);
-            Assert.Contains("SYS4INI.BIN", screen.Guidance);
-            Assert.Contains("APPEND0N.AAI", screen.Guidance);
-            Assert.Contains("923", screen.Guidance);
+            Assert.Contains("SYS4438", screen.Guidance);
+            Assert.Contains("SYS4443", screen.Guidance);
+            Assert.Contains("名字随意", screen.Guidance);
+            Assert.Contains("整包", screen.Guidance);
         }
         finally
         {

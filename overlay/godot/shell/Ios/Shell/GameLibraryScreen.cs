@@ -27,6 +27,7 @@ public partial class GameLibraryScreen : Control
         // A page that throws must not take the shell down: the guard covers the page with an ASCII error page instead.
         ShellUi.Guard(this, "GameLibrary._Ready", () =>
         {
+            ShellStatus.Note("page", "GameLibrary");
             BuildLayout();
             ShellUi.AddBackground(this);
             // The ASCII self-check goes above the list: it renders even when the Chinese font is missing, and its
@@ -39,7 +40,9 @@ public partial class GameLibraryScreen : Control
 
     private void BuildLayout()
     {
-        VBoxContainer layout = ShellUi.AddLayout(this);
+        // The page scrolls as a whole: its guidance text is long enough that, with the real font metrics, the column
+        // exceeds a 390-unit-tall screen (the 844x390 gate caught it). One scroll for the page, not a nested one.
+        VBoxContainer layout = ShellUi.AddScrollingLayout(this);
 
         var bar = new HBoxContainer();
         bar.AddThemeConstantOverride("separation", 12);
@@ -56,11 +59,9 @@ public partial class GameLibraryScreen : Control
         _launch = ShellUi.Label("", ShellUi.Muted);
         layout.AddChild(_launch);
 
-        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        layout.AddChild(scroll);
         _entries = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _entries.AddThemeConstantOverride("separation", 10);
-        scroll.AddChild(_entries);
+        layout.AddChild(_entries);
     }
 
     private void Refresh()
@@ -99,7 +100,6 @@ public partial class GameLibraryScreen : Control
 
         string state = entry.Ok ? "可用" : "不可用";
         header.AddChild(ShellUi.Label($"{GameTitleProfile.DisplayName(entry)}  ·  {entry.Id}  ·  {state}", ShellUi.Ink));
-
         var open = ShellUi.Button("[Enter]", "进入", () => OnEntryActivated(entry));
         open.Disabled = !entry.Ok;
         header.AddChild(open);
@@ -108,6 +108,22 @@ public partial class GameLibraryScreen : Control
             ? "指纹：无"
             : $"指纹：{Prefix(entry.Fingerprint.IdentityMagic)} · 索引 {entry.Fingerprint.Records?.ToString() ?? "?"} 条";
         box.AddChild(ShellUi.Label(fingerprint, ShellUi.Muted));
+
+        // A package copied in one folder deeper than the entry: show the relative path so the player can see which
+        // subfolder was taken as the game root.
+        if (entry.SubPath.Length > 0)
+        {
+            box.AddChild(ShellUi.Label($"子目录：{entry.SubPath}", ShellUi.Muted));
+        }
+
+        // Any note the import produced, e.g. a file found through the case-insensitive fallback. Nothing is renamed.
+        foreach (string note in entry.Notes ?? [])
+        {
+            if (note.Length > 0)
+            {
+                box.AddChild(ShellUi.Label($"提示：{note}", ShellUi.Muted));
+            }
+        }
 
         if (!entry.Ok)
         {

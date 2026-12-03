@@ -85,8 +85,9 @@ public static class GameImportMessages
 
         return checkId switch
         {
+            "identity.system4.present" => "这个文件夹（含下一层）里没有 SYSTEM4.BIN：没读到可识别的游戏头（创刻 SYS4438 / 巧壳 SYS4443）。把整个游戏文件夹原样拷进来即可，名字随意。",
             "identity.system4.bytes" => "SYSTEM4.BIN 大小不对，这份数据不是 v2.00 原版/不是本作。",
-            "identity.system4.magic" => "SYSTEM4.BIN 头不是已登记的任一作品（SYS4438 创刻的脉动 / SYS4443 魔导巧壳）：未知作品，请换数据。",
+            "identity.system4.magic" => "没读到可识别的 SYSTEM4.BIN 头（创刻 SYS4438 / 巧壳 SYS4443）：未知作品，请换数据。",
             "index.sys4ini.present" => "缺 SYS4INI.BIN（资源索引）：只有 ALF 没有索引，游戏无法定位任何资源。",
             "index.sys4ini.bytes" => "SYS4INI.BIN 大小不对：不是本版本，或文件被截断。",
             "index.sys4ini.parses" => "SYS4INI.BIN 解不开：文件损坏或不是 S4IC 格式。",
