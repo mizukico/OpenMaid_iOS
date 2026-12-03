@@ -49,6 +49,7 @@ PLATFORM_REQUIRED = [
     "Media/MoviePlayer.cs",
     "Media/NativeMovieShim.cs",
     "Media/MovieFallback.cs",
+    "Media/MovieTrace.cs",
     "StartupResolver.cs",
     "GameInstallScanner.cs",
 ]

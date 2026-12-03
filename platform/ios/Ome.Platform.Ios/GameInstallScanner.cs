@@ -122,6 +122,25 @@ public static class GameInstallScanner
         return new GameScanResult(gamesFolder, FolderExists: true, [], problems);
     }
 
+    /// <summary>
+    /// Checks one folder as an install (its <c>SYSTEM4.BIN</c> magic and its catalog), the same checks the scan applies. Used
+    /// for a root the launching shell passed, so an explicit root still cannot be a half-imported folder.
+    /// </summary>
+    /// <param name="folder">The folder to check.</param>
+    /// <param name="names">The case rule; defaults to the exact-match one iOS needs.</param>
+    /// <param name="install">The install when the folder is complete.</param>
+    /// <param name="problem">Why it is not complete, when it is not.</param>
+    /// <returns>Whether the folder is a complete install.</returns>
+    public static bool TryInspect(string folder, out GameInstall? install, out string? problem, AnyCaseNameResolver? names = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+        var resolver = names ?? new AnyCaseNameResolver(namesMatchExactly: true);
+        var problems = new List<string>();
+        install = Inspect(folder, depth: 1, resolver, problems);
+        problem = problems.Count > 0 ? problems[0] : null;
+        return install is not null;
+    }
+
     /// <summary>The directories exactly <paramref name="depth"/> levels under <paramref name="root"/>, ordinal-sorted.</summary>
     private static List<string> CandidatesAt(string root, int depth)
     {
