@@ -342,6 +342,11 @@ class Smoke:
     def check(self, name: str, ok: bool, evidence: str) -> None:
         self.results.append((name, bool(ok), evidence))
 
+    def note(self, line: str) -> None:
+        """Prints a criterion line that is not a pass/fail result, so a reader can see why a case decided
+        what it did (for example ``[smoke] L engine-shipped=false expectations=no-fake-start``)."""
+        print(line, flush=True)
+
     def prepare_card_fixture(self, documents: Path, depth: int = 0) -> None:
         """Puts one game under ``Games/`` for the card and hand-off cases (#W213, #W225).
 
@@ -724,10 +729,20 @@ class Smoke:
                    availability or "no [library] engine-availability line")
 
         attached = [line for line in lines if line.startswith("[engine] attach scene=")]
-        if not case.packaged_engine:
-            # Reverse: without res://Main.tscn nothing may pretend it can start the engine.
+        # The case table says what the *package* is meant to be; the engine decides what it actually is
+        # (`EngineHandover.EngineShipped` = ResourceLoader.Exists("res://Main.tscn")). In the headless
+        # smoke the project is the plain shell, so a case marked packaged runs without res://Main.tscn:
+        # then "must attach" and "nothing may pretend to start" cannot both hold (#W259).
+        engine_shipped = "engine-availability=packaged" in availability
+        if not case.packaged_engine or not engine_shipped:
+            # Without res://Main.tscn nothing may pretend it can start the engine; Enter may not throw.
             self.check(f"{key} nothing pretends to start an engine this package does not carry", not attached,
                        attached[0][:200] if attached else "no [engine] attach line")
+            if case.packaged_engine and not engine_shipped:
+                self.check(f"{key} [Enter] stays harmless without res://Main.tscn",
+                           "[smoke] enter-result=error" not in "\n".join(lines),
+                           "enter reported an error")
+                self.note(f"[smoke] {key} engine-shipped=false expectations=no-fake-start")
             return
 
         launched = next((line for line in lines
