@@ -30,6 +30,9 @@ Cases:
   J. a package nested one folder deeper: the shell hands the engine the inner root (source=shell-arg)
   K. the boot route (--game-root): the same hand-off, before the engine scene is attached
   L. the single package: res://Main.tscn inside the app, no bridge yet, [Enter] starts it in-process
+  M. the control pad at the phone geometry: collapsed out of the dialogue band, expanded inside the safe area,
+     every button exercised, the character page disabled until a text field has focus
+  N. the same pad on a short screen (844x390)
 
 Usage:
     py -3 tools/shell/smoke-shell.py                 # build + every case
@@ -195,6 +198,8 @@ class Case:
     packaged_engine: bool = False
     #: Whether the run triggers the library's [Enter] path (headless has no pointer).
     enter: bool = False
+    #: Whether the run measures and exercises the on-screen control pad (#W248).
+    pad: bool = False
 
 
 CASES = {
@@ -228,6 +233,12 @@ CASES = {
     # [Enter] must start the engine in-process. app-v0.3.5 showed "引擎：未接入" and a tap that did nothing.
     "L": Case("L: single package enters the engine on [Enter]", expect_guidance=False, card_geometry=True,
               packaged_engine=True, enter=True),
+    # The on-screen control pad (#W248): the phone's own geometry and a short screen; the collapsed button must stay out
+    # of the dialogue band, the expanded panel and every button must sit inside the safe area and not overlap.
+    "M": Case("M: control pad at the phone geometry", logical_size="1565x720", safe_area="111,0,111,35.8",
+              expect_guidance=False, pad=True),
+    "N": Case("N: control pad on a short screen", logical_size="844x390", safe_area="0,0,0,24",
+              expect_guidance=False, pad=True),
 }
 
 
@@ -428,6 +439,9 @@ class Smoke:
         if case.enter:
             arguments.append("--smoke-enter")
 
+        if case.pad:
+            arguments.append("--smoke-pad")
+
         if case.packaged_engine:
             # The single package: res://Main.tscn is inside the app before the player taps anything.
             (self.run.shell / "Main.tscn").write_text(FAKE_ENGINE_SCENE, encoding="utf-8")
@@ -606,6 +620,10 @@ class Smoke:
         # 6d. Where the engine is, and the single package's [Enter] (#W228).
         self.check_enter(key, lines, case)
 
+        # 6e. The on-screen control pad (#W248).
+        if case.pad:
+            self.check_pad(key, lines)
+
         # 7. The status page's evidence: the summary shape, the log file on disk, and the field count.
         self.check_status(key, lines)
 
@@ -720,6 +738,59 @@ class Smoke:
                    bool(launched) and bool(attached) and entered and started,
                    (launched or "no launch line") + " | " + (attached[0] if attached else "no attach line")
                    + f" | enter={entered} started={started}")
+
+    def check_pad(self, key: str, lines: list[str]) -> None:
+        """Asserts the control pad's geometry and that every button produced its input sequence (#W248)."""
+        joined = "\n".join(lines)
+        collapsed = next((line for line in lines if line.startswith("[smoke] pad collapsed toggle=")), "")
+        expanded = next((line for line in lines if line.startswith("[smoke] pad expanded panel=")), "")
+        exercised = next((line for line in lines if line.startswith("[smoke] pad exercised")), "")
+
+        def field(line: str, name: str) -> str:
+            match = re.search(rf"{name}=(\S+)", line)
+            return match.group(1) if match else ""
+
+        self.check(f"{key} the collapsed pad button is inside the safe area and out of the dialogue band",
+                   "inside=1" in collapsed and "band=0" in collapsed,
+                   collapsed or "no collapsed line")
+        self.check(f"{key} the expanded panel and its buttons stay inside the safe area without overlapping",
+                   "ok=true" in expanded and "violations=0" in expanded and int(field(expanded, "judged") or 0) > 0,
+                   expanded or "no expanded line")
+        self.check(f"{key} every button of both pages was exercised",
+                   "buttons=55" in exercised, exercised or "no exercised line")
+
+        presses = [line for line in lines if line.startswith("[pad] press ")]
+        releases = [line for line in lines if line.startswith("[pad] release ")]
+        # 12 keys + 43 characters; the two wheel notches are one event each and legitimately have no release.
+        self.check(f"{key} each press injected one event and each tap or hold its release",
+                   len(presses) == 55 and len(releases) == 53,
+                   f"press={len(presses)} release={len(releases)} (wheel notches have no release)")
+
+        # A phone keyboard must not pretend: the character page is inert until a text field has focus.
+        before = next((line for line in lines if line.startswith("[smoke] pad text-before=")), "")
+        focused = next((line for line in lines if line.startswith("[smoke] pad text-focused=")), "")
+        after = next((line for line in lines if line.startswith("[smoke] pad text-after=")), "")
+        self.check(f"{key} the character page is disabled without a focused text field",
+                   "text-before=0" in before and "disabled=43" in before,
+                   before or "no text-before line")
+        self.check(f"{key} it enables while a text field has focus",
+                   "text-focused=1" in focused and "disabled=0" in focused,
+                   focused or "no text-focused line")
+        self.check(f"{key} it disables again when focus leaves", "text-after=0" in after,
+                   after or "no text-after line")
+
+        # A tap is down-then-up at once; a held key's up comes only when the finger lifts (here: at the end of the pass).
+        escape = "[pad] press kind=Key code=Escape\n[pad] release kind=Key code=Escape"
+        self.check(f"{key} a tap is one down and one up in that order", escape in joined,
+                   "Escape: press then release" if escape in joined else "Escape sequence missing or out of order")
+        hold = "[pad] press kind=Key code=Ctrl"
+        if hold in joined:
+            press_at = joined.index(hold)
+            release_at = joined.index("[pad] release kind=Key code=Ctrl")
+            self.check(f"{key} a held key stays down until its release", release_at > press_at,
+                       f"Ctrl press at {press_at}, release at {release_at}")
+        else:
+            self.check(f"{key} a held key stays down until its release", False, "no Ctrl press line")
 
     def check_layout(self, key: str, output: str, lines: list[str], case: Case) -> None:
         """Asserts the smoke's layout lines: fixed chrome inside the safe area, the nav above the inset."""
@@ -905,7 +976,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
-    parser.add_argument("--case", default="ABCDEFGHIJK", help="which cases to run, e.g. A or BC")
+    parser.add_argument("--case", default="ABCDEFGHIJKLMN", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--no-probe", action="store_true",

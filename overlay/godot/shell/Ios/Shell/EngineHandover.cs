@@ -132,6 +132,14 @@ internal static class EngineHandover
             // The engine draws and handles input from here on; the shell must not eat either.
             page.MouseFilter = Control.MouseFilterEnum.Ignore;
             page.SetProcess(false);
+
+            // The control pad sits above the engine (added after it) and is the only way a phone can press Esc, Ctrl or
+            // the wheel (#W248). It holds no engine reference: it injects Godot input events, which the engine's own
+            // Main._Input reads exactly like a device's.
+            var pad = new ControlPad();
+            page.AddChild(pad);
+            GD.Print($"[pad] attached scene={EngineScenePath}");
+
             GD.Print($"[engine] attach scene={EngineScenePath} root={gameRoot}");
             ShellStatus.Note("engine", $"attach scene={EngineScenePath} root={gameRoot}");
             return true;
