@@ -33,6 +33,9 @@ Cases:
   M. the control pad at the phone geometry: collapsed out of the dialogue band, expanded inside the safe area,
      every button exercised, the character page disabled until a text field has focus
   N. the same pad on a short screen (844x390)
+  O. the floating control bar at the phone geometry: snap, persistence, hide + swipe back, the four-item menu,
+     mouse mode's five gestures and three saved speeds, the exit question, and the bar out of the dialogue band
+  P. the same bar on a short screen (844x390)
 
 Usage:
     py -3 tools/shell/smoke-shell.py                 # build + every case
@@ -200,6 +203,8 @@ class Case:
     enter: bool = False
     #: Whether the run measures and exercises the on-screen control pad (#W248).
     pad: bool = False
+    #: Whether the run exercises the floating control bar (#W257).
+    bar: bool = False
 
 
 CASES = {
@@ -239,6 +244,12 @@ CASES = {
               expect_guidance=False, pad=True),
     "N": Case("N: control pad on a short screen", logical_size="844x390", safe_area="0,0,0,24",
               expect_guidance=False, pad=True),
+    # The floating control bar (#W257): snapping, persistence, hide + swipe back, the four-item menu, mouse mode with
+    # its five gestures, the exit question, and the phone's own geometry.
+    "O": Case("O: control bar at the phone geometry", logical_size="1565x720", safe_area="111,0,111,35.8",
+              expect_guidance=False, bar=True),
+    "P": Case("P: control bar on a short screen", logical_size="844x390", safe_area="0,0,0,24",
+              expect_guidance=False, bar=True),
 }
 
 
@@ -442,6 +453,9 @@ class Smoke:
         if case.pad:
             arguments.append("--smoke-pad")
 
+        if case.bar:
+            arguments.append("--smoke-bar")
+
         if case.packaged_engine:
             # The single package: res://Main.tscn is inside the app before the player taps anything.
             (self.run.shell / "Main.tscn").write_text(FAKE_ENGINE_SCENE, encoding="utf-8")
@@ -624,6 +638,10 @@ class Smoke:
         if case.pad:
             self.check_pad(key, lines)
 
+        # 6f. The floating control bar (#W257).
+        if case.bar:
+            self.check_bar(key, lines)
+
         # 7. The status page's evidence: the summary shape, the log file on disk, and the field count.
         self.check_status(key, lines)
 
@@ -757,13 +775,13 @@ class Smoke:
                    "ok=true" in expanded and "violations=0" in expanded and int(field(expanded, "judged") or 0) > 0,
                    expanded or "no expanded line")
         self.check(f"{key} every button of both pages was exercised",
-                   "buttons=55" in exercised, exercised or "no exercised line")
+                   "buttons=60" in exercised, exercised or "no exercised line")
 
         presses = [line for line in lines if line.startswith("[pad] press ")]
         releases = [line for line in lines if line.startswith("[pad] release ")]
-        # 12 keys + 43 characters; the two wheel notches are one event each and legitimately have no release.
+        # 17 keys + 43 characters; the two wheel notches are one event each and legitimately have no release.
         self.check(f"{key} each press injected one event and each tap or hold its release",
-                   len(presses) == 55 and len(releases) == 53,
+                   len(presses) == 60 and len(releases) == 58,
                    f"press={len(presses)} release={len(releases)} (wheel notches have no release)")
 
         # A phone keyboard must not pretend: the character page is inert until a text field has focus.
@@ -791,6 +809,61 @@ class Smoke:
                        f"Ctrl press at {press_at}, release at {release_at}")
         else:
             self.check(f"{key} a held key stays down until its release", False, "no Ctrl press line")
+
+    def check_bar(self, key: str, lines: list[str]) -> None:
+        """Asserts the control bar's promises, all through the lines the bar itself printed (#W257)."""
+        joined = "\n".join(lines)
+
+        def line(prefix: str) -> str:
+            return next((candidate for candidate in lines if candidate.startswith(prefix)), "")
+
+        self.check(f"{key} the bar reports where it is docked", "[smoke] bar placement=edge=" in joined,
+                   line("[smoke] bar placement=") or "no placement line")
+        self.check(f"{key} a drag to an edge snaps to that edge",
+                   "snap-right=edge=Right" in joined and "snap-bottom=edge=Bottom" in joined,
+                   f"{line('[smoke] bar snap-right=')} | {line('[smoke] bar snap-bottom=')}")
+        self.check(f"{key} the placement survives a save and a reload", "persisted=1" in joined,
+                   line("[smoke] bar persisted=") or "no persistence line")
+        self.check(f"{key} hiding works and a downward swipe restores the controls",
+                   "bar hidden=1" in joined and "bar restored=1" in joined,
+                   f"{line('[smoke] bar hidden=')} | {line('[smoke] bar restored=')}")
+        self.check(f"{key} the long-press menu has the four named items",
+                   "menu items=4 labels=隐藏控制/退出游戏/鼠标模式/键盘" in joined,
+                   line("[smoke] bar menu items=") or "no menu line")
+
+        gestures = [candidate for candidate in lines if candidate.startswith("[smoke] bar gesture ")]
+        wanted = {"Tap": "LeftClick", "Drag": "LeftDrag", "LongPress": "LeftDrag",
+                  "TwoFingerTap": "RightClick", "TwoFingerDrag": "Scroll"}
+        resolved = {g.split()[0]: g for g in (candidate.split(" ", 4)[3] for candidate in gestures) if g}
+        ok = len(gestures) == 5
+        for name, action in wanted.items():
+            ok = ok and f"{name} action={action}" in joined
+        self.check(f"{key} mouse mode maps the five gestures", ok,
+                   " | ".join(gestures) if gestures else "no gesture lines")
+
+        speed_line = line("[smoke] bar speed=")
+        speed_ok = False
+        speed_match = re.search(r"speed=(\w+) scale=([\d.]+) persisted=(\w+)", speed_line)
+        if speed_match is not None:
+            scales = {"Slow": "0.6", "Normal": "1.0", "Fast": "1.6"}
+            speed_ok = (scales.get(speed_match.group(1)) == speed_match.group(2)
+                        and speed_match.group(3) == speed_match.group(1))
+        self.check(f"{key} the three cursor speeds exist and the choice is saved", speed_ok,
+                   speed_line or "no speed line")
+        self.check(f"{key} mouse mode turns on and off", "mouse-mode=on" in joined and "mouse-mode=off" in joined,
+                   f"{line('[smoke] bar mouse-mode=on')} | {line('[smoke] bar mouse-mode=off')}")
+        self.check(f"{key} exit asks first (and cancelling keeps the game), then answers",
+                   "exit confirm=1 cancelled=1" in joined and "bar exit answered=1" in joined,
+                   f"{line('[smoke] bar exit confirm=1 cancelled=1')} | {line('[smoke] bar exit answered=')}")
+        self.check(f"{key} the keyboard opens from the bar", "bar keyboard=open" in joined,
+                   line("[smoke] bar keyboard=") or "no keyboard line")
+        self.check(f"{key} the bar stays inside the safe area and out of the dialogue band",
+                   "bar geometry" in joined and "inside=1" in line("[smoke] bar geometry") and "band=0" in line("[smoke] bar geometry"),
+                   line("[smoke] bar geometry") or "no bar geometry line")
+        expanded = line("[smoke] bar keyboard-panel")
+        self.check(f"{key} the key panel the bar opened fits the safe area without overlapping",
+                   "ok=true" in expanded and "violations=0" in expanded,
+                   expanded or "no keyboard-panel line")
 
     def check_layout(self, key: str, output: str, lines: list[str], case: Case) -> None:
         """Asserts the smoke's layout lines: fixed chrome inside the safe area, the nav above the inset."""
@@ -976,7 +1049,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
-    parser.add_argument("--case", default="ABCDEFGHIJKLMN", help="which cases to run, e.g. A or BC")
+    parser.add_argument("--case", default="ABCDEFGHIJKLMNOP", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--no-probe", action="store_true",

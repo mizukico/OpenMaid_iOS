@@ -52,6 +52,8 @@ Godot_v4.7-stable_mono_win64_console.exe --version   # 4.7.stable.mono.official.
 | L | a stand-in `res://Main.tscn` + `--smoke-enter` | the single package (#W228): the library says `engine-availability=packaged`, `[Enter]` hands the root over and attaches the engine scene — without any launcher bridge registered. Every other case asserts the reverse (`missing`, no attach) |
 | M | `--smoke-pad --logical-size=1565x720 --safe-area=111,0,111,35.8` | the control pad (#W248): the collapsed button is inside the safe area and out of the dialogue band, the expanded panel and its cells are inside and never overlap, all 55 buttons are exercised, and the character page is disabled until a text field has focus |
 | N | `--smoke-pad --logical-size=844x390 --safe-area=0,0,0,24` | the same pad on a short screen, where the cells shrink instead of pushing a row outside the safe area |
+| O | `--smoke-bar --logical-size=1565x720 --safe-area=111,0,111,35.8` | the floating control bar (#W257): snapping to the nearest edge, placement saved and reloaded, hide + downward swipe back, the four-item long-press menu, mouse mode's five gestures with the three saved cursor speeds, the exit question, and the bar outside the dialogue band |
+| P | `--smoke-bar --logical-size=844x390 --safe-area=0,0,0,24` | the same bar on a short screen |
 
 All cases run against an **empty, throwaway Documents directory** (`--documents=`), so the app must stop on the guidance
 page instead of crashing.

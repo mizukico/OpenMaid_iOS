@@ -48,6 +48,9 @@ public partial class IosBoot : Control
     private bool _smokeStarted;
     //: The pad gate's second pass (#W248): 0 = not started, 1 = expanded (waiting for layout), 2 = measured.
     private int _smokePadStage;
+    //: The bar gate's second pass (#W257).
+    private int _smokeBarStage;
+    private ControlBar? _smokeBar;
     private ControlPad? _smokePad;
     private Control? _smokePadToggle;
     private Rect2 _smokePadSafe;
@@ -104,6 +107,13 @@ public partial class IosBoot : Control
             return;
         }
 
+        if (_smokeBarStage == 1)
+        {
+            SmokeBarMeasure();
+            _smokeBarStage = 2;
+            return;
+        }
+
         if (_smokeStarted)
         {
             return;
@@ -122,6 +132,13 @@ public partial class IosBoot : Control
         {
             SmokePadBegin();
             _smokePadStage = 1;
+            return;
+        }
+
+        if (HasArgument("--smoke-bar"))
+        {
+            SmokeBarBegin();
+            _smokeBarStage = 1;
             return;
         }
 
@@ -793,6 +810,56 @@ public partial class IosBoot : Control
     /// the dialogue band, every button of both pages is exercised through the same code a tap runs, and the panel is
     /// collapsed again to prove a held key is released. Headless has no finger, so this is the only honest proof here.
     /// </summary>
+    /// <summary>
+    /// The control bar's gate (#W257): it lives on the library page, walks every promise through the same methods the
+    /// screen uses (snap, persistence, hide/swipe, menu, mouse mode, exit question), and prints the geometry the gate
+    /// judges. The panel's own layout needs one frame, so the measurement happens in a second pass.
+    /// </summary>
+    private void SmokeBarBegin()
+    {
+        Control? page = _smokeInstances.FirstOrDefault(pair => pair.Name == "GameLibrary").Instance;
+        if (page is null)
+        {
+            GD.Print("[smoke] bar=no-page");
+            FinishSmoke();
+            return;
+        }
+
+        Vector4 safe = ShellSafeArea.Insets(page);
+        Rect2 viewport = _smokeViewport?.GetVisibleRect() ?? GetViewport().GetVisibleRect();
+        _smokePadSafe = new Rect2(new Vector2(safe.X, safe.Y),
+                                  viewport.Size - new Vector2(safe.X + safe.Z, safe.Y + safe.W));
+        _smokeBar = new ControlBar();
+        page.AddChild(_smokeBar);
+        _smokeBar.ExerciseForSmoke();
+
+        // Geometry: the strip must sit inside the safe area and, while collapsed, out of the bottom dialogue band.
+        Rect2 barRect = _smokeBar.BarRect;
+        var band = new Rect2(new Vector2(_smokePadSafe.Position.X,
+                                         _smokePadSafe.End.Y * (1f - ControlPad.DialogueBandShare)),
+                             new Vector2(_smokePadSafe.Size.X, _smokePadSafe.Size.Y * ControlPad.DialogueBandShare));
+        GD.Print($"[smoke] bar geometry rect={Rect(barRect)} inside={(Inside(_smokePadSafe, barRect) ? "1" : "0")} "
+                 + $"band={(band.Intersects(barRect) ? "1" : "0")}");
+    }
+
+    /// <summary>Second pass: the key panel the bar opened has been laid out, so measure it like the pad's own gate.</summary>
+    private void SmokeBarMeasure()
+    {
+        Control? panel = _smokeBar?.KeyPanel?.GetNodeOrNull<Control>("PadPanel");
+        var violations = new List<string>();
+        int judged = MeasurePadChildren(panel, _smokePadSafe, violations);
+        Rect2 panelRect = panel?.GetGlobalRect() ?? new Rect2();
+        GD.Print($"[smoke] bar keyboard-panel rect={Rect(panelRect)} judged={judged} violations={violations.Count} "
+                 + $"inside={(panel is not null && Inside(_smokePadSafe, panelRect) ? "1" : "0")} "
+                 + $"ok={(violations.Count == 0 && panel is not null && Inside(_smokePadSafe, panelRect) ? "true" : "false")}");
+        foreach (string violation in violations.Take(4))
+        {
+            GD.PrintErr($"[smoke] bar-violation {violation}");
+        }
+
+        FinishSmoke();
+    }
+
     private void SmokePadBegin()
     {
         Control? page = _smokeInstances.FirstOrDefault(pair => pair.Name == "GameLibrary").Instance;

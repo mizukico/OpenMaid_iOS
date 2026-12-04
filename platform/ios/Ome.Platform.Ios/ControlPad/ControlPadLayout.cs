@@ -82,6 +82,7 @@ public static class ControlPadLayout
         new("space", "空格", PadInputKind.Key, "Space"),
         new("ctrl", "Ctrl（按住跳过）", PadInputKind.Key, "Ctrl", PadHold.Hold),
         new("right", "右键", PadInputKind.MouseButton, "right"),
+        new("mouse-left", "左键", PadInputKind.MouseButton, "left"),
         new("wheel-up", "滚轮上", PadInputKind.Wheel, "wheel-up"),
         new("wheel-down", "滚轮下", PadInputKind.Wheel, "wheel-down"),
         new("tab", "Tab", PadInputKind.Key, "Tab"),
@@ -89,6 +90,10 @@ public static class ControlPadLayout
         new("down", "↓", PadInputKind.Key, "Down", PadHold.Hold),
         new("left", "←", PadInputKind.Key, "Left", PadHold.Hold),
         new("right-arrow", "→", PadInputKind.Key, "Right", PadHold.Hold),
+        new("page-up", "PageUp", PadInputKind.Key, "Pageup"),
+        new("page-down", "PageDown", PadInputKind.Key, "Pagedown"),
+        new("f5", "F5 快存", PadInputKind.Key, "F5"),
+        new("f9", "F9 快读", PadInputKind.Key, "F9"),
 
         // Page two: what a name field needs. Letters and digits are the Godot key names; punctuation is the character.
         new("a", "A", PadInputKind.Key, "A", Page: PadPage.Text), new("b", "B", PadInputKind.Key, "B", Page: PadPage.Text),

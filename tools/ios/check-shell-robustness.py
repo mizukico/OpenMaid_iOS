@@ -353,7 +353,7 @@ class Checker:
             "The pad is added above the engine, and collapsing releases a held key",
             "page.AddChild(engine)" in self.read(str(shell / "EngineHandover.cs"))
             and self.read(str(shell / "EngineHandover.cs")).index("page.AddChild(engine)")
-                < self.read(str(shell / "EngineHandover.cs")).index("new ControlPad()")
+                < self.read(str(shell / "EngineHandover.cs")).index("new ControlBar()")
             and "_session.ReleaseAll()" in pad,
             "EngineHandover: engine first, pad after it; SetExpanded(false) sends the key-up of anything held",
         )
@@ -363,6 +363,49 @@ class Checker:
             and "pad collapsed toggle=" in boot and "pad-violation" in boot,
             "cases M/N: collapsed inside the safe area and out of the dialogue band; expanded panel and cells inside, no overlap",
         )
+        # 20. The floating control bar (#W257): one model, glass style, the four menu items, and the gate.
+        bar = self.read(str(shell / "ControlBar.cs"))
+        bar_model = self.read("platform/ios/Ome.Platform.Ios/ControlBar/ControlBarModel.cs")
+        self.check(
+            "The bar's rules live in the platform model, not in the scene",
+            "ControlBarModel.Snap(" in bar and "ControlBarModel.Rect(" in bar
+            and "ControlBarModel.LiftAboveBand(" in bar and "ControlBarModel.Resolve(" in bar
+            and "public static BarPlacement Snap(" in bar_model,
+            "snap / rect / band lift / gesture resolve come from ControlBarModel (unit-tested)",
+        )
+        self.check(
+            "The bar keeps its placement and the cursor speed on disk",
+            "user://control-bar.cfg" in bar and "ControlBarModel.Format(_placement)" in bar
+            and "ControlBarModel.ParseSpeed(" in bar and "StoreString(" in bar,
+            "user://control-bar.cfg: placement=… / speed=… / mouse-mode=…",
+        )
+        self.check(
+            "The long-press menu offers exactly the four items",
+            "ControlBarModel.Menu" in bar and "LongPressSeconds" in bar
+            and "BarMenuItem.Hide" in bar and "BarMenuItem.Exit" in bar
+            and 'BarMenuItem.Exit => "退出游戏"' in bar_model,
+            "隐藏控制 / 退出游戏 / 鼠标模式 / 键盘, opened by a 0.5 s hold",
+        )
+        self.check(
+            "Hiding can be undone by a downward swipe anywhere",
+            "RestoreSwipePixels" in bar and "Restore()" in bar and "[bar] restored=1" in bar,
+            "the bar's _Input watches a downward swipe while hidden: no button left to press",
+        )
+        self.check(
+            "The glass style has a value document and no shader-only path",
+            (self.repo / "docs" / "CONTROL-PAD-STYLE.md").is_file()
+            and "GlassFill" in bar
+            and "BackBufferCopy" in (self.repo / "docs" / "CONTROL-PAD-STYLE.md").read_text(encoding="utf-8")
+            and "降级" in (self.repo / "docs" / "CONTROL-PAD-STYLE.md").read_text(encoding="utf-8"),
+            "CONTROL-PAD-STYLE.md: colours, radii, borders, spacing, and the documented blur fallback",
+        )
+        self.check(
+            "The gate proves snapping, persistence, hide/swipe, the menu, mouse mode and exit",
+            '"--smoke-bar"' in smoke and "def check_bar(" in smoke and "bar persisted=" in bar
+            and "bar snap-right=" in bar and "bar gesture " in bar and "bar exit confirm=" in bar,
+            "cases O/P exercise the bar through the methods the screen uses",
+        )
+
         self.check(
             "The gate runs the layout cases at two logical sizes",
             'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
