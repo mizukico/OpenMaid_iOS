@@ -65,6 +65,25 @@ public sealed class TextPathProbeTests
         Assert.Contains("verdict=ambiguous", line);
     }
 
+    [Fact]
+    public void TheLineNamesTheBankSourceAndTheScriptLayer()
+    {
+        string line = TextPathProbe.Describe("show-text/type2", "SC0000.BIN", 0x1C3, "……", bank: true,
+                                             scriptLayer: "loose");
+
+        Assert.Contains("bank=1", line);
+        Assert.Contains("src_script_layer=loose", line);
+    }
+
+    [Fact]
+    public void WithoutALayerTheLineSaysUnknownRatherThanInventingOne()
+    {
+        string line = TextPathProbe.Describe("show-text/type2", "SC0000.BIN", 0, "……");
+
+        Assert.Contains("bank=0", line);
+        Assert.Contains("src_script_layer=unknown", line);
+    }
+
     [Theory]
     [InlineData("风在呼啸", 1.0)]
     [InlineData("abc", 0.0)]
