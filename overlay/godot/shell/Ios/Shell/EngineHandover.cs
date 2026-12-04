@@ -133,11 +133,11 @@ internal static class EngineHandover
             page.MouseFilter = Control.MouseFilterEnum.Ignore;
             page.SetProcess(false);
 
-            // The control pad sits above the engine (added after it) and is the only way a phone can press Esc, Ctrl or
-            // the wheel (#W248). It holds no engine reference: it injects Godot input events, which the engine's own
-            // Main._Input reads exactly like a device's.
-            var pad = new ControlPad();
-            page.AddChild(pad);
+            // The floating control bar sits above the engine (added after it) and is the only way a phone can press Esc,
+            // Ctrl or the wheel (#W248/#W257). It holds no engine reference: it injects Godot input events, which the
+            // engine's own Main._Input reads exactly like a device's.
+            var bar = new ControlBar();
+            page.AddChild(bar);
             GD.Print($"[pad] attached scene={EngineScenePath}");
 
             GD.Print($"[engine] attach scene={EngineScenePath} root={gameRoot}");
@@ -150,6 +150,57 @@ internal static class EngineHandover
             ShellUi.ShowFatal(page, "EngineHandover.Attach", error);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Stops the engine the bar's exit button asked to stop (#W257): the engine scene node is freed, the hand-off is
+    /// forgotten, and the shell's own page is visible again. The save file is not touched — this is the same as the
+    /// player closing the game.
+    /// </summary>
+    /// <param name="page">The page the bar lives on.</param>
+    /// <returns>Whether an engine node was found and freed.</returns>
+    public static bool StopEngine(Control page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        bool stopped = false;
+        foreach (Node child in page.GetChildren())
+        {
+#if OME_IOS_PLATFORM
+            if (child is Main)
+            {
+                child.QueueFree();
+                stopped = true;
+            }
+#else
+            // A shell-only build has no engine scene to free: the bar still restores the page.
+            if (child.Name == "Main")
+            {
+                child.QueueFree();
+                stopped = true;
+            }
+#endif
+        }
+
+        GameLaunchHandoff.Clear();
+        if (page.GetNodeOrNull<Control>("Layout") is { } layout)
+        {
+            layout.Visible = true;
+        }
+
+        if (page.GetNodeOrNull<Control>("Scroll") is { } scroll)
+        {
+            scroll.Visible = true;
+        }
+
+        if (page.GetNodeOrNull<ColorRect>("Background") is { } background)
+        {
+            background.Visible = true;
+        }
+
+        page.MouseFilter = Control.MouseFilterEnum.Stop;
+        page.SetProcess(true);
+        GD.Print($"[engine] stopped scene={EngineScenePath} freed={(stopped ? "1" : "0")}");
+        return stopped;
     }
 
     /// <summary>The token a refused launch uses, so the warning matches the accepted line.</summary>
