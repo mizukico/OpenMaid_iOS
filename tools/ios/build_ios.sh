@@ -905,6 +905,22 @@ if [[ "$PROJECT_KIND" == "engine-ui" ]]; then
     exit 1
   fi
   echo "package build stamp: $(tr '\n' ' ' < "$APP_PATH/build-stamp.txt")"
+  # The on-screen control pad is managed code, so the only place it can be proven is the engine image.
+  # Its log prefix appears there as a UTF-16 literal chunk (#W248): a plain ASCII grep says "missing"
+  # even when the code is present (#W249 taught the same lesson for text-probe).
+  if [[ -f "$ROOT/overlay/godot/shell/Ios/Shell/ControlPad.cs" ]]; then
+    PAD_HITS="$(python3 - "$APP_PATH/Frameworks/OME.framework/OME" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+print(data.count("[pad] press".encode("utf-16-le")) + data.count("[pad] release".encode("utf-16-le")))
+PY
+)"
+    echo "control pad literals in the engine image: ${PAD_HITS:-0} (UTF-16)"
+    if [[ "${PAD_HITS:-0}" == "0" ]]; then
+      echo "error: the engine image carries no '[pad] press' / '[pad] release' literal (UTF-16): the control pad did not compile in." >&2
+      exit 1
+    fi
+  fi
 fi
 
 # The bundled CJK font has to be inside the package, not only in the build tree: without it every

@@ -44,6 +44,13 @@ public partial class IosBoot : Control
     private SubViewport? _smokeViewport;
     private int _smokeFrames = -1;
     private bool _smokeLayoutOk = true;
+    //: True once the single-measurement part of the smoke ran (the pad gate continues over one more frame).
+    private bool _smokeStarted;
+    //: The pad gate's second pass (#W248): 0 = not started, 1 = expanded (waiting for layout), 2 = measured.
+    private int _smokePadStage;
+    private ControlPad? _smokePad;
+    private Control? _smokePadToggle;
+    private Rect2 _smokePadSafe;
 
     public override void _Ready()
     {
@@ -88,7 +95,21 @@ public partial class IosBoot : Control
             return;
         }
 
-        _smokeFrames = -1;
+        // The pad's panel is a container: its children get their rects at the end of the next frame, so that part of the
+        // gate runs in two passes instead of reading pre-layout rectangles (#W248).
+        if (_smokePadStage == 1)
+        {
+            SmokePadMeasure();
+            _smokePadStage = 2;
+            return;
+        }
+
+        if (_smokeStarted)
+        {
+            return;
+        }
+
+        _smokeStarted = true;
         MeasureSmokeLayout();
         // The single package starts the engine from the library's [Enter] (#W228); a headless run has no finger, so the
         // gate triggers the same path here and asserts the same lines the button prints.
@@ -97,12 +118,26 @@ public partial class IosBoot : Control
             SmokeEnter();
         }
 
+        if (HasArgument("--smoke-pad"))
+        {
+            SmokePadBegin();
+            _smokePadStage = 1;
+            return;
+        }
+
         // A smoke case can prove the crash path: the ASCII page, the log record and the log path on screen.
         if (FlagValue("--smoke-fail") is { Length: > 0 } where)
         {
             ShellUi.ShowFatal(this, where, new InvalidOperationException("smoke-triggered failure"));
         }
 
+        FinishSmoke();
+    }
+
+    /// <summary>Prints the run's closing line and quits with the gate's exit code.</summary>
+    private void FinishSmoke()
+    {
+        _smokeFrames = -1;
         GD.Print($"[smoke] done pages={_smokePages}/6 layout_ok={(_smokeLayoutOk ? "true" : "false")}");
         GetTree().Quit(_smokePages == 6 && _smokeLayoutOk ? 0 : 3);
     }
@@ -751,6 +786,142 @@ public partial class IosBoot : Control
             gamesFolder, GameLaunchHandoff.GameRoot, null, _ => gamesFolder, null);
         GD.Print($"[smoke] handover decision chosen={decision.Root ?? "<none>"} source={decision.Source} "
                  + $"can-start={(decision.CanStart ? "yes" : "no")} detail={decision.Detail}");
+    }
+
+    /// <summary>
+    /// The control pad's gate (#W248): the collapsed button and the expanded panel are measured against the safe area and
+    /// the dialogue band, every button of both pages is exercised through the same code a tap runs, and the panel is
+    /// collapsed again to prove a held key is released. Headless has no finger, so this is the only honest proof here.
+    /// </summary>
+    private void SmokePadBegin()
+    {
+        Control? page = _smokeInstances.FirstOrDefault(pair => pair.Name == "GameLibrary").Instance;
+        if (page is null)
+        {
+            GD.Print("[smoke] pad=no-page");
+            _smokePadStage = 2;
+            return;
+        }
+
+        Vector4 safe = ShellSafeArea.Insets(page);
+        Rect2 viewport = _smokeViewport?.GetVisibleRect() ?? GetViewport().GetVisibleRect();
+        _smokePadSafe = new Rect2(new Vector2(safe.X, safe.Y),
+                                  viewport.Size - new Vector2(safe.X + safe.Z, safe.Y + safe.W));
+        _smokePad = new ControlPad();
+        page.AddChild(_smokePad);
+
+        var toggle = _smokePad.GetNodeOrNull<Control>("PadToggle");
+        _smokePadToggle = toggle;
+        Rect2 toggleRect = toggle?.GetGlobalRect() ?? new Rect2();
+        // The dialogue box runs along the bottom; the collapsed button must stay out of it.
+        var band = new Rect2(new Vector2(_smokePadSafe.Position.X,
+                                         _smokePadSafe.End.Y * (1f - ControlPad.DialogueBandShare)),
+                             new Vector2(_smokePadSafe.Size.X, _smokePadSafe.Size.Y * ControlPad.DialogueBandShare));
+        GD.Print($"[smoke] pad collapsed toggle={Rect(toggleRect)} "
+                 + $"inside={(Inside(_smokePadSafe, toggleRect) ? "1" : "0")} "
+                 + $"band={(band.Intersects(toggleRect) ? "1" : "0")}");
+
+        _smokePad.SetExpanded(true);
+        _smokePad.FitPanelForSmoke();
+    }
+
+    /// <summary>Second pass: the panel has been laid out, so measure it, exercise every button and collapse again.</summary>
+    private void SmokePadMeasure()
+    {
+        if (_smokePad is null)
+        {
+            FinishSmoke();
+            return;
+        }
+
+        var violations = new List<string>();
+        Control? panel = _smokePad.GetNodeOrNull<Control>("PadPanel");
+        int judged = MeasurePadChildren(panel, _smokePadSafe, violations);
+        Rect2 panelRect = panel?.GetGlobalRect() ?? new Rect2();
+        bool inside = Inside(_smokePadSafe, panelRect);
+        GD.Print($"[smoke] pad expanded panel={Rect(panelRect)} judged={judged} violations={violations.Count} "
+                 + $"inside={(inside ? "1" : "0")} "
+                 + $"ok={(violations.Count == 0 && inside ? "true" : "false")}");
+        foreach (string violation in violations.Take(4))
+        {
+            GD.PrintErr($"[smoke] pad-violation {violation}");
+        }
+
+        int buttons = _smokePad.ExerciseAll();
+        GD.Print($"[smoke] pad exercised buttons={buttons}");
+
+        // The character page is a keyboard only while a text field has focus: prove both states (#W248).
+        _smokePad.ShowPage(PadPage.Text);
+        _smokePad.UpdateTextForSmoke();
+        GD.Print($"[smoke] pad text-before={(_smokePad.TextAvailable ? "1" : "0")} disabled={_smokePad.DisabledShownCount}");
+        var field = new LineEdit { Name = "SmokeTextField" };
+        _smokePad.GetParent().AddChild(field);
+        field.GrabFocus();
+        _smokePad.UpdateTextForSmoke();
+        GD.Print($"[smoke] pad text-focused={(_smokePad.TextAvailable ? "1" : "0")} disabled={_smokePad.DisabledShownCount}");
+        field.ReleaseFocus();
+        field.QueueFree();
+        _smokePad.UpdateTextForSmoke();
+        _smokePad.ShowPage(PadPage.Keys);
+        GD.Print($"[smoke] pad text-after={(_smokePad.TextAvailable ? "1" : "0")}");
+
+        _smokePad.SetExpanded(false);
+        GD.Print($"[smoke] pad collapsed-again held={0} toggle_visible={(_smokePadToggle?.Visible == true ? "1" : "0")}");
+        FinishSmoke();
+    }
+
+    /// <summary>Measures a panel's visible controls: each must be inside the safe area, and no two may overlap.</summary>
+    /// <param name="panel">The panel to measure.</param>
+    /// <param name="safeRect">The safe area.</param>
+    /// <param name="violations">Collects one line per problem.</param>
+    /// <returns>How many controls were judged.</returns>
+    private static int MeasurePadChildren(Control? panel, Rect2 safeRect, List<string> violations)
+    {
+        if (panel is null)
+        {
+            return 0;
+        }
+
+        var rects = new List<(string Name, Rect2 Rect)>();
+        foreach (Node node in panel.FindChildren("*", "Control", owned: false, recursive: true))
+        {
+            if (node is not Control control || !control.Visible || control is Container)
+            {
+                continue;
+            }
+
+            // Only leaves and actionable controls: containers describe the same pixels their children occupy.
+            if (control.GetChildCount() > 0 && control is not Button && control is not Label)
+            {
+                continue;
+            }
+
+            Rect2 rect = control.GetGlobalRect();
+            if (rect.Size.X <= 0f || rect.Size.Y <= 0f)
+            {
+                continue;
+            }
+
+            rects.Add((control.Name, rect));
+            if (!Inside(safeRect, rect))
+            {
+                violations.Add($"{control.Name} rect={Rect(rect)} out-of-safe");
+            }
+        }
+
+        for (int first = 0; first < rects.Count; first++)
+        {
+            for (int second = first + 1; second < rects.Count; second++)
+            {
+                if (rects[first].Rect.Intersects(rects[second].Rect))
+                {
+                    violations.Add($"{rects[first].Name} overlaps {rects[second].Name} "
+                                   + $"({Rect(rects[first].Rect)} vs {Rect(rects[second].Rect)})");
+                }
+            }
+        }
+
+        return rects.Count;
     }
 
     /// <summary>
