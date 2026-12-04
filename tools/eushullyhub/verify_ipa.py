@@ -62,7 +62,10 @@ SOURCE_ICON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
                            "assets", "icon", "ome-icon-gpt-1024.png")
 SOURCE_ICON_SHA256_PREFIX = "917796f01154a3d7"
 CODE_STRINGS = ("ZControlOverlay", "ZControlSpec", "GameModifierView",
-                "PDFView", "PDFDocument", "WKWebView", "UIActivityViewController", "ZGuideView")
+                "PDFView", "PDFDocument", "WKWebView", "UIActivityViewController", "ZGuideView",
+                # #W319: the floating control row's button and its layout function. Swift mangles symbols,
+                # but the name itself survives as a substring, so a plain search is the fuzzy match.
+                "ZHitButton", "floatingRowFrames")
 # UIKit, WebKit and PDFKit are what the control layer actually uses; there is no Photos framework in this
 # build (sharing goes through UIActivityViewController), so "links Photos" would be a false requirement.
 FRAMEWORK_HINTS = ("UIKit", "WebKit", "PDFKit")
