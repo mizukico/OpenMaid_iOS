@@ -179,6 +179,58 @@ def macho_info(data: bytes):
     return arch, dylibs
 
 
+LC_SEGMENT_64 = 0x19
+
+
+def macho_sections(data: bytes):
+    """[(segment, section, file_offset, size)] for a thin 64-bit little-endian Mach-O.
+
+    Used to prove that a string lives in a real section (__TEXT/__cstring…) and not only in __DWARF,
+    which is what "it is only in the debug information" would look like.
+    """
+    magic = struct.unpack("<I", data[:4])[0]
+    if magic != 0xFEEDFACF:
+        return []
+    ncmds = struct.unpack("<I", data[20:24])[0]
+    pos, sections = 32, []
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack("<II", data[pos:pos + 8])
+        if cmd == LC_SEGMENT_64:
+            segname = data[pos + 8:pos + 24].split(b"\x00")[0].decode("utf-8", "replace")
+            nsects = struct.unpack("<I", data[pos + 64:pos + 68])[0]
+            section_pos = pos + 72
+            for _s in range(nsects):
+                sectname = data[section_pos:section_pos + 16].split(b"\x00")[0].decode("utf-8", "replace")
+                offset = struct.unpack("<I", data[section_pos + 48:section_pos + 52])[0]
+                size = struct.unpack("<Q", data[section_pos + 40:section_pos + 48])[0]
+                sections.append((segname, sectname, offset, size))
+                section_pos += 80
+        pos += cmdsize
+    return sections
+
+
+def where_is(blob: bytes, token: bytes, sections) -> str:
+    """Names the section holding the first occurrence, or 'not found'."""
+    index = blob.find(token)
+    if index < 0:
+        return "not found"
+    for segname, sectname, offset, size in sections:
+        if offset <= index < offset + size:
+            return f"{segname},{sectname}"
+    return "outside any section"
+
+
+def arm64_subtype(data: bytes) -> str:
+    """'arm64' or 'arm64e' from the Mach-O header (cpusubtype 2 means arm64e)."""
+    magic = struct.unpack("<I", data[:4])[0]
+    if magic != 0xFEEDFACF:
+        return "unknown"
+    cputype, cpusubtype = struct.unpack("<ii", data[4:12])
+    if (cputype & 0xFFFFFFFF) != CPU_TYPE_ARM64:
+        return {CPU_TYPE_ARM: "armv7"}.get(cputype & 0xFFFFFFFF, hex(cputype & 0xFFFFFFFF))
+    return "arm64e" if (cpusubtype & 0x00FFFFFF) == 2 else "arm64"
+
+
 def fat_slices(data: bytes):
     """Arch names of a fat binary, or () for a thin one."""
     magic = struct.unpack(">I", data[:4])[0]
@@ -244,6 +296,41 @@ def main(argv: list[str]) -> int:
     else:
         record("Info.plist present", False, INFO_PLIST, "missing")
 
+    # --- identity consistency: the id, the executable and the bundle folder have to agree (#W313)
+    if plist:
+        bundle_exe = plist.get("CFBundleExecutable") or ""
+        folder = os.path.basename(os.path.dirname(MAIN_BINARY)).replace(".app", "")
+        record("executable name matches bundle folder", bundle_exe == folder, folder, bundle_exe or "<empty>")
+        record("executable file itself is present", MAIN_BINARY in names, MAIN_BINARY,
+               "present" if MAIN_BINARY in names else "missing")
+        identifier = plist.get("CFBundleIdentifier") or ""
+        record("bundle id has no debug suffix", not any(s in identifier for s in ("-debug", "-dev", "-test")),
+               "no -debug/-dev/-test", identifier)
+
+    # --- the executable's permission bits inside the zip (#W313: a missing +x is a launch crash)
+    if MAIN_BINARY in names:
+        mode = (z.getinfo(MAIN_BINARY).external_attr >> 16) & 0o777
+        record("main binary is executable in the zip", mode & 0o111 == 0o111, "mode 0755-ish",
+               f"mode {oct(mode)}")
+
+    # --- resources: catalogue, PkgInfo, a launch image, and no local debris (#W313)
+    for required in (ASSETS_CAR, "Payload/EushullyHub.app/PkgInfo"):
+        record(f"resource {os.path.basename(required)}", required in names, "present",
+               "present" if required in names else "missing")
+    launch = [n for n in names if "Launch" in n or "launch" in n]
+    # A modern app declares its launch screen in Info.plist (`UILaunchScreen`, empty dict = system blank)
+    # instead of shipping a storyboard, so either form counts.
+    launch_declared = bool(plist.get("UILaunchScreen") is not None
+                           or plist.get("UILaunchStoryboardName")
+                           or plist.get("UILaunchImages"))
+    record("launch screen declared", bool(launch) or launch_declared,
+           "Launch* entries or UILaunchScreen in Info.plist",
+           f"{len(launch)} entries" if launch else ("UILaunchScreen in Info.plist" if launch_declared else "none"))
+    debris = [n for n in names if n.endswith(".DS_Store") or "/.git" in n or n.startswith("__MACOSX")
+              or n.endswith(".dSYM") or "dSYM" in n]
+    record("no local debris in the package", not debris, "no .DS_Store/.git/__MACOSX/dSYM",
+           f"{len(debris)} such entries" if debris else "none", note=", ".join(debris[:5]))
+
     # --- icons
     record("Assets.car present", ASSETS_CAR in names, ASSETS_CAR, "present" if ASSETS_CAR in names else "missing")
     for icon in ICONS:
@@ -285,13 +372,20 @@ def main(argv: list[str]) -> int:
         binary = z.read(MAIN_BINARY)
         arch, dylibs = macho_info(binary)
         slices = fat_slices(binary)
-        record("main binary is arm64", arch == "arm64", "arm64", f"{arch} slices={slices or 'thin'}")
+        subtype = arm64_subtype(binary)
+        sections = macho_sections(binary)
+        record("main binary is arm64", arch == "arm64", "arm64", f"{arch} ({subtype}) slices={slices or 'thin'}")
         record("no 32-bit slice", "armv7" not in slices and arch != "armv7", "no armv7",
                f"{arch} / {slices or 'thin'}")
+        record("architecture detail reported", True, "arm64 or arm64e",
+               subtype, note="arm64e is a valid arm64 variant; recorded, not a failure")
         for token in CODE_STRINGS:
             utf16, ascii_hits = count_token(binary, token)
-            record(f"binary carries {token}", utf16 + ascii_hits > 0,
-                   ">=1 (utf-16 or ascii)", f"utf16={utf16} ascii={ascii_hits}")
+            section = where_is(binary, token.encode("ascii"), sections) if ascii_hits else "not found"
+            in_debug_only = section.startswith("__DWARF") or section == "not found"
+            record(f"binary carries {token}", utf16 + ascii_hits > 0 and not in_debug_only,
+                   ">=1 (utf-16 or ascii), outside __DWARF",
+                   f"utf16={utf16} ascii={ascii_hits} section={section}")
         joined = " ".join(dylibs)
         for hint in FRAMEWORK_HINTS:
             record(f"links {hint}", hint in joined, f"{hint}.framework",
