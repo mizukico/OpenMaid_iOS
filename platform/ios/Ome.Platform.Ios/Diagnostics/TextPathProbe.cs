@@ -35,7 +35,10 @@ public static class TextPathProbe
     /// <param name="offset">The instruction offset it came from, or -1.</param>
     /// <param name="decoded">The text as the engine produced it (what would be drawn).</param>
     /// <param name="raw">The bytes before decoding, when the producer still has them.</param>
-    public static string Describe(string path, string script, int offset, string decoded, ReadOnlySpan<byte> raw = default)
+    /// <param name="bank">Whether the producing operand was a string-bank reference.</param>
+    /// <param name="scriptLayer">The executing script's layer (<c>loose</c>/<c>archive</c>), or null when unknown.</param>
+    public static string Describe(string path, string script, int offset, string decoded, ReadOnlySpan<byte> raw = default,
+                                  bool bank = false, string? scriptLayer = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         decoded ??= "";
@@ -50,6 +53,7 @@ public static class TextPathProbe
         double gbkCjk = CjkRatio(gbk);
 
         return $"text-probe path={path} script={script} at=0x{offset:x} bytes={bytes} hex={hex} "
+               + $"bank={(bank ? 1 : 0)} src_script_layer={scriptLayer ?? "unknown"} "
                + $"cp932=\"{cp932Preview}\" cjk932={cp932Cjk:0.00} "
                + $"gbk=\"{gbkPreview}\" cjk936={gbkCjk:0.00} verdict={Verdict(cp932Cjk, gbkCjk)}";
     }
