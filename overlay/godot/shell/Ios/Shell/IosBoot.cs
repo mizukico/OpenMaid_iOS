@@ -997,6 +997,12 @@ public partial class IosBoot : Control
     /// </summary>
     private void SmokeEnter()
     {
+        // The L case branches on the environment, so the run says which branch it took (#W260): the default project is
+        // the shell-only one, where nothing may pretend to start an engine.
+        bool shipped = EngineHandover.EngineShipped;
+        GD.Print($"[smoke] L engine-shipped={(shipped ? "true" : "false")} "
+                 + $"expectations={(shipped ? "launch+attach" : "no-fake-start")}");
+
         foreach ((string name, Control page) in _smokeInstances)
         {
             if (name == "GameLibrary" && page is GameLibraryScreen library)

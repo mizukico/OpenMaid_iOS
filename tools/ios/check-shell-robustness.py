@@ -407,6 +407,14 @@ class Checker:
         )
 
         self.check(
+            "The [Enter] case branches on the project, and the project can be named",
+            "[smoke] L engine-shipped=" in boot and "no-fake-start" in boot and "launch+attach" in boot
+            and "expectations=launch+attach" in smoke and "expectations=no-fake-start" in smoke
+            and '"--project"' in smoke and "shell_src = Path(arguments.project)" in smoke,
+            "default: shell-only project → no fake start; --project <single package> → launch+attach",
+        )
+
+        self.check(
             "The gate runs the layout cases at two logical sizes",
             'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
             and "def check_layout(" in smoke and "every page's layout is inside the safe area" in smoke,
@@ -496,10 +504,10 @@ class Checker:
             "settings: 已打进本包（… 进入时启动）instead of 未接入",
         )
         self.check(
-            "The gate proves the single package and the reverse",
-            "packaged_engine=True" in smoke and '"--smoke-enter"' in smoke and "def check_enter(" in smoke
-            and "FAKE_ENGINE_SCENE" in smoke,
-            "case L: a stand-in res://Main.tscn, [Enter] activated headlessly, status change; every other case asserts 'missing'",
+            "The gate proves both sides of the [Enter] case",
+            '"--smoke-enter"' in smoke and "no-fake-start" in smoke and "launch+attach" in smoke
+            and "[smoke] enter-result=" in boot and "status=NotAvailable" in smoke,
+            "case L: activated headlessly; the branch follows the project (shell-only vs --project)",
         )
         # 18. The engine's own log gets the milestones (#W224): script, first opcode, first text.
         diagnostics = self.read("overlay/godot/Ios/Diagnostics/Main.Diagnostics.cs")

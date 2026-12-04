@@ -75,10 +75,6 @@ FATAL = ("SCRIPT ERROR:", "Unhandled exception", "System.InvalidOperationExcepti
 #: Godot prints engine errors with this prefix; the shell must produce none.
 ERROR_PREFIX = "ERROR:"
 
-#: A bare "engine" scene for the single-package case (#W228). The shell-only project cannot carry the real Main.tscn, and
-#: what that case proves is the shell's decision and its log lines, not the engine itself.
-FAKE_ENGINE_SCENE = '[gd_scene format=3]\n\n[node name="Main" type="Control"]\n'
-
 #: The lines the gate may waive — each only when the same run's probe reproduced **that** pattern. Both are symptoms of
 #: the same thing on a runner with no usable font: Godot's default theme starts with an empty font path, the font fails
 #: to load, and the glyph cache then complains. Patterns are structural, not literal: the cache condition prints its
@@ -197,8 +193,6 @@ class Case:
     game_link_depth: int = 0
     #: Which route the case exercises for the shell → engine root hand-off (#W225): "library", "boot" or None.
     handover: str | None = None
-    #: Whether the run's project carries res://Main.tscn (the single package, #W228).
-    packaged_engine: bool = False
     #: Whether the run triggers the library's [Enter] path (headless has no pointer).
     enter: bool = False
     #: Whether the run measures and exercises the on-screen control pad (#W248).
@@ -236,8 +230,10 @@ CASES = {
               expect_guidance=False, card_geometry=True, handover="boot"),
     # The single package (#W228): res://Main.tscn is inside the app, no launcher bridge exists yet, and the tap on
     # [Enter] must start the engine in-process. app-v0.3.5 showed "引擎：未接入" and a tap that did nothing.
-    "L": Case("L: single package enters the engine on [Enter]", expect_guidance=False, card_geometry=True,
-              packaged_engine=True, enter=True),
+    # L branches on the environment (#W260): in the default shell-only project the engine is absent and nothing may
+    # pretend to start it; with --project pointing at a single-package project the full launch/attach path is asserted.
+    "L": Case("L: [Enter] starts the engine when the package carries one", expect_guidance=False, card_geometry=True,
+              enter=True),
     # The on-screen control pad (#W248): the phone's own geometry and a short screen; the collapsed button must stay out
     # of the dialogue band, the expanded panel and every button must sit inside the safe area and not overlap.
     "M": Case("M: control pad at the phone geometry", logical_size="1565x720", safe_area="111,0,111,35.8",
@@ -456,9 +452,6 @@ class Smoke:
         if case.bar:
             arguments.append("--smoke-bar")
 
-        if case.packaged_engine:
-            # The single package: res://Main.tscn is inside the app before the player taps anything.
-            (self.run.shell / "Main.tscn").write_text(FAKE_ENGINE_SCENE, encoding="utf-8")
 
         if case.expect_import:
             junk = self.run.junk(key)
@@ -486,12 +479,9 @@ class Smoke:
             completed = subprocess.run(arguments, cwd=str(self.run.shell), capture_output=True, text=True,
                                        encoding="utf-8", errors="replace", timeout=self.timeout)
         except subprocess.TimeoutExpired:
-            self.clear_engine_scene(case)
             self.check(f"{key} finished", False, f"timeout after {self.timeout}s")
             return
 
-        # The next case must not inherit this one's package shape.
-        self.clear_engine_scene(case)
 
         output = (completed.stdout or "") + (completed.stderr or "")
         lines = [line for line in output.splitlines() if line.strip()]
@@ -725,32 +715,46 @@ class Smoke:
         self.check(f"{key} the card's text is not clipped", clipped == 0, card[:220])
         self.check(f"{key} the card stays inside the safe area", "inside=1" in card and "ok=true" in card, card[:220])
 
-    def clear_engine_scene(self, case: Case) -> None:
-        """Removes the case's stand-in res://Main.tscn so the next case sees a shell-only package again (#W228)."""
-        if case.packaged_engine:
-            try:
-                (self.run.shell / "Main.tscn").unlink(missing_ok=True)
-            except OSError:
-                pass
-
     def check_enter(self, key: str, lines: list[str], case: Case) -> None:
-        """Asserts the library's engine decision and — in the single package — the [Enter] start (#W228)."""
+        """Asserts where the engine is, and — for the [Enter] case — what the tap does with it.
+
+        Whether the engine is in the package is the environment's fact, not the case's (#W260): the default project is the
+        shell-only one, where ``res://Main.tscn`` does not exist and nothing may pretend to start it; a single-package
+        project passed with ``--project`` carries it, and then the full launch/attach assertion applies. Every case checks
+        the availability line; only the [Enter] case also runs the tap.
+        """
         availability = next((line for line in lines if line.startswith("[library] engine-availability=")), "")
-        expected = "packaged" if case.packaged_engine else "missing"
+        engine_shipped = "engine-availability=packaged" in availability
+        expected = "packaged" if engine_shipped else "missing"
         self.check(f"{key} the library says where the engine is",
                    f"engine-availability={expected}" in availability,
                    availability or "no [library] engine-availability line")
 
         attached = [line for line in lines if line.startswith("[engine] attach scene=")]
-        if not case.packaged_engine:
-            # Reverse: without res://Main.tscn nothing may pretend it can start the engine.
-            self.check(f"{key} nothing pretends to start an engine this package does not carry", not attached,
+        if not case.enter:
+            # Every other case only says whether the package carries the engine; none of them may start one.
+            self.check(f"{key} nothing starts an engine on a case that did not ask for one", not attached,
                        attached[0][:200] if attached else "no [engine] attach line")
             return
+
+        shipped_line = next((line for line in lines if line.startswith("[smoke] L engine-shipped=")), "")
+        self.check(f"{key} the run names its engine-shipped branch",
+                   ("expectations=launch+attach" in shipped_line) if engine_shipped
+                   else ("expectations=no-fake-start" in shipped_line),
+                   shipped_line or "no [smoke] L engine-shipped= line")
 
         launched = next((line for line in lines
                          if line.startswith("[engine] launch root=") and "source=library" in line), "")
         entered = "[smoke] enter-result=activated" in "\n".join(lines)
+
+        if not engine_shipped:
+            # Reverse: a shell-only project must not pretend it can start an engine, and the tap must not fail either.
+            not_available = any(line.startswith("[library] launch") and "status=NotAvailable" in line for line in lines)
+            self.check(f"{key} nothing pretends to start an engine this package does not carry",
+                       not launched and not attached and entered and not_available,
+                       f"launch={bool(launched)} attach={bool(attached)} enter={entered} not-available={not_available}")
+            return
+
         started = any(line.startswith("[library] launch") and "status=Started" in line for line in lines)
         self.check(f"{key} [Enter] hands the root over and attaches the engine scene",
                    bool(launched) and bool(attached) and entered and started,
@@ -1049,6 +1053,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=None, help="Godot 4.7 editor (default: OME_GODOT or D:\\Open-work\\tools\\godot)")
     parser.add_argument("--no-build", action="store_true", help="skip the dotnet build")
+    parser.add_argument("--project", default=None,
+                        help="the Godot project to run (default: the shell project); implies no dotnet build")
     parser.add_argument("--case", default="ABCDEFGHIJKLMNOP", help="which cases to run, e.g. A or BC")
     parser.add_argument("--frames", type=int, default=600, help="--quit-after frame budget")
     parser.add_argument("--timeout", type=float, default=180.0)
@@ -1079,8 +1085,13 @@ def main() -> int:
     run.logs.mkdir(parents=True, exist_ok=True)
     print(f"run: id={run_id} dir={run_root}")
 
+    # The project the gate runs (#W260): the shell-only project by default; a single-package project (one that carries
+    # res://Main.tscn) can be named with --project, so the launch/attach path is still covered instead of being skipped.
+    shell_src = Path(arguments.project).resolve() if arguments.project else SHELL_SRC
+    print(f"project: {shell_src}")
+
     try:
-        if not arguments.no_build:
+        if arguments.project is None and not arguments.no_build:
             # The build writes the source project's obj/bin, the one shared directory: a lock, not luck.
             lock = Path(tempfile.gettempdir()) / "ome-smoke-build.lock"
             try:
@@ -1095,7 +1106,7 @@ def main() -> int:
             print(f"build: {detail}")
 
         # Copies, after the build: each run gets its own .godot cache and its own user:// directory.
-        copy_project(SHELL_SRC, run.shell, run_id, "Open Maid iOS Shell")
+        copy_project(shell_src, run.shell, run_id, "Open Maid iOS Shell")
         copy_project(PROBE_SRC, run.probe, run_id, "FontProbe")
 
         smoke = Smoke(godot, run, arguments.frames, arguments.timeout)
