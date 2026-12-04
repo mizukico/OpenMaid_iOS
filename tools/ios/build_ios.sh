@@ -909,15 +909,9 @@ if [[ "$PROJECT_KIND" == "engine-ui" ]]; then
   # Its log prefix appears there as a UTF-16 literal chunk (#W248): a plain ASCII grep says "missing"
   # even when the code is present (#W249 taught the same lesson for text-probe).
   if [[ -f "$ROOT/overlay/godot/shell/Ios/Shell/ControlPad.cs" ]]; then
-    PAD_HITS="$(python3 - "$APP_PATH/Frameworks/OME.framework/OME" <<'PY'
-import sys
-data = open(sys.argv[1], "rb").read()
-# The pad's log calls are interpolated strings, so "[pad] press" is never one literal: the compiler
-# keeps the constant chunks instead ("[pad] " and "[pad] text-page available="). Those are the probes.
-probes = ("[pad] ", "ControlPad", "text-page available=")
-print(sum(data.count(p.encode("utf-16-le")) for p in probes))
-PY
-)"
+    # No heredoc here: a here-document inside $( ) inside if is parsed differently by the runner's bash
+    # than by `bash -n` on the build host, and it cost a run (line 1065: syntax error near '(').
+    PAD_HITS="$(python3 -c 'import sys; data = open(sys.argv[1], "rb").read(); probes = ("[pad] ", "ControlPad", "text-page available="); print(sum(data.count(p.encode("utf-16-le")) for p in probes))' "$APP_PATH/Frameworks/OME.framework/OME" 2>/dev/null || echo 0)"
     echo "control pad literals in the engine image: ${PAD_HITS:-0} (UTF-16 probes: '[pad] ', 'ControlPad', 'text-page available=')"
     if [[ "${PAD_HITS:-0}" == "0" ]]; then
       echo "error: the engine image carries no '[pad] ' literal (UTF-16): the control pad did not compile in." >&2
