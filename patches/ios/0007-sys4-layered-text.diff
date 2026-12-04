@@ -75,6 +75,44 @@ index 16ac5f3..7620780 100644
      public string Name { get; init; } = "";
      /// <summary>Fixed eight-byte SYS4 script/compiler revision, trimmed of trailing NULs and spaces.</summary>
      public string EngineRevision { get; init; } = "";
+diff --git a/engine/Ome.Engine/Sys4/Sys4AssetStore.cs b/engine/Ome.Engine/Sys4/Sys4AssetStore.cs
+index 82f3026..bf3bd70 100644
+--- a/engine/Ome.Engine/Sys4/Sys4AssetStore.cs
++++ b/engine/Ome.Engine/Sys4/Sys4AssetStore.cs
+@@ -9,6 +9,13 @@ public interface IAssetStore
+     /// <summary>An image record's bytes, and whether they are a PNG that a language package supplied for it
+     /// (localization spec §12; <see cref="LanguageAssetStore"/>). Every other image goes to the AGF decoder.</summary>
+     (byte[] Bytes, bool Png) ReadImage(AssetEntry entry) => (ReadAll(entry), false);
++
++    /// <summary>
++    /// Whether the entry is served from the loose layer (the writable, translation-patched one) rather than an archive. The
++    /// iOS port needs it to decode a script's strings with the right code page (loose → GBK, archive → CP932); it is on the
++    /// interface so a decorating store cannot silently answer "archive" for everything (W253).
++    /// </summary>
++    bool IsLoose(AssetEntry entry) => false;
+ }
+ 
+ /// <summary>Reports only successful catalog opens, matching AGE's profile unlock marker timing.</summary>
+@@ -46,6 +53,9 @@ public sealed class CatalogTrackingAssetStore : IAssetStore
+         _opened(entry);
+         return image;
+     }
++
++    /// <summary>Forwards the layer question: a decorator that answered on its own would hide the wrapped store's answer.</summary>
++    public bool IsLoose(AssetEntry entry) => _inner.IsLoose(entry);
+ }
+ 
+ /// <summary>Where a store finds an entry's bytes: a loose file in one of its roots, or a range of an archive.</summary>
+@@ -108,6 +118,9 @@ public sealed class Sys4AssetStore : IAssetStore
+ 
+     /// <summary>Which root or archive would serve <paramref name="entry"/>, without opening it for reading (spec §6.5
+     /// layer attribution). A loose file is reported when it exists; otherwise the archive range.</summary>
++    /// <summary>The entry's layer, from the same decision <see cref="Locate"/> makes.</summary>
++    public bool IsLoose(AssetEntry entry) => Locate(entry).Loose;
++
+     public AssetLocation Locate(AssetEntry entry)
+     {
+         ValidateBasename(entry.Name, "asset");
 diff --git a/engine/Ome.Engine/Sys4/Sys4Loader.cs b/engine/Ome.Engine/Sys4/Sys4Loader.cs
 index 4125cee..1068bf4 100644
 --- a/engine/Ome.Engine/Sys4/Sys4Loader.cs
@@ -134,10 +172,10 @@ index 4125cee..1068bf4 100644
                      }
                  }
 diff --git a/engine/Ome.Engine/Sys4/Sys4ScriptProvider.cs b/engine/Ome.Engine/Sys4/Sys4ScriptProvider.cs
-index cb01dbd..850b961 100644
+index cb01dbd..2b4d7f6 100644
 --- a/engine/Ome.Engine/Sys4/Sys4ScriptProvider.cs
 +++ b/engine/Ome.Engine/Sys4/Sys4ScriptProvider.cs
-@@ -66,5 +66,16 @@ public sealed class Sys4ScriptProvider : IScriptProvider
+@@ -66,5 +66,19 @@ public sealed class Sys4ScriptProvider : IScriptProvider
          => GetByName(name) ?? throw new FileNotFoundException($"script is not in SYS4INI: {name}", name);
  
      private Script Parse(AssetEntry entry)
@@ -146,12 +184,15 @@ index cb01dbd..850b961 100644
 +        // The loose layer is the writable one a translation patch rewrites (GBK); the archive's scripts stay CP932. The layer is
 +        // read once and reported with the store's runtime type: an `is` that silently fails would leave every script at 932
 +        // while looking layer-aware (W247).
-+        bool loose = _store is Sys4AssetStore store && store.Locate(entry).Loose;
++        // Ask the store itself: a decorating store forwards to the one that knows (the `is` test this replaces answered
++        // "archive" for every script behind CatalogTrackingAssetStore, which is why the loose Chinese stayed CP932, W253).
++        bool loose = _store.IsLoose(entry);
 +        int codePage = loose ? 936 : 932;
-+        Script script = Sys4Loader.Parse(_store.ReadAll(entry), _table, entry.Name,
-+                                        unchecked((uint)entry.PackedId), codePage);
++        byte[] payload = _store.ReadAll(entry);
++        Script script = Sys4Loader.Parse(payload, _table, entry.Name, unchecked((uint)entry.PackedId), codePage);
 +        script.Loose = loose;
-+        Ome.Engine.Model.RuntimeTextHook.OnScriptLoaded(entry.Name, 0, loose, codePage, _store.GetType().Name);
++        Ome.Engine.Model.RuntimeTextHook.OnScriptLoaded(entry.Name, payload.Length, loose, codePage,
++                                                        _store.GetType().Name);
 +        return script;
 +    }
  }
