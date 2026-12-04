@@ -912,12 +912,15 @@ if [[ "$PROJECT_KIND" == "engine-ui" ]]; then
     PAD_HITS="$(python3 - "$APP_PATH/Frameworks/OME.framework/OME" <<'PY'
 import sys
 data = open(sys.argv[1], "rb").read()
-print(data.count("[pad] press".encode("utf-16-le")) + data.count("[pad] release".encode("utf-16-le")))
+# The pad's log calls are interpolated strings, so "[pad] press" is never one literal: the compiler
+# keeps the constant chunks instead ("[pad] " and "[pad] text-page available="). Those are the probes.
+probes = ("[pad] ", "ControlPad", "text-page available=")
+print(sum(data.count(p.encode("utf-16-le")) for p in probes))
 PY
 )"
-    echo "control pad literals in the engine image: ${PAD_HITS:-0} (UTF-16)"
+    echo "control pad literals in the engine image: ${PAD_HITS:-0} (UTF-16 probes: '[pad] ', 'ControlPad', 'text-page available=')"
     if [[ "${PAD_HITS:-0}" == "0" ]]; then
-      echo "error: the engine image carries no '[pad] press' / '[pad] release' literal (UTF-16): the control pad did not compile in." >&2
+      echo "error: the engine image carries no '[pad] ' literal (UTF-16): the control pad did not compile in." >&2
       exit 1
     fi
   fi
