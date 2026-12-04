@@ -60,7 +60,10 @@ $code = $LASTEXITCODE
 Copy-Item $ipa.FullName (Join-Path $dest $ipa.Name) -Force
 $bytes = (Get-Item (Join-Path $dest $ipa.Name)).Length
 $hash = (Get-FileHash (Join-Path $dest $ipa.Name) -Algorithm SHA256).Hash.ToLower()
-$verify = Get-Content (Join-Path $dest "VERIFY.json") -Raw | ConvertFrom-Json
+$verifyJsonPath = Join-Path $dest "VERIFY.json"
+# VERIFY.json is written as UTF-8 without a BOM; Windows PowerShell's Get-Content would read it as ANSI
+# and ConvertFrom-Json then fails on the first non-ASCII byte.
+$verify = [System.IO.File]::ReadAllText($verifyJsonPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 
 $index = Join-Path $Root "INDEX.tsv"
 if (-not (Test-Path $index)) {

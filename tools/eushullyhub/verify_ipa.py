@@ -47,8 +47,22 @@ INFO_PLIST = "Payload/EushullyHub.app/Info.plist"
 ICONS = ("Payload/EushullyHub.app/AppIcon60x60@2x.png",
          "Payload/EushullyHub.app/AppIcon76x76@2x~ipad.png")
 ASSETS_CAR = "Payload/EushullyHub.app/Assets.car"
+# The icon set is the user's own GPT artwork (#W276): a full multi-size set, so the compiled catalogue is
+# megabytes, and the two PNGs that ship are much larger than the earlier flat icon (9,609 / 12,263 B).
+# Sizes are what Xcode produced for this artwork; a ±3% window notices a different picture without
+# breaking on a compiler change.
+EXPECTED_ICON_BYTES = {
+    "Payload/EushullyHub.app/AppIcon60x60@2x.png": 23628,
+    "Payload/EushullyHub.app/AppIcon76x76@2x~ipad.png": 34966,
+}
+ICON_SIZE_TOLERANCE = 0.03
+MIN_ASSETS_CAR_BYTES = 1_000_000
+# The artwork the app must be built from, and the hash that identifies it.
+SOURCE_ICON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                           "assets", "icon", "ome-icon-gpt-1024.png")
+SOURCE_ICON_SHA256_PREFIX = "917796f01154a3d7"
 CODE_STRINGS = ("ZControlOverlay", "ZControlSpec", "GameModifierView",
-                "PDFView", "PDFDocument", "WKWebView", "UIActivityViewController")
+                "PDFView", "PDFDocument", "WKWebView", "UIActivityViewController", "ZGuideView")
 # UIKit, WebKit and PDFKit are what the control layer actually uses; there is no Photos framework in this
 # build (sharing goes through UIActivityViewController), so "links Photos" would be a false requirement.
 FRAMEWORK_HINTS = ("UIKit", "WebKit", "PDFKit")
@@ -211,6 +225,7 @@ def main(argv: list[str]) -> int:
 
     z = zipfile.ZipFile(ipa)
     names = set(z.namelist())
+    info = {n: z.getinfo(n).file_size for n in z.namelist()}
 
     # --- Info.plist
     plist: dict = {}
@@ -243,6 +258,26 @@ def main(argv: list[str]) -> int:
                    f"R={r} G={g} B={b}", note=f"{width}x{height} cgbi={cgbi} channels={channels}")
         except Exception as error:                                     # noqa: BLE001 - reported, not raised
             record("icon decodes", False, "a decodable PNG", f"{type(error).__name__}: {error}")
+
+    # --- the icon set is the user's own artwork, not the earlier flat one (#W276)
+    for icon, expected in EXPECTED_ICON_BYTES.items():
+        actual = info.get(icon)
+        if actual is None:
+            record(f"icon size {os.path.basename(icon)}", False, f"~{expected} bytes", "missing")
+            continue
+        low, high = int(expected * (1 - ICON_SIZE_TOLERANCE)), int(expected * (1 + ICON_SIZE_TOLERANCE))
+        record(f"icon size {os.path.basename(icon)}", low <= actual <= high,
+               f"{low}..{high} bytes", f"{actual} bytes")
+    car_bytes = info.get(ASSETS_CAR, 0)
+    record("compiled icon catalogue is the full set", car_bytes >= MIN_ASSETS_CAR_BYTES,
+           f">= {MIN_ASSETS_CAR_BYTES} bytes", f"{car_bytes} bytes")
+    if os.path.isfile(SOURCE_ICON):
+        source_hash = hashlib.sha256(open(SOURCE_ICON, "rb").read()).hexdigest()
+        record("source artwork is the GPT icon", source_hash.startswith(SOURCE_ICON_SHA256_PREFIX),
+               f"sha256 starts {SOURCE_ICON_SHA256_PREFIX}", source_hash[:16] + "…",
+               note=os.path.basename(SOURCE_ICON))
+    else:
+        record("source artwork present", False, SOURCE_ICON, "missing")
 
     # --- code strings in the main binary
     binary = b""
