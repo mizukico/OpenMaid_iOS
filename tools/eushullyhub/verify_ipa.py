@@ -65,7 +65,10 @@ CODE_STRINGS = ("ZControlOverlay", "ZControlSpec", "GameModifierView",
                 "PDFView", "PDFDocument", "WKWebView", "UIActivityViewController", "ZGuideView",
                 # #W319: the floating control row's button and its layout function. Swift mangles symbols,
                 # but the name itself survives as a substring, so a plain search is the fuzzy match.
-                "ZHitButton", "floatingRowFrames")
+                "ZHitButton", "floatingRowFrames",
+                # #W346: the glass sheet host and the pan gesture behind drag/hide; both are specific
+                # enough that a hit means our code, unlike the generic words "Glass" or "Swipe".
+                "ZGlassSheetHost", "UIPanGestureRecognizer")
 # UIKit, WebKit and PDFKit are what the control layer actually uses; there is no Photos framework in this
 # build (sharing goes through UIActivityViewController), so "links Photos" would be a false requirement.
 FRAMEWORK_HINTS = ("UIKit", "WebKit", "PDFKit")
