@@ -68,7 +68,10 @@ CODE_STRINGS = ("ZControlOverlay", "ZControlSpec", "GameModifierView",
                 "ZHitButton", "floatingRowFrames",
                 # #W346: the glass sheet host and the pan gesture behind drag/hide; both are specific
                 # enough that a hit means our code, unlike the generic words "Glass" or "Swipe".
-                "ZGlassSheetHost", "UIPanGestureRecognizer")
+                "ZGlassSheetHost", "UIPanGestureRecognizer",
+                # #W352: the snapping frame, the panel card layout and the bar's styling entry point.
+                # Each appears once (they are Swift selectors/fields), so a hit is meaningful.
+                "snappedBarFrame", "layoutPanelCard", "initWithStyle")
 # UIKit, WebKit and PDFKit are what the control layer actually uses; there is no Photos framework in this
 # build (sharing goes through UIActivityViewController), so "links Photos" would be a false requirement.
 FRAMEWORK_HINTS = ("UIKit", "WebKit", "PDFKit")
