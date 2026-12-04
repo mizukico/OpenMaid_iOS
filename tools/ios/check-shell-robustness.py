@@ -332,6 +332,37 @@ class Checker:
             and "clipped=" in boot and 'card_geometry=True' in smoke,
             "[smoke] card page=… line: width vs column, title share, [Enter] intersections, clipped labels",
         )
+        # 19. The on-screen control pad (#W248): one table, every press really injected, attached above the engine.
+        pad = self.read(str(shell / "ControlPad.cs"))
+        pad_table = self.read("platform/ios/Ome.Platform.Ios/ControlPad/ControlPadLayout.cs")
+        self.check(
+            "The control pad's buttons live in one table, not in the UI code",
+            "PadButton(" in pad_table and "PadButton(" not in pad
+            and "ControlPadLayout.Page(" in pad and "ControlPadLayout.Find(" not in pad
+            and pad_table.count('new("') >= 50,
+            f"{pad_table.count(chr(34) + 'new(' + chr(34))} buttons in ControlPadLayout; the panel only lays them out",
+        )
+        self.check(
+            "Every pad press is injected through Godot's own input entry",
+            "Input.ParseInputEvent(" in pad and "InputEventKey" in pad
+            and "InputEventMouseButton" in pad and "MouseButton.WheelUp" in pad
+            and "[pad] " in pad,
+            "Input.ParseInputEvent: key (physical + unicode), mouse button and wheel, each logged as [pad]",
+        )
+        self.check(
+            "The pad is added above the engine, and collapsing releases a held key",
+            "page.AddChild(engine)" in self.read(str(shell / "EngineHandover.cs"))
+            and self.read(str(shell / "EngineHandover.cs")).index("page.AddChild(engine)")
+                < self.read(str(shell / "EngineHandover.cs")).index("new ControlPad()")
+            and "_session.ReleaseAll()" in pad,
+            "EngineHandover: engine first, pad after it; SetExpanded(false) sends the key-up of anything held",
+        )
+        self.check(
+            "The gate measures the pad's two states and exercises every button",
+            '"--smoke-pad"' in smoke and "def check_pad(" in smoke and "pad expanded panel=" in boot
+            and "pad collapsed toggle=" in boot and "pad-violation" in boot,
+            "cases M/N: collapsed inside the safe area and out of the dialogue band; expanded panel and cells inside, no overlap",
+        )
         self.check(
             "The gate runs the layout cases at two logical sizes",
             'logical_size="1280x720"' in smoke and 'logical_size="844x390"' in smoke
