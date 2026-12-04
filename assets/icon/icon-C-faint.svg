@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- OpenMaid icon, variant C "faint wings": the O and its band carry the icon; the wings are a soft background fan. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024" role="img" aria-label="OpenMaid">
+  <title>OpenMaid icon C (faint wings)</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a4a86"/>
+      <stop offset="0.55" stop-color="#2d3a6b"/>
+      <stop offset="1" stop-color="#1e2a52"/>
+    </linearGradient>
+    <clipPath id="card">
+      <rect x="0" y="0" width="256" height="256" rx="56" ry="56"/>
+    </clipPath>
+    <mask id="hole" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect x="0" y="0" width="256" height="256" fill="#fff"/>
+      <circle cx="128" cy="146" r="45" fill="#000"/>
+    </mask>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect x="0" y="0" width="256" height="256" rx="56" ry="56" fill="url(#bg)"/>
+
+    <!-- Wings as a background layer: large, faint, and still cut out of the ring's hole. -->
+    <g mask="url(#hole)" fill="#ffffff" opacity="0.16">
+      <g>
+        <path d="M164 126 C202 100 228 56 234 8 C208 48 182 84 154 108 Z"/>
+        <path d="M166 140 C206 128 238 96 254 52 C226 80 196 108 154 118 Z"/>
+        <path d="M162 154 C198 148 228 128 244 98 C216 118 186 138 152 138 Z"/>
+        <path d="M156 168 C186 168 212 154 228 128 C202 146 176 160 148 154 Z"/>
+      </g>
+      <g transform="translate(256,0) scale(-1,1)">
+        <path d="M164 126 C202 100 228 56 234 8 C208 48 182 84 154 108 Z"/>
+        <path d="M166 140 C206 128 238 96 254 52 C226 80 196 108 154 118 Z"/>
+        <path d="M162 154 C198 148 228 128 244 98 C216 118 186 138 152 138 Z"/>
+        <path d="M156 168 C186 168 212 154 228 128 C202 146 176 160 148 154 Z"/>
+      </g>
+    </g>
+
+    <circle cx="128" cy="146" r="54" fill="none" stroke="#ffffff" stroke-width="19"/>
+
+    <path d="M90 104 Q128 64 166 104" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
+    <circle cx="108" cy="82" r="5.5" fill="#ffffff"/>
+    <circle cx="128" cy="74" r="6" fill="#ffffff"/>
+    <circle cx="148" cy="82" r="5.5" fill="#ffffff"/>
+  </g>
+</svg>

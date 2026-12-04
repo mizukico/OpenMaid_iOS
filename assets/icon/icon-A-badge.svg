@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- OpenMaid icon, variant A "badge": wings hug the ring and rise with it; the maid band sits on the ring's top.
+     256-unit canvas, scales losslessly. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024" role="img" aria-label="OpenMaid">
+  <title>OpenMaid icon A (badge)</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a4a86"/>
+      <stop offset="0.55" stop-color="#2d3a6b"/>
+      <stop offset="1" stop-color="#1e2a52"/>
+    </linearGradient>
+    <clipPath id="card">
+      <rect x="0" y="0" width="256" height="256" rx="56" ry="56"/>
+    </clipPath>
+    <!-- The O is hollow: the hole stays empty, so nothing shows through it. -->
+    <mask id="hole" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect x="0" y="0" width="256" height="256" fill="#fff"/>
+      <circle cx="128" cy="140" r="49" fill="#000"/>
+    </mask>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect x="0" y="0" width="256" height="256" rx="56" ry="56" fill="url(#bg)"/>
+
+    <!-- Wings: four curved blades a side, rooted under the ring's stroke and rising outward. -->
+    <g mask="url(#hole)" fill="#ffffff">
+      <g>
+        <path d="M168 102 C188 92 204 74 210 52 C194 70 178 86 160 92 Z"/>
+        <path d="M172 116 C196 104 216 84 224 58 C204 78 184 96 164 106 Z"/>
+        <path d="M172 131 C200 121 224 100 234 72 C210 92 186 112 164 118 Z"/>
+        <path d="M164 146 C190 140 212 124 224 98 C200 116 178 134 156 136 Z"/>
+      </g>
+      <g transform="translate(256,0) scale(-1,1)">
+        <path d="M168 102 C188 92 204 74 210 52 C194 70 178 86 160 92 Z"/>
+        <path d="M172 116 C196 104 216 84 224 58 C204 78 184 96 164 106 Z"/>
+        <path d="M172 131 C200 121 224 100 234 72 C210 92 186 112 164 118 Z"/>
+        <path d="M164 146 C190 140 212 124 224 98 C200 116 178 134 156 136 Z"/>
+      </g>
+    </g>
+
+    <!-- The maid band is drawn before the ring, so the ring's stroke covers where the two meet. -->
+    <path d="M86 94 Q128 46 170 94" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
+
+    <circle cx="128" cy="140" r="58" fill="none" stroke="#ffffff" stroke-width="18"/>
+
+    <circle cx="106" cy="73" r="5" fill="#ffffff"/>
+    <circle cx="128" cy="66" r="5.5" fill="#ffffff"/>
+    <circle cx="150" cy="73" r="5" fill="#ffffff"/>
+  </g>
+</svg>
