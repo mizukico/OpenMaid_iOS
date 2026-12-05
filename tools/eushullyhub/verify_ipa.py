@@ -72,7 +72,11 @@ CODE_STRINGS = ("ZControlOverlay", "ZControlSpec", "GameModifierView",
                 # #W352: the bar's styling entry point stays stable across refactors.
                 "initWithStyle",
                 # #W369: the chrome visibility switch and the gesture-simultaneity delegate method.
-                "isVisibleChrome", "shouldRecognizeSimultaneouslyWith")
+                "isVisibleChrome", "shouldRecognizeSimultaneouslyWith",
+                # #W449: the cluster-only layout path plus the two diagnostic log prefixes the simulator
+                # run prints. Log prefixes are literal strings, so their presence also proves the build
+                # carries this version's instrumentation.
+                "layoutClusterOnly", "expanded ready", "drag changed p=")
 
 # Names that are reported but do not gate the verdict: a Swift local or a computed property can be
 # compiled away entirely, so "not found" is a question for the author, not proof the feature is absent.
