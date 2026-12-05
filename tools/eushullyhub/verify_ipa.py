@@ -70,7 +70,14 @@ CODE_STRINGS = ("ZControlOverlay", "ZControlSpec", "GameModifierView",
                 # enough that a hit means our code, unlike the generic words "Glass" or "Swipe".
                 "ZGlassSheetHost", "UIPanGestureRecognizer",
                 # #W352: the bar's styling entry point stays stable across refactors.
-                "initWithStyle")
+                "initWithStyle",
+                # #W369: the chrome visibility switch and the gesture-simultaneity delegate method.
+                "isVisibleChrome", "shouldRecognizeSimultaneouslyWith")
+
+# Names that are reported but do not gate the verdict: a Swift local or a computed property can be
+# compiled away entirely, so "not found" is a question for the author, not proof the feature is absent.
+# #W369: effectivePitch is 0 in both encodings while its neighbours are present.
+INFO_STRINGS = ("effectivePitch",)
 
 # The layout/animation internals get renamed as the control layer is refactored (snappedBarFrame and
 # floatingRowFrames disappeared in #W366, replaced by barBand / animateColumnIn / horizontalCluster /
@@ -415,6 +422,15 @@ def main(argv: list[str]) -> int:
                 present.append(f"{token}={utf16 + ascii_hits}")
         record("layout/animation symbols present", bool(present),
                ">=1 of " + ", ".join(LAYOUT_STRINGS), ", ".join(present) or "none found")
+
+        for token in INFO_STRINGS:
+            utf16, ascii_hits = count_token(binary, token)
+            # Reported, not gated: see the INFO_STRINGS comment.
+            print(f"INFO  binary carries {token}: utf16={utf16} ascii={ascii_hits}"
+                  + ("" if utf16 + ascii_hits else "  (not found - ask the author whether it is a local)"))
+            checks.append({"name": f"binary carries {token}", "ok": True,
+                           "expected": "informational", "actual": f"utf16={utf16} ascii={ascii_hits}",
+                           "note": "not gated; a Swift local can be compiled away"})
     else:
         record("main binary present", False, MAIN_BINARY, "missing")
 
