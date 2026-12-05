@@ -5,3 +5,4 @@
 - tag 打过就不可移动/删除：点错了（指向失败提交）只能换新号重打，不要 force-push 或删 tag。
 - 能本地自证的就别烧 GHA（`bash -n`、`test_*.py`、`actionlint`、离线读产物）；单个修复不要单独 dispatch，随下一次出包一起生效。
 - 包内断言在引擎二进制里搜 .NET 字符串必须按 UTF-16，别用 ASCII：`text-probe`、`src_script_layer` 这类串 ASCII 搜会误报 missing。
+- 核验别人交来的构建产物（IPA 等）一律自己从文件重验，不要采信自报的体积/hash/符号数；每项给期望/实际/PASS|FAIL。

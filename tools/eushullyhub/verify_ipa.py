@@ -63,15 +63,21 @@ SOURCE_ICON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
 SOURCE_ICON_SHA256_PREFIX = "917796f01154a3d7"
 CODE_STRINGS = ("ZControlOverlay", "ZControlSpec", "GameModifierView",
                 "PDFView", "PDFDocument", "WKWebView", "UIActivityViewController", "ZGuideView",
-                # #W319: the floating control row's button and its layout function. Swift mangles symbols,
-                # but the name itself survives as a substring, so a plain search is the fuzzy match.
-                "ZHitButton", "floatingRowFrames",
+                # #W319: the floating control row's button. Swift mangles symbols, but the name survives as
+                # a substring, so a plain search is the fuzzy match.
+                "ZHitButton",
                 # #W346: the glass sheet host and the pan gesture behind drag/hide; both are specific
                 # enough that a hit means our code, unlike the generic words "Glass" or "Swipe".
                 "ZGlassSheetHost", "UIPanGestureRecognizer",
-                # #W352: the snapping frame, the panel card layout and the bar's styling entry point.
-                # Each appears once (they are Swift selectors/fields), so a hit is meaningful.
-                "snappedBarFrame", "layoutPanelCard", "initWithStyle")
+                # #W352: the bar's styling entry point stays stable across refactors.
+                "initWithStyle")
+
+# The layout/animation internals get renamed as the control layer is refactored (snappedBarFrame and
+# floatingRowFrames disappeared in #W366, replaced by barBand / animateColumnIn / horizontalCluster /
+# renderWhenSized). Requiring one exact name would report a real refactor as a failure, so the family
+# only has to be represented by at least one member.
+LAYOUT_STRINGS = ("snappedBarFrame", "floatingRowFrames", "layoutPanelCard",
+                  "barBand", "animateColumnIn", "horizontalCluster", "renderWhenSized")
 # UIKit, WebKit and PDFKit are what the control layer actually uses; there is no Photos framework in this
 # build (sharing goes through UIActivityViewController), so "links Photos" would be a false requirement.
 FRAMEWORK_HINTS = ("UIKit", "WebKit", "PDFKit")
@@ -400,6 +406,15 @@ def main(argv: list[str]) -> int:
             record(f"links {hint}", hint in joined, f"{hint}.framework",
                    "linked" if hint in joined else "NOT linked",
                    note=f"{len(dylibs)} load commands")
+
+        # The layout/animation family: any member proves the code is there, and the report names which.
+        present = []
+        for token in LAYOUT_STRINGS:
+            utf16, ascii_hits = count_token(binary, token)
+            if utf16 + ascii_hits:
+                present.append(f"{token}={utf16 + ascii_hits}")
+        record("layout/animation symbols present", bool(present),
+               ">=1 of " + ", ".join(LAYOUT_STRINGS), ", ".join(present) or "none found")
     else:
         record("main binary present", False, MAIN_BINARY, "missing")
 
