@@ -1,0 +1,74 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework Condition="'$(EushullySwitch)' != 'true'">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(EushullySwitch)' == 'true'">net9.0</TargetFramework>
+    <LangVersion Condition="'$(EushullySwitch)' == 'true'">14.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>libome_engine</AssemblyName>
+    <PublishAot Condition="'$(EushullySwitch)' != 'true'">true</PublishAot>
+    <NativeLib Condition="'$(EushullySwitch)' != 'true'">Shared</NativeLib>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <StripSymbols>true</StripSymbols>
+    <DebugType>None</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EushullySwitch)' == 'true'">
+    <DefineConstants>$(DefineConstants);EUSHULLY_SWITCH</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EushullySwitch)' == 'true'">
+    <InternalsVisibleTo Include="StorageTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != 'linux-bionic-arm64' and '$(RuntimeIdentifier)' != 'ios-arm64' and '$(RuntimeIdentifier)' != 'iossimulator-arm64'">
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="true" />
+  </ItemGroup>
+
+  <!-- Android arm64-v8a (linux-bionic-arm64) cross-compilation flags -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'linux-bionic-arm64'">
+    <PublishAotUsingRuntimePack>true</PublishAotUsingRuntimePack>
+    <DisableUnsupportedError>true</DisableUnsupportedError>
+    <DefineConstants>$(DefineConstants);EUSHULLY_ANDROID</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'linux-bionic-arm64'">
+    <!-- Return empty managed segments back to Android after compaction so spikes do not stay resident and trigger LMKD. -->
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="805306368" />
+    <LinkerArg Include="-Wl,-z,max-page-size=16384" />
+    <LinkerArg Include="-Wl,-soname,libome_engine.so" />
+  </ItemGroup>
+
+  <!-- iOS arm64 static/shared support -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'ios-arm64' or '$(RuntimeIdentifier)' == 'iossimulator-arm64'">
+    <PublishAotUsingRuntimePack>true</PublishAotUsingRuntimePack>
+    <DisableUnsupportedError>true</DisableUnsupportedError>
+    <DefineConstants>$(DefineConstants);EUSHULLY_IOS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'ios-arm64' or '$(RuntimeIdentifier)' == 'iossimulator-arm64'">
+    <!-- Return empty managed segments back to iOS after compaction to avoid Jetsam kills. -->
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Devices\Ome.Engine.Devices.csproj" />
+    <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Frontend\Ome.Engine.Frontend.csproj"
+                      Condition="'$(EushullySwitch)' != 'true'" />
+    <ProjectReference Include="..\..\openmaid\engine\Ome.Engine\Ome.Engine.csproj" />
+    <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Vm\Ome.Engine.Vm.csproj" />
+  </ItemGroup>
+
+</Project>
