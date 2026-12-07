@@ -1,6 +1,7 @@
 name: Build EushullyHub (branch push)
 
 # The fork's macOS runners stopped being provisioned on 2026-12-07 (all macOS jobs sat at 0 steps).
+# Re-pushed 2026-12-07 18:4x to retry the macos-14 control.
 # This copy lives on a non-fork repository and triggers on a push instead of workflow_dispatch,
 # because GitHub only registers workflow_dispatch on the default branch.
 on:
