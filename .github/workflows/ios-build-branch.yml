@@ -16,8 +16,8 @@ jobs:
     timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
-      IOS_BUILD_NUMBER: '114'
-      IOS_MARKETING_VERSION: '0.5.16'
+      IOS_BUILD_NUMBER: '115'
+      IOS_MARKETING_VERSION: '0.5.17'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
