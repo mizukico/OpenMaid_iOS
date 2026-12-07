@@ -11,11 +11,11 @@ on:
 jobs:
   ios-ipa:
     name: iOS arm64 unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
-      IOS_BUILD_NUMBER: ${{ github.run_number }}
+      IOS_BUILD_NUMBER: ${{ github.run_number + 113 }}
       IOS_MARKETING_VERSION: '0.5.16'
     steps:
       - uses: actions/checkout@v5
