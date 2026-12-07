@@ -1,0 +1,263 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">EushullyHub</string>
+    <string name="select_game_title">EushullyHub</string>
+    <string name="app_subtitle">エウシュリーゲームランチャー</string>
+
+    <!-- Top bar & actions -->
+    <string name="action_search">検索</string>
+    <string name="action_settings">設定</string>
+    <string name="action_import_other_game">他のゲームを導入</string>
+    <string name="action_local_install">ローカル導入</string>
+    <string name="action_online_install">オンライン導入</string>
+    <string name="action_online_install_with_size">オンライン導入 · %1$s</string>
+    <string name="action_save_manager">セーブ管理</string>
+    <string name="action_game_modifier">ゲーム改造</string>
+    <string name="action_delete_base_game">ゲーム本体を削除</string>
+    <string name="delete_base_game_message">%1$s のゲーム本体を削除しますか？セーブは保持されます。</string>
+    <string name="action_uninstall_mod">パッチを解除</string>
+    <string name="action_error_logs">エラーログ</string>
+    <string name="action_licenses">オープンソースライセンス</string>
+    <string name="action_github">GitHub</string>
+    <string name="action_qq_group">QQ交流グループ</string>
+
+    <!-- Game status & hub -->
+    <string name="play_game">ゲーム開始</string>
+    <string name="install_first">ゲーム本体を導入</string>
+    <string name="hub_btn_start_game">ゲーム開始</string>
+    <string name="hub_btn_resume_game">ゲーム再開</string>
+    <string name="hub_btn_install_first">ゲーム本体を導入</string>
+    <string name="status_installed">導入済</string>
+    <string name="status_not_installed">未導入</string>
+    <string name="game_status_installed">導入済</string>
+    <string name="game_status_not_installed">未導入</string>
+    <string name="game_status_installing">導入中…</string>
+    <string name="game_status_running">実行中</string>
+    <string name="game_status_error">データ異常</string>
+    <string name="game_translation_cn">中国語あり</string>
+    <string name="game_translation_raw">中国語なし</string>
+
+    <!-- Search -->
+    <string name="search_games_hint">ゲーム名またはフォルダで検索</string>
+    <string name="search_close">検索をクリアまたは閉じる</string>
+    <string name="search_empty">一致するゲームが見つかりません</string>
+
+    <!-- Hub detail rows -->
+    <string name="hub_switch_instance">ディレクトリ切替</string>
+    <string name="hub_boot_entry">文字コード</string>
+    <string name="uncensored_patch_title">パッチ</string>
+
+    <!-- Install progress & notifications -->
+    <string name="install_dialog_title">インストール中…</string>
+    <string name="active_install_banner_text">バックグラウンド導入中 · タップして表示</string>
+    <string name="install_btn_background">バックグラウンド</string>
+    <string name="install_background_toast">バックグラウンドで実行中</string>
+    <string name="notif_channel_progress_name">導入進捗</string>
+    <string name="notif_channel_result_name">導入完了通知</string>
+    <string name="notif_title_base_online">ゲーム本体をダウンロード中</string>
+    <string name="notif_title_local_game">ゲーム本体をインポート中</string>
+    <string name="notif_action_pause">一時停止</string>
+    <string name="notif_done_title">インストール完了</string>
+    <string name="notif_done_msg">%1$s が完了しました</string>
+    <string name="notif_failed_title">インストール失敗</string>
+    <string name="online_fetching_manifest">情報取得中…</string>
+    <string name="online_base_confirm_title">オンライン導入</string>
+    <string name="online_base_confirm_msg">%1$s のゲーム本体をダウンロードして導入しますか？レジュームに対応しています。</string>
+    <string name="online_base_confirm_msg_size">%1$s のゲーム本体を導入しますか？約 %2$s、レジュームに対応しています。</string>
+    <string name="online_base_download_progress">ダウンロード中 %1$d/%2$d · %3$d%% · %4$s\n%5$d / %6$d MB · %7$s</string>
+    <string name="import_extract_progress">%1$d MB 展開済 · %2$d ファイル</string>
+    <string name="online_download_paused_toast">一時停止しました。再開可能です</string>
+    <string name="install_cancelled_toast">キャンセルしました</string>
+    <string name="install_done_toast">インストール完了</string>
+
+    <!-- Common buttons -->
+    <string name="cancel">キャンセル</string>
+    <string name="ok">OK</string>
+    <string name="confirm">確認</string>
+    <string name="error">エラー</string>
+
+    <!-- Mod / Patch manager -->
+    <string name="mod_mgr_activity_title">パッチ管理</string>
+    <string name="mod_mgr_btn_install_latest">パッチ導入</string>
+    <string name="mod_mgr_btn_install_online_cn">オンライン中国語化</string>
+    <string name="mod_mgr_online_fetching">オンラインパッチ情報を取得中…</string>
+    <string name="mod_mgr_online_not_found">このゲームのオンライン中国語化パッチが見つかりません</string>
+    <string name="mod_mgr_online_downloading">パッチをダウンロード中（%1$s / %2$s）…</string>
+    <string name="mod_mgr_online_verifying">パッチの整合性を検証中…</string>
+    <string name="mod_mgr_online_applying">パッチを展開・適用中…</string>
+    <string name="mod_mgr_legacy_bundled_cn_hint">この翻訳は旧バージョンの導入時に統合されたもので、バックアップ記録がないため単独解除できません。日本語版に戻すにはゲーム本体を再導入してください。</string>
+    <string name="mod_mgr_unmanaged_mai_cn_hint">旧バージョンまたは手動導入の mai/ 翻訳パッチが検出されました。新しい翻訳パッチを導入する前に、先に「パッチを解除」で削除してください。</string>
+    <string name="mod_mgr_restore_backup">パッチを解除</string>
+    <string name="mod_mgr_empty">パッチ未導入</string>
+    <string name="mod_mgr_status_none">パッチ未導入</string>
+    <string name="mod_mgr_status_installed">パッチ導入済</string>
+    <string name="mod_mgr_status_cn_installed">中国語化パッチ導入済</string>
+    <string name="mod_mgr_status_files">パッチ導入済 · %1$d ファイル</string>
+    <string name="mod_mgr_applied_toast">パッチを導入しました</string>
+    <string name="mod_mgr_restored_toast">パッチを解除しました</string>
+    <string name="mod_mgr_restore_confirm">パッチを解除して元に戻しますか？セーブは保持されます。</string>
+    <string name="mod_mgr_no_backup_toast">パッチは未導入です</string>
+    <string name="mod_mgr_win_only_error">このパッチは Windows 専用のため Android では読み込めません。</string>
+    <string name="mod_mgr_tag_backup">バックアップ</string>
+
+    <!-- Save manager -->
+    <string name="save_manager_import">インポート</string>
+    <string name="save_manager_export">エクスポート</string>
+    <string name="save_manager_clear">全削除</string>
+    <string name="save_manager_switch_dir">保存先</string>
+    <string name="mod_mgr_game_dir">ゲームフォルダ</string>
+    <string name="save_manager_empty">セーブディレクトリは空です</string>
+    <string name="save_manager_dir_summary">%1$d ファイル · %2$s</string>
+    <string name="save_clear_confirm_msg">全 %1$d 個のセーブファイルを削除しますか？元に戻せません。</string>
+    <string name="save_cleared_toast">セーブを全削除しました</string>
+    <string name="save_import_done_toast">%1$d 個のファイルをインポートしました</string>
+    <string name="save_export_done_toast">%1$d 個のファイルを出力しました</string>
+    <string name="save_import_failed_toast">インポート失敗</string>
+    <string name="save_export_failed_toast">エクスポート失敗</string>
+    <string name="save_delete">削除</string>
+    <string name="save_tag_log">ログ</string>
+
+    <!-- Settings sections & items -->
+    <string name="settings_section_appearance">外観と表示</string>
+    <string name="settings_section_storage">ダウンロードと保存</string>
+    <string name="settings_section_controls">操作</string>
+    <string name="settings_section_about">このアプリについて</string>
+    <string name="settings_language">言語</string>
+    <string name="settings_theme">テーマ</string>
+    <string name="settings_color_palette">テーマ配色</string>
+    <string name="settings_game_sort">ゲーム並び順</string>
+    <string name="settings_gamepad">パッド設定</string>
+    <string name="storage_location">保存先</string>
+    <string name="settings_online_install">オンライン導入</string>
+    <string name="settings_download_concurrency">同時ダウンロード数</string>
+    <string name="download_concurrency_value">%1$d 並列</string>
+    <string name="download_concurrency_summary">ファイルや分割データの同時ダウンロード接続数（既定値 8）。回線が不安定な場合は下げてください。</string>
+    <string name="download_concurrency_reset">既定値 (8)</string>
+    <string name="settings_clear_cache">キャッシュを削除</string>
+    <string name="settings_clear_cache_confirm_msg">キャッシュをすべて削除しますか？%1$s の空き容量が確保されます。</string>
+    <string name="settings_clear_cache_done_toast">キャッシュを削除しました（%1$s 解放）</string>
+    <string name="settings_clear_cache_empty_toast">キャッシュは空です</string>
+    <string name="settings_clear_cache_busy_toast">進行中のインストールを一時停止またはキャンセルしてください</string>
+    <string name="settings_check_for_updates">アップデートを確認</string>
+
+    <!-- Theme / Language / Palette / Sort options -->
+    <string name="theme_auto">自動</string>
+    <string name="theme_light">ライト</string>
+    <string name="theme_dark">ダーク</string>
+    <string name="lang_auto">システム</string>
+    <string name="lang_zh" translatable="false">简体中文</string>
+    <string name="lang_ja" translatable="false">日本語</string>
+    <string name="lang_en" translatable="false">English</string>
+
+    <string name="palette_monet">モネ動的配色</string>
+    <string name="palette_monet_short">モネ</string>
+    <string name="palette_indigo">クラシック藍</string>
+    <string name="palette_indigo_short">藍</string>
+    <string name="palette_sakura">桜ピンク</string>
+    <string name="palette_sakura_short">桜</string>
+    <string name="palette_ocean">オーシャン</string>
+    <string name="palette_ocean_short">海</string>
+    <string name="palette_forest">フォレスト</string>
+    <string name="palette_forest_short">森</string>
+    <string name="palette_amber">アンバー</string>
+    <string name="palette_amber_short">琥珀</string>
+    <string name="palette_violet">バイオレット</string>
+    <string name="palette_violet_short">紫</string>
+
+    <string name="game_sort_catalog">既定（導入済・翻訳済を優先）</string>
+    <string name="game_sort_name">名前（昇順）</string>
+    <string name="game_sort_release_date">発売日（新しい順）</string>
+    <string name="game_sort_catalog_short">既定</string>
+    <string name="game_sort_name_short">名前</string>
+    <string name="game_sort_release_date_short">発売日</string>
+
+    <!-- Onboarding & Storage -->
+    <string name="onboarding_step">初期設定 · %1$d / %2$d</string>
+    <string name="onboarding_welcome">EushullyHub へようこそ</string>
+    <string name="onboarding_intro">Android でエウシュリーのゲームをプレイ。数ステップで設定が完了します。</string>
+    <string name="onboarding_back">戻る</string>
+    <string name="onboarding_next">次へ</string>
+    <string name="onboarding_finish">EushullyHub をはじめる</string>
+    <string name="onboarding_storage_intro">ゲームとセーブの保存先を選んでください。後から設定で変更できます。</string>
+    <string name="public_storage_option">共有ストレージを使用\n<small>追加のストレージ権限が必要</small></string>
+    <string name="public_storage_benefits">• アプリをアンインストールしても EushullyHub フォルダー内のデータは残る\n• バックアップ、移行、パソコンへのコピーが簡単</string>
+    <string name="private_storage_option">スキップ（アプリ専用ストレージを使用）\n<small>追加のストレージ権限は不要</small></string>
+    <string name="private_storage_drawbacks">• EushullyHub をアンインストールすると、ここにあるゲームとセーブデータが削除される\n• パソコンでのバックアップや移行がしにくい</string>
+    <string name="storage_option_shared_directory">共有ストレージのフォルダー</string>
+    <string name="storage_option_app_directory">アプリ専用フォルダー</string>
+    <string name="storage_location_public">共有</string>
+    <string name="storage_location_private">アプリ専用</string>
+    <string name="storage_location_pending">許可待ち</string>
+    <string name="public_storage_settings_unavailable">ファイルアクセス権限設定を開けません。</string>
+    <string name="onboarding_online_intro">EushullyHub から直接ゲームや更新をダウンロードできます。設定でいつでも変更できます。</string>
+
+    <!-- Online disclaimer -->
+    <string name="online_disclaimer_title">免責事項および利用規約</string>
+    <string name="online_disclaimer_agree">同意して有効化</string>
+    <string name="online_disclaimer_msg">「オンラインインストール」を有効にして利用する前に、以下のすべての条項を最後までお読みになり、内容をご確認ください。「同意して有効化」を選択すると、本規約を十分に理解し、自らの意思でこれに拘束されることに同意したものとみなします。\n\n第1条 · 本アプリの性質と非商用に関する声明\n1. EushullyHub は、無料かつオープンソースのクロスプラットフォーム実行環境およびローカルファイル管理ツールです。エンジンの互換性研究、個人の技術学習およびローカルリソース管理のみを目的としています。\n2. 本アプリのインストールパッケージには、商用ゲーム本体、シナリオ、画像、音声、フォントその他著作権で保護される素材は一切含まれず、内蔵も同梱もされていません。\n3. 本プロジェクトは非営利のオープンソースプロジェクトです。開発者は有料会員制度、有料リソース、ダウンロード代行または商用サービスを提供しません。本アプリの名を使った料金の徴収、転売、他のサイトやサービスへの誘導は、開発者とは一切関係ありません。\n\n第2条 · リモートリソースと知的財産権の帰属\n1. 「オンラインインストール」は初期状態では無効です。利用者が自ら本規約を読み、同意し、手動でダウンロードを開始した場合にのみ、利用者の指示に従ってリモートのインデックスおよびファイル配信サーバーに接続し、データを取得します。\n2. この経路で取得されるデータパッケージ、中国語化パッチ、MOD、拡張パッチおよび関連メタデータは、インターネット上の公開情報源や第三者のコミュニティから収集されたもの、またはそれらを出所とするものです。開発者はこれらを制作せず、これらに関するいかなる権利も主張せず、保有しません。\n3. 対象ゲームならびにその画像、音楽、テキスト、商標およびプログラムに関するすべての知的財産権は、原著作権者、販売元および各制作チームに帰属します。EushullyHub およびその開発者は、原権利者に所属せず、その許諾や推奨を受けておらず、提携関係にもありません。\n\n第3条 · 正規ライセンスと禁止行為\n1. 利用者は、正規の経路で対象作品の有効なライセンスを取得した場合に限り、個人でのクロスプラットフォーム動作検証、互換性テストおよび個人バックアップの復元に本機能を利用することを表明し、保証します。\n2. 対象作品の正規ライセンスを取得していない場合は、公式の販売経路で正規版を購入してください。関連ファイルのダウンロード、使用または保管は禁止します。誤ってダウンロードした場合は、直ちに使用を中止し、端末上の関連データをすべて完全に削除してください。\n3. 本アプリおよび本機能を通じて取得したファイルの商用利用、有償でのインストール代行、パッケージにまとめての販売、有料グループでの配布、広告への誘導、再パッケージ化しての再配布、ダウンロードリンクの公開、公開ライブ配信、画面録画の公開、その他権利者の権利や利益を侵害する行為を固く禁じます。\n\n第4条 · 年齢区分と地域の法令遵守\n1. 一部のゲームおよび関連する拡張コンテンツには、成人のみを対象とした題材や映像が含まれる場合があります。\n2. 利用者は、所在する国または法域で定められた法定成年年齢（満18歳以上とし、現地法がそれより高い年齢を定める場合はその年齢）に達し、完全な民事上の行為能力を有することを確認し、未成年者に関連コンテンツを見せたり、提供したり、配布したりしないことを約束します。\n3. 利用者は、所在する国または地域におけるデジタルコンテンツへのアクセス、ダウンロード、保存および利用に関するすべての適用法令を自ら確認し、厳格に遵守してください。現地法が本機能の利用または関連コンテンツの所持を禁じている場合は、直ちに利用を中止してください。\n\n第5条 · 権利者からの通知と削除対応\n著作権者または正当な権利者が、本アプリのオンラインインデックスに自己の正当な権利や利益を侵害するおそれのある項目やリンクが含まれていると考える場合は、プロジェクトの GitHub リポジトリまたは公開されている連絡先を通じて、権利を証明する有効な資料と対象項目の詳細をご提供ください。開発者は確認後、速やかに該当するインデックスのリンクを無効にするか、対象項目を削除します。この対応により追加の賠償責任を負うことはありません。\n\n第6条 · プライバシー、ネットワークおよびリスクに関する免責\n1. 本機能を有効にした場合、本アプリは利用者が自らカタログを更新し、リソースを確認し、またはファイルをダウンロードするときに限り、必要な通信を行います。利用者個人を識別できる情報を収集せず、端末上のゲームファイルや個人のセーブデータをアップロードすることもありません。\n2. オンライン機能、第三者のパッチおよび MOD は「現状有姿」かつ「提供可能な状態」で提供されます。開発者は、ネットワーク接続、ダウンロード速度、ファイルの完全性、安全性、互換性や安定性、継続的な利用可能性について、明示または黙示を問わず、いかなる保証も行いません。\n3. 開発者は、事前の通知なく、いつでもオンライン機能の保守、通信制限、掲載項目の変更、サービスの一時停止または恒久的な終了を行うことができます。\n4. 本機能または第三者のパッチや MOD の利用によって生じる端末の不具合、ストレージの使用、通信料金、セーブデータの破損やデータの消失、および利用者の法令違反または本規約違反に起因する一切の紛争、請求および法的責任は、利用者本人のみが負担し、EushullyHub およびその開発者は責任を負いません。\n\n第7条 · 規約の発効、変更および分離可能性\n1. 「同意して有効化」を選択すると、本規約のすべてを最後まで読み、十分に理解し、無条件で受け入れたものとみなします。いずれかの条項に同意しない場合は、「キャンセル」を選択し、無効のままにしてください。\n2. 「オンラインインストール」は、アプリの設定からいつでも無効にできます。すでに端末にダウンロードしたファイルは、ご自身で管理または削除してください。\n3. 開発者は、法令の変更やプロジェクトの必要に応じて、いつでも本規約を改定することができます。改定後も本機能を利用し続ける場合は、改定後の規約に同意したものとみなします。\n4. 特定の法域において本規約の一部が無効または執行不能と判断された場合、その部分は法令で認められる範囲で必要最小限の修正が加えられるか、分離されたものとみなします。その他の条項の有効性および執行可能性には影響しません。</string>
+
+    <!-- Import & Encoding -->
+    <string name="import_no_space">空き容量が不足しています</string>
+    <string name="import_dialog_title">ローカル導入</string>
+    <string name="import_option_archive">アーカイブまたはディスクイメージから導入</string>
+    <string name="import_option_folder">フォルダから導入</string>
+    <string name="import_scanning_folder">フォルダをスキャン中…</string>
+    <string name="import_copy_progress">%1$d / %2$d MB コピー済\n%3$s</string>
+    <string name="import_copy_progress_unknown">%1$d MB コピー済\n%2$s</string>
+    <string name="directory_no_game">有効なゲームファイルが見つかりません</string>
+    <string name="import_wrong_game">選択されたデータはこのゲームと一致しません</string>
+    <string name="picker_unavailable">ファイル選択アプリを開けません</string>
+    <string name="import_extracting">展開中…</string>
+    <string name="import_success">インストール完了</string>
+    <string name="import_failed">インポート失敗：%1$s</string>
+    <string name="import_encrypted_hint">パスワード付きアーカイブです。先に端末で解凍してから「フォルダから導入」を選択してください。</string>
+
+    <string name="encoding_dialog_title">文字コード</string>
+    <string name="encoding_auto">自動</string>
+    <string name="encoding_sjis">日本語 (Shift-JIS)</string>
+    <string name="encoding_gbk">中国語 (GBK)</string>
+    <string name="encoding_utf8">UTF-8</string>
+    <string name="encoding_cn_patch">中国語</string>
+
+    <!-- In-game menu -->
+    <string name="ingame_menu_title">メニュー</string>
+    <string name="ingame_speed">ゲーム速度</string>
+    <string name="ingame_ctrl_skip">Ctrl スキップ</string>
+    <string name="ingame_right_click">右クリックメニュー</string>
+    <string name="ingame_gamepad">パッド設定</string>
+    <string name="ingame_modifier">ライブ改造</string>
+    <string name="ingame_return_title">タイトルに戻る</string>
+    <string name="ingame_exit">ゲーム終了</string>
+    <string name="ingame_loading">読み込み中…</string>
+
+    <!-- Game exit confirmation -->
+    <string name="game_exit_title">ゲーム終了</string>
+    <string name="game_exit_message">ゲームを終了しますか？\n※未保存のデータは失われます</string>
+
+    <!-- Error reports -->
+    <string name="error_report_title">エラーレポート</string>
+    <string name="error_report_kind_fatal">致命的エラー</string>
+    <string name="error_report_kind_signal">異常終了</string>
+    <string name="error_report_kind_script">スクリプトエラー</string>
+    <string name="error_report_kind_runtime">実行時エラー</string>
+    <string name="error_report_details_label">診断ログ</string>
+    <string name="error_report_lines_meta">%1$d 行 · %2$s</string>
+    <string name="error_report_btn_export">保存</string>
+    <string name="error_report_btn_share">共有</string>
+    <string name="error_report_btn_close">閉じる</string>
+    <string name="error_report_exported_toast">エラーレポートを保存しました</string>
+    <string name="error_report_export_failed_toast">保存に失敗しました</string>
+    <string name="error_report_share_failed_toast">共有画面を開けませんでした</string>
+    <string name="error_report_view">エラーレポートを表示</string>
+    <string name="error_report_share">エラーレポートを共有</string>
+    <string name="error_report_empty_toast">エラーログはありません</string>
+    <string name="update_available_message">EushullyHub %1$s が利用可能です</string>
+
+    <!-- Favorites -->
+    <string name="action_favorite">お気に入り</string>
+    <string name="action_unfavorite">お気に入り解除</string>
+    <string name="favorite_added_toast">お気に入りに追加しました</string>
+    <string name="favorite_removed_toast">お気に入りから削除しました</string>
+    <string name="launcher_section_favorites">お気に入り</string>
+    <string name="launcher_section_all_games">すべてのゲーム</string>
+</resources>
