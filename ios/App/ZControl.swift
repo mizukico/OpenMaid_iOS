@@ -595,7 +595,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private let defaults = UserDefaults.standard
 
     // Bar (side bar or floating icon)
-    private let bar = ZGlass.make(style: .systemUltraThinMaterialLight, tint: ZGlass.barTint)
+    private let bar = ZGlassCardView(tint: ZGlass.barTint, radius: ZControlSpec.barRadius, light: true)
     private let barHit = UIView()
     private let chevron = UILabel()
     /// The floating icon's glyph: the gamepad when collapsed, the chevron on a handle.
@@ -613,7 +613,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var sideButtons: [UIButton] = []
 
     // Long-press menu
-    private let menu = ZGlass.make(style: .systemUltraThinMaterialLight, tint: ZGlass.lightPanelTint)
+    private let menu = ZGlassCardView(tint: ZGlass.lightPanelTint, radius: ZControlSpec.menuRadius, light: true)
     private let menuStack = UIStackView()
     /// The form the menu rows were built for, and the height their first layout measured: both let a long press re-place
     /// an already-built menu instead of rebuilding six buttons inside the frame that opens it (2026-12-07).
@@ -621,7 +621,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var cachedMenuHeight: CGFloat?
 
     // Control panel
-    private let panel = ZGlass.make(style: .systemUltraThinMaterialLight, tint: ZGlass.lightPanelTint)
+    private let panel = ZGlassCardView(tint: ZGlass.lightPanelTint, radius: ZControlSpec.panelRadius, light: true)
     private let panelScroll = UIScrollView()
     private let panelStack = UIStackView()
     private let panelTitle = UILabel()
@@ -932,7 +932,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         button.accessibilityLabel = label
         // Pre-rendered glass: a live blur per button composited on every expansion was the
         // cost this change removes (2026-12-07).
-        let glass = ZGlass.make(style: .systemUltraThinMaterialLight, tint: ZGlass.lightPanelTint)
+        let glass = ZGlassCardView(tint: ZGlass.lightPanelTint, radius: ZControlSpec.roundButton / 2, light: true)
         glass.isUserInteractionEnabled = false
         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         glass.frame = button.bounds
@@ -1291,18 +1291,20 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     /// Swaps a live blur for its own tint, and back. A blur over the game's GL view is re-composited on every frame of
     /// an alpha/scale animation, which is the popup-only stutter the user described (2026-12-08).
+    /// Static glass has no blur to switch off: the asset is pasted either way, so flattening is a no-op here (W1467).
     private func setGlass(_ glass: UIVisualEffectView, flat: Bool) {
-        glass.effect = flat ? nil : ZGlass.systemGlass(style: .systemUltraThinMaterialLight)
-        glass.backgroundColor = flat ? ZGlass.lightPanelTint : .clear
+        _ = glass
+        _ = flat
+        return
     }
 
     /// Swaps one expanded button's live blur for its own tint, and back. The button's own background and the glass's
     /// tint fill already carry the wash, so only the effect is dropped here: a second tint would make the button darker
-    /// for the length of the growth.
+    /// for the length of the growth. Static glass has no effect to swap: the button's asset is pasted either way (W1467).
     private func setButtonGlass(_ button: UIView, flat: Bool) {
-        guard let glass = button.subviews.first(where: { $0 is UIVisualEffectView }) as? UIVisualEffectView
-        else { return }
-        glass.effect = flat ? nil : ZGlass.systemGlass(style: .systemUltraThinMaterialLight)
+        _ = button
+        _ = flat
+        return
     }
 
     /// Everything the expanded cluster's placement is derived from. Rebuilding the buttons or the whole chrome changes a
@@ -1585,29 +1587,6 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private func stopDragLink() {
         // Keep the clock alive (paused) so the next drag starts immediately.
         dragLink?.isPaused = true
-    }
-
-    /// Whether the card material has been through its first on-screen composite; runs once per process.
-    private var panelGlassWarmed = false
-
-    /// The blur pipeline is built on the first on-screen composite, not when the view is created: a 1×1 view of the same
-    /// material at 1 % alpha, on screen for one turn at startup, moves that cost off the first card the user opens
-    /// (#W1465 note 4). The menu warm-up above pays for the same material; this keeps the card's own first frame quiet
-    /// even when the menu was never opened.
-    private func warmPanelGlass() {
-        guard !panelGlassWarmed else { return }
-        panelGlassWarmed = true
-        // The card and the panel use the light material; the guide window uses the dark chrome one, and it is created on
-        // the first guide open. Both are composited once here so neither first show pays for the pipeline (#W1465 note 4).
-        for style in [UIBlurEffect.Style.systemUltraThinMaterialLight, .systemChromeMaterialDark] {
-            let warm = UIVisualEffectView(effect: ZGlass.systemGlass(style: style))
-            warm.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
-            warm.alpha = 0.01
-            warm.isUserInteractionEnabled = false
-            addSubview(warm)
-            DispatchQueue.main.async { warm.removeFromSuperview() }
-        }
-        NSLog("[ZControl] panel glass warm")
     }
 
     /// One display-link tick: move the layer, never the layout.
@@ -1995,6 +1974,8 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         if !menu.isHidden { closeMenu(); return }
         ensureMenuRows()
         placeMenu()
+        // The menu is still hidden: capture the screen for its material before it is shown (W1467).
+        installStaticMaterial(on: menu, seed: "menu", radius: ZControlSpec.menuRadius)
         menu.alpha = 1          // a warm frame that is still running must not leave the menu at 1 % alpha
         menu.isHidden = false
         // The first frame that has to composite the menu's live blur: logs the moment so a later run can line a
@@ -2058,7 +2039,6 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         startFrameSampler()
         prepareDragChrome()
         warmMenuGlass()
-        warmPanelGlass()
     }
 
     private func setForm(_ next: ZForm) {
@@ -2346,6 +2326,8 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         let started = CFAbsoluteTimeGetCurrent()
         layoutPanelCard()
         if panel.isHidden {
+            // Same rule as the card: capture the screen once, before the panel is shown (W1467).
+            installStaticMaterial(on: panel, seed: "panel", radius: ZControlSpec.metrics.panelRadiusMeasured)
             panel.alpha = 0
             panel.isHidden = false
             // No live blur during the fade: the blur would be re-composited every frame over the game (2026-12-08).
@@ -2546,6 +2528,18 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var pageCardTitleLabel: UILabel?
     private var pageCardBody: UIView?
 
+    /// Puts a captured material on a card (W1467): one screen capture and one blur at open, nothing while it sits,
+    /// scrolls or drags. `ZStaticGlass` falls back to the pre-rendered asset when the capture is slow or blank, and logs
+    /// both paths.
+    private func installStaticMaterial(on card: UIVisualEffectView, seed: String, radius: CGFloat, light: Bool = true) {
+        guard let card = card as? ZGlassCardView else { return }
+        let material = ZStaticGlass.material(for: card.frame, host: self, tint: ZGlass.lightPanelTint,
+                                             light: light, seed: seed, radius: radius)
+        if let image = material.image { card.setMaterialImage(image) }
+        NSLog("[ZControl] card material=static ms=%.1f src=%@ cache=%@ seed=%@",
+              material.ms, material.src, material.cache, seed)
+    }
+
     /// Opens a secondary page on a glass card exactly like the control panel: same material, radius, centring and fade.
     /// The card is built once and then reused: a fresh `UIVisualEffectView` on every open paid for the blur pipeline and
     /// its first composite again each time (#W1465 note 2).
@@ -2561,7 +2555,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             card = cached
             cachedPageCard = nil
         } else {
-            card = ZGlass.make(style: .systemUltraThinMaterialLight, tint: ZGlass.lightPanelTint)
+            card = ZGlassCardView(tint: ZGlass.lightPanelTint, radius: ZControlSpec.panelRadius, light: true)
             card.accessibilityIdentifier = "zcontrol.card"
             card.isHidden = true
 
@@ -2625,6 +2619,9 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         wireScrollFlatten(in: content, card: card, title: title)
         layoutPageCard()
         layoutIfNeeded()
+        // The material is captured from the screen before the card is shown: one capture + one blur, nothing per frame
+        // afterwards (W1467). The card is still hidden here, so the capture is the game and the chrome behind it.
+        installStaticMaterial(on: card, seed: "card", radius: ZControlSpec.metrics.panelRadiusMeasured)
 
         card.layer.removeAllAnimations()
         card.alpha = 0
@@ -2691,22 +2688,16 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Only the card being scrolled flattens its glass: the blur under moving content is re-composited every frame, which
     /// is the "scroll stutters near the edges" report. The flat wash is the card's own tint, so the look barely moves;
     /// the effect comes back 250 ms after the scroll stops (2026-12-08).
-    private func wireScrollFlatten(in view: UIView, card: UIVisualEffectView, title: String) {
+    private func wireScrollFlatten(in view: UIView, card: UIView, title: String) {
         if let page = view as? ZPanelScrollPage {
-            // Escaping closure stored on the page: it must capture the overlay weakly and name `self`, or the card →
-            // content → page → closure chain keeps the overlay alive (and the compiler rejects a bare method call).
-            page.onScrollActive = { [weak self, weak card] active in
-                guard let self, let card else { return }
+            // The static branch has no live blur to swap, so the closure only logs; it captures the card weakly and
+            // touches no overlay member, which is why it needs no `self` (W1467/W1503).
+            page.onScrollActive = { [weak card] active in
+                guard card != nil else { return }
                 if active {
                     ZMainThreadWatchdog.shared.begin("scroll")
-                    self.setGlass(card, flat: true)
-                    // Moving content must not be a stale bitmap: rasterising recomputes the whole card.
-                    card.layer.shouldRasterize = false
                     NSLog("[ZControl] scroll flatten on title=%@", title)
                 } else {
-                    self.setGlass(card, flat: false)
-                    // The blur is back: leave the layer un-rasterised (see the open path).
-                    card.layer.shouldRasterize = false
                     NSLog("[ZControl] scroll flatten off title=%@", title)
                     ZMainThreadWatchdog.shared.end()
                 }
