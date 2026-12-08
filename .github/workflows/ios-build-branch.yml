@@ -39,8 +39,10 @@ jobs:
           python3 ios/Tests/check_idle_and_menu.py
           # -typecheck, not -parse: -parse only reads syntax, so a missing member, a scope error or a
           # `return` inside `defer` slips through and the job only fails 4 minutes later at packaging.
-          # The module name is needed because several files are compiled together.
-          xcrun swiftc -typecheck -module-name EushullyHub ios/App/*.swift
+          # It has to typecheck against the iOS SDK and target, otherwise UIKit is not in scope on the
+          # runner and the step fails for the wrong reason (seen in run 47952314475).
+          xcrun --sdk iphoneos swiftc -typecheck -module-name EushullyHub \
+            -target arm64-apple-ios15.0 ios/App/*.swift
       - name: Control layer metrics test
         run: |
           mkdir -p /tmp/zcontrol-metrics
