@@ -41,8 +41,13 @@ jobs:
           # `return` inside `defer` slips through and the job only fails 4 minutes later at packaging.
           # It has to typecheck against the iOS SDK and target, otherwise UIKit is not in scope on the
           # runner and the step fails for the wrong reason (seen in run 47952314475).
+          # The bridging header carries the C entry points the Swift files call (eushully_ios_play,
+          # ome_get_last_error, …); without it -typecheck reports them as out of scope (run 47952938622).
           xcrun --sdk iphoneos swiftc -typecheck -module-name EushullyHub \
-            -target arm64-apple-ios15.0 ios/App/*.swift
+            -target arm64-apple-ios15.0 \
+            -import-objc-header ios/App/RuntimeBridge.h \
+            -I ios/App -I native/eushully_sdl/src \
+            ios/App/*.swift
       - name: Control layer metrics test
         run: |
           mkdir -p /tmp/zcontrol-metrics
