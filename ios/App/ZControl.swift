@@ -620,6 +620,8 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var frameLink: CADisplayLink?
     /// Heartbeat state (2026-12-08): engine steps, drawn frames and the button we believe is held.
     private var heartbeatTimer: Timer?
+    private var auditTimer: Timer?
+    private var touchObserver: ZTouchObserver?
     private var heartbeatFrameLink: CADisplayLink?
     private var frameCounter = 0
     private var believedButton: Int32 = -1
@@ -1902,6 +1904,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         prewarmGlassAssets()
         startHeartbeat()
         startFrameCounter()
+        startLayerAudit()
         defaults.set(form.rawValue, forKey: formKey)
         rebuildSideButtons()
         floatingOrigin = .zero
@@ -2535,8 +2538,28 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         installTouchObserver()
     }
 
-    private func startHeartbeat() {
-        guard heartbeatTimer == nil else { return }
+    /// A window-level observer for every touch: it never recognizes, so it never consumes or cancels anything, and it
+    /// prints what the window's own hit-test picked. That is how a stale view eating every tap becomes visible in a log
+    /// (2026-12-08).
+    private func installTouchObserver() {
+        guard touchObserver == nil, let window else { return }
+        let observer = ZTouchObserver()
+        observer.cancelsTouchesInView = false
+        observer.delaysTouchesBegan = false
+        observer.delaysTouchesEnded = false
+        observer.onTouch = { [weak self] point, hit in
+            let inOverlay = hit.map { $0.isDescendant(of: self) } ?? false
+            NSLog("[ZControl] touch point=(%.0f,%.0f) hit=%@ inOverlay=%@",
+                  point.x, point.y,
+                  hit.map { String(describing: type(of: $0)) } ?? "nil",
+                  inOverlay ? "yes" : "no")
+        }
+        window.addGestureRecognizer(observer)
+        touchObserver = observer
+        NSLog("[ZControl] touch observer installed")
+    }
+
+    private func startHeartbeat() {        guard heartbeatTimer == nil else { return }
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             guard let self else { return }
             var steps: Int64 = 0
@@ -3197,5 +3220,17 @@ extension ZControlOverlay {
     fileprivate func sendKeyCode(_ code: Int32) {
         ome_input_key(code, 1)
         ome_input_key(code, 0)
+    }
+}
+/// Records every touch at the window level without ever recognizing: `state = .failed` means it consumes nothing, so the
+/// normal responders still get the touch (2026-12-08).
+final class ZTouchObserver: UIGestureRecognizer {
+    var onTouch: ((CGPoint, UIView?) -> Void)?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
+        guard let touch = touches.first, let window = view else { return }
+        let point = touch.location(in: window)
+        onTouch?(point, window.hitTest(point, with: event))
     }
 }
