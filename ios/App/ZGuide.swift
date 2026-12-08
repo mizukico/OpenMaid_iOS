@@ -105,7 +105,7 @@ final class ZGuideView: UIView {
 
     // Chrome
     // The guide keeps the deeper glass on purpose: it is a small window over the picture (#W588 3).
-    private let guideWindow = ZGlassCardView(tint: ZGlass.capsuleTint, radius: ZControlSpec.guideWindowRadius, light: false, style: .systemChromeMaterialDark)
+    private let guideWindow = ZGlass.make(style: .systemChromeMaterialDark, tint: ZGlass.capsuleTint)
     private let titleLabel = UILabel()
     private let body = UIView()
     private let footer = UILabel()
@@ -350,25 +350,14 @@ final class ZGuideView: UIView {
         capsule = nil
         hideCapsuleMenu()
         isUserInteractionEnabled = true
-        // Lay the window out while it is still hidden, so the material capture below sees the game behind the guide and
-        // not the guide itself (W1467).
+        // Lay the window out while it is still hidden, so the frozen crop below is its final rectangle and cannot contain
+        // the guide itself (#W1521/#W1522).
         layoutWindow()
-        installStaticMaterial()
+        installFrozenBackdropIfNeeded()
         guideWindow.isHidden = false
         configureHeaderButtons()
         playHint()
         logCapsule(step: "window")
-    }
-
-    /// The guide window's material: one screen capture + one blur when it opens, nothing per frame (W1467). The fallback
-    /// is the pre-rendered dark asset inside `ZStaticGlass`.
-    private func installStaticMaterial() {
-        guard let host = guideWindow.superview else { return }
-        let material = ZStaticGlass.material(for: guideWindow.frame, host: host, tint: ZGlass.capsuleTint,
-                                             light: false, seed: "guide", radius: ZControlSpec.guideWindowRadius)
-        if let image = material.image { guideWindow.setMaterialImage(image) }
-        NSLog("[ZControl] card material=static ms=%.1f src=%@ cache=%@ seed=guide",
-              material.ms, material.src, material.cache)
     }
 
     /// Whether the capsule is in the tree right now, logged at every transition (`showWindow`, `showCapsule`,
@@ -403,10 +392,27 @@ final class ZGuideView: UIView {
         }
     }
 
+    /// Whether this guide window currently holds a frozen backdrop, so closing/collapsing an already hidden guide cannot
+    /// release a frame another surface (a panel open underneath) is still using.
+    private var frozenBackdropHeld = false
+
+    private func installFrozenBackdropIfNeeded() {
+        guard !frozenBackdropHeld else { return }
+        frozenBackdropHeld = true
+        (superview as? ZControlOverlay)?.installFrozenBackdrop(for: guideWindow, seed: "guide")
+    }
+
+    private func releaseFrozenBackdrop() {
+        guard frozenBackdropHeld else { return }
+        frozenBackdropHeld = false
+        (superview as? ZControlOverlay)?.removeFrozenBackdrop(for: guideWindow)
+    }
+
     /// Collapsing keeps everything: the capsule reopens the same document at the same place.
     @objc private func collapseToCapsule() {
         saveFrame()
         savePosition()
+        releaseFrozenBackdrop()
         guideWindow.isHidden = true
         showCapsule()
         hint.isHidden = true
@@ -421,6 +427,7 @@ final class ZGuideView: UIView {
 
         @objc private func closeGuide() {
         savePosition()
+        releaseFrozenBackdrop()
         guideWindow.isHidden = true
         isUserInteractionEnabled = false
         hideCapsuleMenu()
@@ -521,7 +528,7 @@ final class ZGuideView: UIView {
     private func showCapsuleMenu(_ show: Bool) {
         hideCapsuleMenu()
         guard show, let capsule, let source else { return }
-        let menu = ZGlassCardView(tint: ZGlass.capsuleTint, radius: ZControlSpec.menuRadius, light: true, style: .systemMaterialLight)
+        let menu = ZGlass.make(style: .systemMaterialLight, tint: ZGlass.capsuleTint)
         menu.layer.cornerRadius = ZControlSpec.pt(18)
         addSubview(menu)
         capsuleMenu = menu
