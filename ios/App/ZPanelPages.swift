@@ -225,14 +225,22 @@ final class ZPanelSectionView: UIView {
 }
 
 /// The scrolling page inside the card: the palette's page padding and 14 between sections.
-final class ZPanelScrollPage: UIScrollView {
+final class ZPanelScrollPage: UIScrollView, UIScrollViewDelegate {
     let stack = UIStackView()
+    /// Called with true while the page is moving and false 250 ms after it stopped: the card flattens its live glass
+    /// during a scroll, because a blur under moving content is re-composited every frame (2026-12-08).
+    var onScrollActive: ((Bool) -> Void)?
+    private var flattenTimer: Timer?
+    private var flattening = false
 
-    init(sections: [UIView]) {
+    private let pageName: String
+    init(sections: [UIView], name: String = "page") {
+        pageName = name
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         alwaysBounceVertical = true
         showsVerticalScrollIndicator = false
+        delegate = self
         stack.axis = .vertical
         stack.spacing = ZPanelUI.sectionSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -248,6 +256,35 @@ final class ZPanelScrollPage: UIScrollView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    private func setActive(_ active: Bool) {
+        flattenTimer?.invalidate()
+        flattenTimer = nil
+        if active {
+            guard !flattening else { return }
+            flattening = true
+            onScrollActive?(true)
+            return
+        }
+        flattenTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+            guard let self, self.flattening else { return }
+            self.flattening = false
+            self.onScrollActive?(false)
+        }
+    }
+
+    override func layoutSubviews() {
+        let started = CFAbsoluteTimeGetCurrent()
+        super.layoutSubviews()
+        ZLayoutStats.shared.record((CFAbsoluteTimeGetCurrent() - started) * 1000, page: pageName)
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { setActive(true) }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { if !flattening { setActive(true) } }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { setActive(false) }
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { setActive(false) }
 }
 
 // MARK: - Modifier page (native)
@@ -543,6 +580,12 @@ final class ZModifierPageView: UIView {
 
     // MARK: page
 
+    override func layoutSubviews() {
+        let started = CFAbsoluteTimeGetCurrent()
+        super.layoutSubviews()
+        ZLayoutStats.shared.record((CFAbsoluteTimeGetCurrent() - started) * 1000, page: "modifier")
+    }
+
     private func buildPage() {
         // A rebuild has to remove the previous page first: without this the second build (init, then the batch read
         // coming back) stacked a second scroll view on top, and the one underneath stayed put while the other scrolled —
@@ -583,7 +626,7 @@ final class ZModifierPageView: UIView {
         }
 
         sections.append(ZPanelSectionView(title: HubLanguage.text("Custom global variable"), rows: customRows()))
-        page = ZPanelScrollPage(sections: sections)
+        page = ZPanelScrollPage(sections: sections, name: "modifier")
         addSubview(page)
         NSLayoutConstraint.activate([
             page.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -876,6 +919,12 @@ final class ZGamepadPageView: UIView {
 
     required init?(coder: NSCoder) { nil }
 
+    override func layoutSubviews() {
+        let started = CFAbsoluteTimeGetCurrent()
+        super.layoutSubviews()
+        ZLayoutStats.shared.record((CFAbsoluteTimeGetCurrent() - started) * 1000, page: "gamepad")
+    }
+
     private func buildPage() {
         page?.removeFromSuperview()
         pageBuildCount += 1
@@ -887,7 +936,7 @@ final class ZGamepadPageView: UIView {
             ])
             accessibilityIdentifier = "action-editor"
         } else {
-            page = ZPanelScrollPage(sections: listSections())
+            page = ZPanelScrollPage(sections: listSections(), name: "gamepad")
             accessibilityIdentifier = "gamepad.page"
         }
         addSubview(page)
