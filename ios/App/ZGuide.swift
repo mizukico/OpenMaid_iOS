@@ -349,12 +349,9 @@ final class ZGuideView: UIView {
         capsule?.removeFromSuperview()
         capsule = nil
         hideCapsuleMenu()
-        isUserInteractionEnabled = true
-        // Lay the window out while it is still hidden, so the captured material is its final rectangle and cannot contain
-        // the guide itself (#W1539).
-        layoutWindow()
-        applyStaticMaterialToGuide()
         guideWindow.isHidden = false
+        isUserInteractionEnabled = true
+        layoutWindow()
         configureHeaderButtons()
         playHint()
         logCapsule(step: "window")
@@ -390,12 +387,6 @@ final class ZGuideView: UIView {
                                        y: physical.minY + ZControlSpec.pt(120),
                                        width: width, height: height)
         }
-    }
-
-    /// The guide window's material: one capture + one blur when it opens, static for the rest of the session (#W1539).
-    /// The guide deliberately does not pause the game's presentation: the user wants it running behind the guide.
-    private func applyStaticMaterialToGuide() {
-        (superview as? ZControlOverlay)?.applyStaticMaterial(to: guideWindow, seed: "guide", light: false)
     }
 
     /// Collapsing keeps everything: the capsule reopens the same document at the same place.

@@ -488,12 +488,39 @@ final class ZHitButton: UIButton {
 }
 
 enum ZGlass {
-    /// The material factory: a plain view with a static frosted image, never an effect view (#W1539). The name is kept so
-    /// the call sites and the static checks read the same.
-    static func make(style: UIBlurEffect.Style, tint: UIColor) -> ZStaticGlassCard {
-        ZStaticGlassCard(tint: tint, light: style != .systemChromeMaterialDark)
+    static func systemGlass(style: UIBlurEffect.Style) -> UIVisualEffect {
+        if #available(iOS 26.0, *) {
+            // `initWithStyle:` is an instance method: the class has to be asked with instancesRespond(to:).
+            let initialiser = NSSelectorFromString("initWithStyle:")
+            if let glassClass = NSClassFromString("UIGlassEffect") as? NSObject.Type,
+               glassClass.instancesRespond(to: initialiser),
+               let instance = (glassClass as AnyObject).perform(NSSelectorFromString("alloc"))?
+                   .takeUnretainedValue() as AnyObject?,
+               let effect = instance.perform(initialiser, with: 0)?.takeUnretainedValue() as? UIVisualEffect {
+                NSLog("[ZControl] glass=UIGlassEffect")
+                return effect
+            }
+            NSLog("[ZControl] glass=UIBlurEffect (UIGlassEffect unavailable)")
+        }
+        return UIBlurEffect(style: style)
     }
 
+    /// Live frosted glass, as in 0.5.13 (user, 2026-12-08: back to the real blur and measure whether it is the cost).
+    /// Timed per creation, so a panel or card open shows what the blur composite costs next to `card open … first=`.
+    static func make(style: UIBlurEffect.Style, tint: UIColor) -> UIVisualEffectView {
+        let started = CFAbsoluteTimeGetCurrent()
+        let glass = UIVisualEffectView(effect: systemGlass(style: style))
+        glass.translatesAutoresizingMaskIntoConstraints = true
+        glass.layer.masksToBounds = true
+        let fillView = UIView()
+        fillView.backgroundColor = tint
+        fillView.isUserInteractionEnabled = false
+        fillView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        glass.contentView.addSubview(fillView)
+        NSLog("[ZControl] glass make style=%d ms=%.1f", style.rawValue,
+              (CFAbsoluteTimeGetCurrent() - started) * 1000)
+        return glass
+    }
     /// ZS material: a light, strongly blurred glass with dark ink on it (#W514). The sampled card colour (230,125,120)
     /// is the warm scene showing through a low-opacity light base, not a white fill.
     static let barTint = UIColor(white: 0.38, alpha: 0.55)      // renders ≈ 38% grey over a dark scene, as sampled
@@ -1248,6 +1275,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // Each button carries its own live blur: animating alpha/scale over the game's GL view re-composites all
             // eight every frame. The button's own tint carries the 166 ms growth instead (user's popup-only stutter
             // observation, 2026-12-08).
+            setButtonGlass(view, flat: true)
         }
         UIView.animate(withDuration: ZControlMetrics.expandAnimationDuration, delay: 0,
                        options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
@@ -1257,7 +1285,24 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             }
         } completion: { _ in
             // The blur comes back only after the animation, so no animated frame pays for it.
+            for view in views { self.setButtonGlass(view, flat: false) }
         }
+    }
+
+    /// Swaps a live blur for its own tint, and back. A blur over the game's GL view is re-composited on every frame of
+    /// an alpha/scale animation, which is the popup-only stutter the user described (2026-12-08).
+    private func setGlass(_ glass: UIVisualEffectView, flat: Bool) {
+        glass.effect = flat ? nil : ZGlass.systemGlass(style: .systemUltraThinMaterialLight)
+        glass.backgroundColor = flat ? ZGlass.lightPanelTint : .clear
+    }
+
+    /// Swaps one expanded button's live blur for its own tint, and back. The button's own background and the glass's
+    /// tint fill already carry the wash, so only the effect is dropped here: a second tint would make the button darker
+    /// for the length of the growth.
+    private func setButtonGlass(_ button: UIView, flat: Bool) {
+        guard let glass = button.subviews.first(where: { $0 is UIVisualEffectView }) as? UIVisualEffectView
+        else { return }
+        glass.effect = flat ? nil : ZGlass.systemGlass(style: .systemUltraThinMaterialLight)
     }
 
     /// Everything the expanded cluster's placement is derived from. Rebuilding the buttons or the whole chrome changes a
@@ -1545,12 +1590,24 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Whether the card material has been through its first on-screen composite; runs once per process.
     private var panelGlassWarmed = false
 
-    /// (0.5.32) The material is a static bitmap now, so there is no blur pipeline to warm: this is a no-op kept for the
-    /// call site, and the flag exists only so the log stays one-per-process (#W1539).
+    /// The blur pipeline is built on the first on-screen composite, not when the view is created: a 1×1 view of the same
+    /// material at 1 % alpha, on screen for one turn at startup, moves that cost off the first card the user opens
+    /// (#W1465 note 4). The menu warm-up above pays for the same material; this keeps the card's own first frame quiet
+    /// even when the menu was never opened.
     private func warmPanelGlass() {
         guard !panelGlassWarmed else { return }
         panelGlassWarmed = true
-        NSLog("[ZControl] static material warm-up skipped: no pipeline")
+        // The card and the panel use the light material; the guide window uses the dark chrome one, and it is created on
+        // the first guide open. Both are composited once here so neither first show pays for the pipeline (#W1465 note 4).
+        for style in [UIBlurEffect.Style.systemUltraThinMaterialLight, .systemChromeMaterialDark] {
+            let warm = UIVisualEffectView(effect: ZGlass.systemGlass(style: style))
+            warm.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+            warm.alpha = 0.01
+            warm.isUserInteractionEnabled = false
+            addSubview(warm)
+            DispatchQueue.main.async { warm.removeFromSuperview() }
+        }
+        NSLog("[ZControl] panel glass warm")
     }
 
     /// One display-link tick: move the layer, never the layout.
@@ -2289,16 +2346,19 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         let started = CFAbsoluteTimeGetCurrent()
         layoutPanelCard()
         if panel.isHidden {
-            applyStaticMaterial(to: panel, seed: "panel")
+            // The engine stops presenting while a control surface is open (#W1912).
+            ZRenderPause.begin(reason: "panel")
             panel.alpha = 0
             panel.isHidden = false
             // No live blur during the fade: the blur would be re-composited every frame over the game (2026-12-08).
+            setGlass(panel, flat: true)
             ZMainThreadWatchdog.shared.begin("panel open")
             UIView.animate(withDuration: ZControlMetrics.panelFadeDuration,
                            delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
                 self.panel.alpha = 1
             } completion: { [weak self] _ in
                 guard let self else { return }
+                self.setGlass(self.panel, flat: false)
                 ZMainThreadWatchdog.shared.end()
             }
         } else {
@@ -2307,6 +2367,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             panel.layer.removeAllAnimations()
             panel.isHidden = false
             panel.alpha = 1
+            setGlass(panel, flat: false)
         }
         updateProbe()
         NSLog("[ZControl] panel open in %.1f ms", (CFAbsoluteTimeGetCurrent() - started) * 1000)
@@ -2353,6 +2414,8 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func closePanel() {
         guard !panel.isHidden else { return }
+        // Flat during the fade: no blur recomposited per frame on the way out either (2026-12-08).
+        setGlass(panel, flat: true)
         ZMainThreadWatchdog.shared.begin("panel close")
         UIView.animate(withDuration: ZControlMetrics.panelFadeDuration, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
@@ -2361,6 +2424,8 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             guard let self else { return }
             self.panel.isHidden = true
             self.panel.alpha = 1
+            self.setGlass(self.panel, flat: false)
+            ZRenderPause.end()
             ZMainThreadWatchdog.shared.end()
         }
         updateProbe()
@@ -2476,16 +2541,16 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// The card currently showing a secondary page, and the page view inside it. Both are plain views: the pages are
     /// native UIKit and need no view controller, so the card needs no parent-controller registration at all (2026-12-07:
     /// a device run showed no page because the old code refused without a parent controller).
-    private var pageCard: ZStaticGlassCard?
+    private var pageCard: UIVisualEffectView?
     private var pageCardContent: UIView?
-    /// The closed card, kept for reuse: building a fresh `material view` on every open paid for the blur pipeline
+    /// The closed card, kept for reuse: building a fresh `UIVisualEffectView` on every open paid for the blur pipeline
     /// and its first composite again each time. The same card is now only shown again (#W1465 note 2).
-    private var cachedPageCard: ZStaticGlassCard?
+    private var cachedPageCard: UIVisualEffectView?
     private var pageCardTitleLabel: UILabel?
     private var pageCardBody: UIView?
 
     /// Opens a secondary page on a glass card exactly like the control panel: same material, radius, centring and fade.
-    /// The card is built once and then reused: a fresh `material view` on every open paid for the blur pipeline and
+    /// The card is built once and then reused: a fresh `UIVisualEffectView` on every open paid for the blur pipeline and
     /// its first composite again each time (#W1465 note 2).
     private func presentPageCard(title: String, content: UIView) {
         // A replace takes the open card back at once: a second card would fade over the first.
@@ -2494,7 +2559,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         let started = CFAbsoluteTimeGetCurrent()
 
         let reused = cachedPageCard != nil
-        let card: ZStaticGlassCard
+        let card: UIVisualEffectView
         if let cached = cachedPageCard {
             card = cached
             cachedPageCard = nil
@@ -2562,8 +2627,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         ZDiagState.shared.set(card: title)
         layoutPageCard()
         layoutIfNeeded()
-        // One capture of the screen, blurred once, becomes this card's material; it is never recomputed (#W1539).
-        applyStaticMaterial(to: card, seed: "card")
+        ZRenderPause.begin(reason: "card")
 
         card.layer.removeAllAnimations()
         card.alpha = 0
@@ -2572,6 +2636,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // No live blur while it grows: every animated frame would re-blur the GL view behind it (2026-12-08). The flat
         // card is rasterised for the length of the animation only; a live blur is never left rasterised, because a
         // cached backdrop can come out grey or black.
+        setGlass(card, flat: true)
         card.layer.shouldRasterize = true
         card.layer.rasterizationScale = UIScreen.main.scale
         UIView.animate(withDuration: ZControlMetrics.panelFadeDuration, delay: 0,
@@ -2580,6 +2645,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             card.transform = .identity
         } completion: { [weak self] _ in
             guard let self else { return }
+            self.setGlass(card, flat: false)
             card.layer.shouldRasterize = false
             ZMainThreadWatchdog.shared.end()
         }
@@ -2623,53 +2689,6 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Only a card on screen counts: the closed one is cached, not showing.
     private func pageCardCount() -> Int {
         subviews.filter { $0.accessibilityIdentifier == "zcontrol.card" && !$0.isHidden }.count
-    }
-
-    /// Gives a surface its static frosted material: one capture, one blur, one tint when it opens; scrolling, dragging and
-    /// sitting never touch it again (#W1539). A failed capture leaves the nine-part tint, which is still a static material.
-    /// One material per surface size, reused for five seconds: reopening the same page inside one menu session must not
-    /// re-capture or re-blur (#W1662).
-    private var materialCache: [String: (image: UIImage, at: CFAbsoluteTime)] = [:]
-    private static let materialCacheLifetime: CFAbsoluteTime = 5
-
-    func applyStaticMaterial(to surface: ZStaticGlassCard, seed: String, light: Bool = true) {
-        let rect = convert(surface.bounds, from: surface).insetBy(dx: -8, dy: -8).intersection(bounds)
-        guard rect.width > 2, rect.height > 2 else { return }
-        let tint = light ? ZGlass.lightPanelTint : ZGlass.capsuleTint
-        let key = "\(seed)|\(Int(rect.width.rounded()))x\(Int(rect.height.rounded()))|\(light)"
-        let started = CFAbsoluteTimeGetCurrent()
-        if let hit = materialCache[key], CFAbsoluteTimeGetCurrent() - hit.at < Self.materialCacheLifetime {
-            surface.applyMaterial(hit.image)
-            NSLog("[ZControl] static material cache=hit seed=%@", seed)
-            return
-        }
-        // Placeholder first: the menu opens on the granular texture, and the blurred frame replaces it when it is ready,
-        // so no menu waits on the capture or the blur (#W1662).
-        surface.applyTexture()
-        guard let shot = ZStaticGlass.capture(rect: rect, host: self, seed: seed) else {
-            NSLog("[ZControl] static material capture=0.0ms blur=0.0ms total=%.1fms src=asset seed=%@ colors=%d",
-                  (CFAbsoluteTimeGetCurrent() - started) * 1000, seed,
-                  ZStaticGlass.distinctColors(ZStaticGlass.texture(tint: tint, light: light)))
-            return
-        }
-        let size = rect.size
-        let scale = UIScreen.main.scale
-        // Only the capture stays on the main thread (it must); the blur runs on a background queue.
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak surface] in
-            let blurStarted = CFAbsoluteTimeGetCurrent()
-            let image = ZStaticGlass.blurMaterial(from: shot.image, size: size, tint: tint, scale: scale)
-            let blurMs = (CFAbsoluteTimeGetCurrent() - blurStarted) * 1000
-            DispatchQueue.main.async {
-                guard let self, let surface, let image else {
-                    NSLog("[ZControl] static material failed reason=blur seed=%@", seed)
-                    return
-                }
-                self.materialCache[key] = (image, CFAbsoluteTimeGetCurrent())
-                surface.applyMaterial(image)
-                NSLog("[ZControl] static material capture=%.1fms blur=%.1fms total=%.1fms src=blur seed=%@ colors=%d",
-                      shot.ms, blurMs, (CFAbsoluteTimeGetCurrent() - started) * 1000, seed, shot.colors)
-            }
-        }
     }
 
     /// Two panels wide and a little taller than one: the settings pages are longer than the palette, so the card scrolls
@@ -2841,8 +2860,10 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             card.transform = .identity
             card.isHidden = true
             // Cached with its blur restored, so the next open never starts flat.
+            self?.setGlass(card, flat: false)
             card.layer.shouldRasterize = false
             self?.cachedPageCard = card
+            ZRenderPause.end()
             // No probe rebuild on close: serialising the layer tree while dismissing was itself a cost (2026-12-08).
             NSLog("[ZControl] card closed reason=%@ consumed=%d cards=%d",
                   reason, consumed ? 1 : 0, self?.pageCardCount() ?? 0)
@@ -2853,6 +2874,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             return
         }
         // Flat on the way out too: no blur recomposited on every fading frame (2026-12-08).
+        setGlass(card, flat: true)
         card.layer.shouldRasterize = true
         card.layer.rasterizationScale = UIScreen.main.scale
         UIView.animate(withDuration: ZControlMetrics.panelFadeDuration, delay: 0,
