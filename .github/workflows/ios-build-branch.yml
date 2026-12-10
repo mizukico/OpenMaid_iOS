@@ -1,4 +1,4 @@
-name: Build EushullyHub (branch push)
+﻿name: Build EushullyHub (branch push)
 
 # The fork's macOS runners stopped being provisioned on 2026-12-07 (all macOS jobs sat at 0 steps).
 # Re-pushed 2026-12-07 18:4x to retry the macos-14 control.
@@ -16,8 +16,8 @@ jobs:
     timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
-      IOS_BUILD_NUMBER: '133'
-      IOS_MARKETING_VERSION: '0.5.35'
+      IOS_BUILD_NUMBER: '134'
+      IOS_MARKETING_VERSION: '0.5.36'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
@@ -42,7 +42,7 @@ jobs:
           # It has to typecheck against the iOS SDK and target, otherwise UIKit is not in scope on the
           # runner and the step fails for the wrong reason (seen in run 47952314475).
           # The bridging header carries the C entry points the Swift files call (eushully_ios_play,
-          # ome_get_last_error, …); without it -typecheck reports them as out of scope (run 47952938622).
+          # ome_get_last_error, 鈥?; without it -typecheck reports them as out of scope (run 47952938622).
           xcrun --sdk iphoneos swiftc -typecheck -module-name EushullyHub \
             -target arm64-apple-ios15.0 \
             -import-objc-header ios/App/RuntimeBridge.h \
