@@ -625,6 +625,8 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private let panelScroll = UIScrollView()
     private let panelStack = UIStackView()
     private let panelTitle = UILabel()
+    /// True between a close request and the end of its fade (#W2130).
+    private var panelClosing = false
 
     // Character keyboard
 
@@ -1452,8 +1454,9 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         expandTapTime = CACurrentMediaTime()
         markBarActive()
         if controlsHidden {
-            // Tapping the bar while hidden restores the pad and opens the column in one step.
-            restoreControls(openColumn: true)
+            // Tapping the bar while hidden restores the pad; the column stays collapsed (no implicit expansion,
+            // #W2131).
+            restoreControls()
             return
         }
         expanded.toggle()
@@ -1992,6 +1995,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     private func openMenu() {
+        collapseExpandedBeforePresenting("menu")
         if !menu.isHidden { closeMenu(); return }
         ensureMenuRows()
         placeMenu()
@@ -2006,6 +2010,28 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private func closeMenu() {
         menu.isHidden = true
         updateProbe()
+    }
+
+    /// Collapses the expanded buttons before a new surface appears (#W2131). Only the expanded form is touched: the side
+    /// bar goes back to its hairline and the floating form to its single icon. An open control panel is deliberately NOT
+    /// closed here — one of these entries lives inside that panel, so closing it would take the tapped control away.
+    private func collapseExpandedBeforePresenting(_ surface: String) {
+        guard expanded else { return }
+        expanded = false
+        layoutBar()
+        layoutExpanded()
+        updateProbe()
+        NSLog("[ZControl] expanded collapsed before=%@", surface)
+    }
+
+    /// The user's rule (2026-12-10): closing a surface leaves the bar collapsed, never the eight buttons open behind it.
+    private func collapseExpandedAfterClosing(_ surface: String) {
+        guard expanded else { return }
+        expanded = false
+        layoutBar()
+        layoutExpanded()
+        updateProbe()
+        NSLog("[ZControl] expanded collapsed after=%@", surface)
     }
 
     private func placeMenu() {
@@ -2334,7 +2360,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     private func openPanel() {
-        closeMenu()
+        collapseExpandedBeforePresenting("panel")
         // The prototype shows the palette and the button column together (#W400 P1): keep the column open and place the
         // palette inside it.
         expanded = true
@@ -2413,7 +2439,9 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func closePanel() {
-        guard !panel.isHidden else { return }
+        // A second collapse while the fade is running would start it twice; the flag keeps one fade per close (#W2130).
+        guard !panel.isHidden, !panelClosing else { return }
+        panelClosing = true
         // Flat during the fade: no blur recomposited per frame on the way out either (2026-12-08).
         setGlass(panel, flat: true)
         ZMainThreadWatchdog.shared.begin("panel close")
@@ -2424,6 +2452,8 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             guard let self else { return }
             self.panel.isHidden = true
             self.panel.alpha = 1
+            self.panelClosing = false
+            self.collapseExpandedAfterClosing("panel")
             self.setGlass(self.panel, flat: false)
             ZRenderPause.end(reason: "panel")
             ZMainThreadWatchdog.shared.end()
@@ -2555,6 +2585,8 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private func presentPageCard(title: String, content: UIView) {
         // A replace takes the open card back at once: a second card would fade over the first.
         if pageCard != nil { dismissPageCard(reason: "replace", animated: false) }
+        collapseExpandedBeforePresenting("card")
+        NSLog("[ZControl] present pending page=%@ after=collapse", title)
         ZMainThreadWatchdog.shared.begin("card open")
         let started = CFAbsoluteTimeGetCurrent()
 
@@ -2919,11 +2951,12 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Opens the guide's source chooser; the window, its capsule and the reading positions are `ZGuideView`'s.
     private func openGuide() {
         NSLog("[ZControl] guide entry tapped")
-        closeMenu()
+        collapseExpandedBeforePresenting("guide")
         guard let host else { return }
         ZControlSpec.scale = designScale
         if guide == nil { guide = ZGuideView(host: host, gameID: game.id, barEdge: placement.edge) }
         guard let guide else { return }
+        guide.onWillShow = { [weak self] in self?.collapseExpandedBeforePresenting("guide") }
         guide.setBarEdge(placement.edge)
         if guide.superview == nil { addSubview(guide) }
         guide.frame = bounds
@@ -2965,7 +2998,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                              argument: HubLanguage.text("Controls hidden. Tap the bar to restore."))
     }
 
-    private func restoreControls(openColumn: Bool) {
+    private func restoreControls() {
         guard controlsHidden else { return }
         controlsHidden = false
         if let swipe = restoreSwipe {
@@ -2975,7 +3008,6 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         bar.isHidden = false
         barHit.isHidden = false
         bar.alpha = 1
-        if openColumn { expanded = true }
         layoutBar()
         layoutExpanded()
         applyMouseMode(mouseMode)
@@ -2986,7 +3018,7 @@ final class ZControlOverlay: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func onRestoreSwipe(_ recognizer: UISwipeGestureRecognizer) {
-        restoreControls(openColumn: false)
+        restoreControls()
     }
 
     // MARK: - Mouse mode (kept from the previous round)
